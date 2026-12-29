@@ -1,0 +1,22 @@
+{
+    "version": "@VERSION@",
+    "description": "Local-first meeting recorder and AI notetaker",
+    "homepage": "https://tape.makeitbeta.ru/",
+    "license": "MIT",
+    "depends": "ffmpeg",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/region23/tape/releases/download/v@VERSION@/Tape-@VERSION@-windows-x64.zip",
+            "hash": "@SHA256@"
+        }
+    },
+    "shortcuts": [["Tape.exe", "Tape"]],
+    "checkver": {"github": "https://github.com/region23/tape"},
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/region23/tape/releases/download/v$version/Tape-$version-windows-x64.zip"
+            }
+        }
+    }
+}

@@ -18,11 +18,10 @@ test "No window, music, microphone or calendar can establish a call" {
     let e = Observation { identity: "test.bundle", app: true, session: "main", ms: 10 }
     assert observe(mut g, s, e, true) == .Wait
     e.signal = .Joined
-    e.isolated = true
     assert observe(mut g, s, e, true) == .Wait
     e.verified = true
     assert observe(mut g, s, e, true) == .Wait
-    e.ms = 1500
+    e.ms = 3100
     assert observe(mut g, s, e, true) == .Begin
     e.signal = .Muted
     assert observe(mut g, s, e, true) == .Wait
@@ -32,7 +31,7 @@ test "No window, music, microphone or calendar can establish a call" {
     e.session = "main"
     e.signal = .Reconnecting
     assert observe(mut g, s, e, true) == .Wait
-    e.ms = 3000
+    e.ms = 4000
     e.signal = .Joined
     assert observe(mut g, s, e, true) == .Wait
     e.signal = .Closed
@@ -40,7 +39,7 @@ test "No window, music, microphone or calendar can establish a call" {
 }
 test "a single slow or hidden observation never ends a recorded call" {
     let s = Source { label: "eXpress", app: true, identity: EXPRESS, enabled: true }
-    let e = Observation { identity: EXPRESS, app: true, session: "a", verified: true, isolated: true, signal: .Joined, ms: 0 }
+    let e = Observation { identity: EXPRESS, app: true, session: "a", verified: true, signal: .Joined, ms: 0 }
     let g = Gate { session: "a" }
     for signal in [Signal.Unknown, .Ended, .Reconnecting] {
         e.signal = signal
@@ -92,194 +91,92 @@ test "the MTS Link preset covers its meeting pages only" {
     assert false
 }
 
-test "cancel pending start, stop on revoked isolation or exclusion, debounce reconnection" {
+test "cancel pending start, stop on exclusion, debounce reconnection" {
     let s = Source { label: "Телемост", identity: "https://telemost.yandex.ru", enabled: true }
     let g = Gate {}
     let e = Observation { identity: "https://telemost.yandex.ru/j/123?token=x", session: "one", ms: 10, verified: true, signal: .Joined }
     assert observe(mut g, s, e, true) == .Wait
-    e.ms = 1300
-    e.isolated = true
+    // A short sound together with a voice message is not a call.
+    e.ms = 1500
+    e.signal = .Reconnecting
     assert observe(mut g, s, e, true) == .Wait
-    e.ms = 2600
-    assert observe(mut g, s, e, true) == .Begin
+    e.ms = 3100
+    e.signal = .Joined
     assert observe(mut g, s, e, true) == .Wait
-    e.isolated = false
-    assert observe(mut g, s, e, true) == .Stop
-    e.isolated = true
+    e.ms = 6000
     assert observe(mut g, s, e, true) == .Wait
-    e.ms = 4200
+    e.ms = 6100
     assert observe(mut g, s, e, true) == .Begin
     s.enabled = false
     assert observe(mut g, s, e, true) == .Stop
     s.enabled = true
     assert observe(mut g, s, e, true) == .Wait
-    e.ms = 5800
+    e.ms = 9200
     assert observe(mut g, s, e, true) == .Begin
     e.signal = .Reconnecting
     assert observe(mut g, s, e, true) == .Wait
-    e.ms = 20800
+    e.ms = 24200
     assert observe(mut g, s, e, true) == .Stop
 }
 
-test "automatic capture checks native controls, identity and simultaneous audio" {
-    assert native_signal(-1) == .Unknown
-    assert native_signal(0) == .Closed
-    assert native_signal(1) == .Ended
-    assert native_signal(1 + 8 + 16) == .Ended
-    assert native_signal(1 + 2 + 8 + 16) == .Ended
-    assert native_signal(1 + 2 + 4 + 8) == .Reconnecting
-    assert native_signal(1 + 2 + 4 + 16) == .Reconnecting
-    assert native_signal(31) == .Joined
-    assert native_signal(1 + 2 + 4 + 16 + 32) == .Muted
-    // Once recording, hidden controls are not the end while audio still runs.
-    assert native_signal(1 + 8 + 16, true) == .Muted
-    assert native_signal(1 + 16, true) == .Reconnecting
-    assert native_signal(1, true) == .Ended && native_signal(0, true) == .Closed
+test "automatic capture needs microphone and sound together" {
+    assert call_signal(-1) == .Unknown
+    assert call_signal(0) == .Closed
+    assert call_signal(1) == .Reconnecting
+    assert call_signal(1 + 2) == .Reconnecting && call_signal(1 + 4) == .Reconnecting
+    assert call_signal(7) == .Joined
+    assert call_signal(7, false) == .Ended
+    // A muted or silent side does not end a recorded call.
+    assert call_signal(1 + 2, true, true) == .Muted && call_signal(1 + 4, true, true) == .Muted
+    assert call_signal(1, true, true) == .Reconnecting
+    assert call_signal(7, false, true) == .Ended && call_signal(0, true, true) == .Closed
     assert !is_verified_app("ru.yandex.desktop.telemost.example")
     assert !is_verified_app("ru.unlimitedtech.express.desktop.backup")
     if !(std.os.target() is .Windows) {
-        assert is_verified_app(EXPRESS) && is_verified_app(TELEMOST)
+        assert is_verified_app(EXPRESS) && is_verified_app(TELEMOST) && is_verified_app(MTS_APP)
     }
 }
 
 test "automatic capture requires fresh verified session after invalid observation" {
     let source = Source { label: "test", app: true, identity: EXPRESS, enabled: true }
     let gate = Gate {}
-    let event = Observation { identity: EXPRESS, app: true, session: "one", ms: 1, verified: true, isolated: true, signal: .Joined }
+    let event = Observation { identity: EXPRESS, app: true, session: "one", ms: 1, verified: true, signal: .Joined }
     assert observe(mut gate, source, event, true) == .Wait
     event.verified = false
     event.ms = 1000
     assert observe(mut gate, source, event, true) == .Wait
     event.verified = true
-    event.ms = 2000
-    assert observe(mut gate, source, event, true) == .Wait
-    event.ms = 7500
+    event.ms = 3500
     assert observe(mut gate, source, event, true) == .Wait
     event.ms = 9000
+    assert observe(mut gate, source, event, true) == .Wait
+    event.ms = 12000
     assert observe(mut gate, source, event, true) == .Begin
     assert observe(mut gate, source, event, false) == .Stop
 }
 
-test "automatic capture browser requires connected audio packets, controls and tab isolation" {
-    let src = Source { label: "test", identity: "https://example.test", path: "/call", enabled: true }
-    let web = BrowserSession { site: "https://example.test/call/123" }
-    let probe = WebMessage { op: "probe" }
-    assert browser_evidence(mut web, src, probe, 0) == .Wait
-    probe.linked = true
-    probe.incoming = 100
-    assert browser_evidence(mut web, src, probe, 750) == .Wait
-    probe.leave = true
-    probe.control = true
-    assert browser_evidence(mut web, src, probe, 1500) == .Wait
-    assert browser_evidence(mut web, src, probe, 2250) == .Wait
-    probe.incoming = 200
-    assert browser_evidence(mut web, src, probe, 3000) == .Prepare
-    probe.incoming = 300
-    assert browser_evidence(mut web, src, probe, 3750) == .Wait
-    probe.incoming = 400
-    assert browser_evidence(mut web, src, probe, 5250) == .Wait
-    assert browser_evidence(mut web, src, WebMessage { op: "available" }, 5300) == .Wait
-    probe.incoming = 500
-    assert browser_evidence(mut web, src, probe, 6000) == .Wait
-    probe.incoming = 600
-    assert browser_evidence(mut web, src, probe, 6750) == .Wait
-    probe.incoming = 700
-    assert browser_evidence(mut web, src, probe, 7500) == .Begin
-    web.recording = true
-    assert browser_evidence(mut web, src, probe, 12000) == .Wait
-    probe.linked = false
-    assert browser_evidence(mut web, src, probe, 12750) == .Wait
-    probe.linked = true
-    assert browser_evidence(mut web, src, probe, 13500) == .Wait
-    // The toolbar hides. Growing packets keep the recording for as long as needed.
-    probe.leave = false
-    for i in 1..=40 {
-        probe.incoming += 50
-        assert browser_evidence(mut web, src, probe, 13500 + i * 750) == .Wait
-    }
-    // The peer connection is gone: five seconds of grace, then stop.
-    probe.linked = false
-    assert browser_evidence(mut web, src, probe, 44250) == .Wait
-    assert browser_evidence(mut web, src, probe, 48750) == .Wait
-    assert browser_evidence(mut web, src, probe, 49250) == .Stop
-    assert browser_evidence(mut web, src, WebMessage { op: "stop" }, 15000) == .Stop
-}
-
-test "automatic capture rejects wrong paths, switched-off sources and invalid messages" {
-    let .Some(s) = website("https://corp.example/calls/*") else { assert false; return }
-    s.enabled = true
-    assert !matches(s, false, "https://corp.example/calls/%2e%2e/other")
-    assert !matches(s, false, "https://corp.example/calls%5cother")
-    assert source_for([s.clone()], false, "https://corp.example/calls/1").is_some()
-    let web = BrowserSession { site: "https://corp.example/calls/1" }
-    assert browser_evidence(mut web, s, WebMessage { op: "available" }, 1) == .Stop
-    web.prepared = true
-    let probe = WebMessage { op: "probe", leave: true, control: true, linked: true, incoming: 1 }
-    assert browser_evidence(mut web, s, probe, 46000) == .Stop
-    s.enabled = false
-    assert browser_evidence(mut web, s, probe, 1) == .Stop
-    assert source_for([s.clone()], false, web.site).is_none()
-}
-
-test "automatic capture writes exact browser channels, skips paused and rejects replayed chunks" {
-    provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("tape-browser")?
-        defer std.r#test.TempDir.close_quiet(move t)
-        let x = Vec.filled<u8>(3200, 65)
-        let y = Vec.filled<u8>(3200, 66)
-        let mic = std.enc.base64_str(x.view_of(), .Standard)
-        let remote = std.enc.base64_str(y.view_of(), .Standard)
-        let msg = std.json.decode<WebMessage>("{\"op\":\"pcm\",\"epoch\":1,\"sequence\":0,\"mic\":\"$mic\",\"remote\":\"$remote\"}")?
-        let a = App { prefs: Settings { root: t.path().clone() }, home: t.path().clone(), phase: .Starting }
-        assert !append_packet(mut a, msg, 0)?
-        a.web.recording = true
-        a.web.epoch = 1
-        assert append_packet(mut a, msg, 100)?
-        assert !append_packet(mut a, msg, 150)?
-        assert a.frames == 1600
-        assert a.web.audio_at == 100
-        assert a.web.sequence == 1
-        msg.sequence = 1
-        a.phase = .Paused
-        assert !append_packet(mut a, msg, 200)?
-        a.phase = .Recording
-        a.web.epoch = 3
-        a.web.sequence = 0
-        assert !append_packet(mut a, msg, 250)?
-        msg.epoch = 3
-        msg.sequence = 0
-        assert append_packet(mut a, msg, 300)?
-        msg.sequence = 1
-        msg.mic = "!${mic[1..]}"
-        assert !append_packet(mut a, msg, 400)?
-        tape.library.stop(a.dir)?
-        assert tape.library.read(a.dir)?.frames == 3200
-        let stored = std.sys.Fs.read_text(std.path.join(a.dir, "capture.pcm"))?
-        assert stored.len() == 12800
-        assert stored.starts_with("AABBAABB") && stored.ends_with("AABBAABB")
-    }
-}
-
-
-@target(os: "macos")
-test "automatic capture entry point seals on quit without using real devices" {
-    provide { Desktop, std.sys.Host, std.tasks.PoolTasks } {
-        let vars = std.sys.EnvMap.empty()
-        provide { std.sys.Env.Fixed(move vars) } {
-            let t = std.r#test.TempDir.with_prefix("tape-browser-handle")?
-            defer std.r#test.TempDir.close_quiet(move t)
-            let a = App { prefs: Settings { root: t.path().clone() }, home: t.path().clone(), phase: .Recording }
-            a.web.recording = true
-            a.web.epoch = 1
-            let pcm = Vec.filled<u8>(3200, 0)
-            let channel = std.enc.base64_str(pcm.view_of(), .Standard)
-            let msg = WebMessage { op: "pcm", epoch: 1, mic: channel.clone(), remote: channel.clone() }
-            assert append_packet(mut a, msg, 100)?
-            handle(mut a, 0)?
-            assert a.frames == 1600
-            handle(mut a, -1)?
-            assert a.quit && !a.web.recording
-            assert tape.library.read(a.dir)?.frames == 1600
-        }
-    }
+test "automatic capture matches a browser call to an open listed page" {
+    let site = Source { label: "corp", identity: "https://corp.example", path: "/calls", enabled: true }
+    let other = Source { label: "other", identity: "https://other.example", enabled: true }
+    let app = Source { label: "app", app: true, identity: EXPRESS, enabled: true }
+    let all: Vec<Source> = [app, site.clone(), other]
+    let tabs = "https://news.example/\nhttps://corp.example/calls/1"
+    assert site_calls(all, CHROME, 7, .Some("https://corp.example/calling"), "") is .None
+    assert site_calls(all, CHROME, 7, .Some(""), "") is .None
+    assert site_calls(all, CHROME, 7, .None, "") is .None
+    let .Some(call) = site_calls(all, CHROME, 7, .Some(tabs.clone()), "") else { assert false; return }
+    assert call.signal == .Joined && call.origin == "https://corp.example" && call.bundle == CHROME
+    // With two listed pages open the site stays unnamed.
+    let .Some(both) = site_calls(all, CHROME, 7, .Some("$tabs\nhttps://other.example/x"), "") else { assert false; return }
+    assert both.origin.is_empty() && both.src.identity == site.identity
+    let held = call_session(CHROME, site)
+    let .Some(muted) = site_calls(all, CHROME, 5, .Some(tabs.clone()), held) else { assert false; return }
+    assert muted.signal == .Muted
+    let .Some(left) = site_calls(all, CHROME, 7, .Some("https://other.example/x"), held) else { assert false; return }
+    assert left.signal == .Ended && left.src.identity == site.identity
+    let .Some(blind) = site_calls(all, CHROME, 7, .None, held) else { assert false; return }
+    assert blind.signal == .Unknown
+    all[1].enabled = false
+    assert site_calls(all, CHROME, 7, .Some(tabs.clone()), "") is .None
+    assert site_calls(all, CHROME, 7, .Some(tabs.clone()), held) is .None
 }

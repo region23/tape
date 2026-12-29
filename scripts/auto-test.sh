@@ -2,15 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build
-node --check extension/action.js
-node --check extension/session.mjs
-node --test scripts/bridge_test.mjs
-clang -mmacosx-version-min=26.0 -fobjc-arc -Wall -Wextra -Werror scripts/bridge_fixture.m \
-    -framework AppKit -framework ApplicationServices -framework CoreAudio -framework Security \
-    -o build/bridge-fixture
-build/bridge-fixture
-scripts/bridge.sh build/bridge-test
-result=0
-build/bridge-test chrome-extension://aimbokoelmpgkedcdpiemkobebllelkj/ </dev/null || result=$?
-[ "$result" = 1 ] || { echo "Expected non-Chrome caller rejection" >&2; exit 1; }
+clang -mmacosx-version-min=26.0 -fobjc-arc -Wall -Wextra -Werror scripts/call_fixture.m \
+    -framework AppKit -framework CoreAudio -framework Security -o build/call-fixture
+build/call-fixture
 blood test -k "automatic capture"

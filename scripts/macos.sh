@@ -12,9 +12,9 @@ done
 command -v ffmpeg >/dev/null || { echo "Missing FFmpeg with libmp3lame." >&2; exit 1; }
 app="$PWD/build/Tape.app"
 dst="$app/Contents"
+rm -rf "$app"
 mkdir -p "$dst/MacOS" "$dst/Resources/.speech" "$dst/Resources/fixtures"
 blood build -o "$dst/MacOS/Tape"
-scripts/bridge.sh "$dst/MacOS/tape-bridge"
 plutil -lint native/Info.plist
 cp native/Info.plist "$dst/"
 version=$(sed -n 's/^priv const VERSION: str = "\(.*\)"$/\1/p' about.blood)
@@ -35,7 +35,7 @@ sign() {
     if [ -n "${TAPE_SIGN:-}" ]; then codesign --force --options runtime --timestamp --sign "$TAPE_SIGN" "$@"
     else codesign --force --sign - "$@"; fi
 }
-for file in "$dst/Resources/.speech/"*.dylib "$dst/Resources/.speech/"tape-* "$dst/MacOS/tape-bridge"; do
+for file in "$dst/Resources/.speech/"*.dylib "$dst/Resources/.speech/"tape-*; do
     sign "$file"
 done
 sign --entitlements native/Tape.entitlements "$app"

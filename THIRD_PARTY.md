@@ -12,4 +12,4 @@
 | [WeSpeaker ResNet34](https://github.com/wenet-e2e/wespeaker/blob/master/docs/pretrained.md), обучена на [VoxCeleb](https://mm.kaist.ac.kr/datasets/voxceleb/) | Сравнение голосов | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), модель не изменялась |
 | [Blood](https://github.com/anomalyco/blood) | Язык и стандартная библиотека | MIT |
 
-[FFmpeg](https://ffmpeg.org) устанавливается отдельно и запускается как внешняя программа. У сборки из Homebrew лицензия GPL-3.0-or-later.
+[FFmpeg](https://ffmpeg.org) устанавливается отдельно и запускается как внешняя программа. У сборок из Homebrew и Scoop лицензия GPL-3.0-or-later.

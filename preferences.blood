@@ -191,9 +191,10 @@ priv fn edit_sources(mut a: App, id: i32) needs { Desktop } {
         }
         if !sites && !apps { a.hint = "Сначала включите хотя бы один источник в списке."; return }
         a.prefs.automatic = true
-        a.hint = if apps && !a.demo && (!permitted() || Desktop.permission(5, false) != 1) {
-            "Автозапись включена, но приложениям не хватает разрешений. Проверьте раздел «Приватность»."
-        } else if sites { "Для сайтов откройте встречу в Chrome и нажмите значок модуля Tape." } else { "" }
+        a.hint = if !a.demo && !permitted() {
+            "Автозапись включена, но не хватает разрешений. Проверьте раздел «Приватность»."
+        } else { "" }
+        if sites && !a.demo { let _ = Desktop.permission(5, true) }
         return
     }
     let count = a.prefs.sources.len()
@@ -229,11 +230,12 @@ priv fn edit_sources(mut a: App, id: i32) needs { Desktop } {
                 a.hint = "Для этого источника доступен ручной запуск. Детектор требует проверки."
                 return
             }
-            if !src.enabled && src.app && (a.demo || !permitted() || Desktop.permission(5, false) != 1) {
-                a.hint = "В разделе «Приватность» разрешите микрофон, звук приложения и детектор звонка."
+            if !src.enabled && (if a.demo { src.app } else { !permitted() }) {
+                a.hint = "В разделе «Приватность» разрешите микрофон и аудио приложения."
                 return
             }
             a.prefs.sources[slot].enabled = !src.enabled
+            if !src.enabled && !src.app && !a.demo && a.prefs.automatic { let _ = Desktop.permission(5, true) }
             return
         }
         if !src.app { a.site_edit = .Some(slot); return }
@@ -332,7 +334,6 @@ priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sy
         if a.prefs.voice_match {
             a.prefs.voice_match = false
             a.compare_this_call = false
-            a.web.compare = false
             a.who.hints = Vec.filled<str>(a.who.rows.len(), "")
         } else if !a.demo && Desktop.confirm("Предлагать имена по голосу?",
             "Только для встреч с явным согласием всех участников на сравнение голосов. Перед каждой встречей убедитесь в согласии. Tape сравнит реплики локально. Новые профили не создаются.", "Включить") { a.prefs.voice_match = true }

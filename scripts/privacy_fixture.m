@@ -6,19 +6,26 @@
 #include <assert.h>
 
 static bool active, failLink;
-static _Atomic bool screen, trusted, microphone, calendar;
+static _Atomic bool screen, trusted, running, microphone, calendar;
 static int prompts, opened;
 static NSString *lastURL;
 static dispatch_semaphore_t started, resumeCheck;
+
+static OSStatus automation(const AEAddressDesc *target, bool ask) {
+    assert(target);
+    if (ask) prompts++;
+    return trusted ? noErr : ask ? errAEEventNotPermitted : errAEEventWouldRequireUserConsent;
+}
 
 @interface FakeHost : NSObject
 @end
 @implementation FakeHost
 + (FakeHost *)mainBundle { return [FakeHost new]; }
 - (NSString *)bundleIdentifier { return @"test.tape"; }
++ (NSArray *)runningApplicationsWithBundleIdentifier:(id)bundle { return running ? @[bundle] : @[]; }
 + (FakeHost *)sharedWorkspace { return [FakeHost new]; }
 - (BOOL)active { return active; }
-- (void)openURL:(NSURL *)url configuration:(id)config completionHandler:(void (^)(NSRunningApplication *, NSError *))done {
+- (void)openURL:(NSURL *)url configuration:(id)config completionHandler:(void (^)(id, NSError *))done {
     assert(NSThread.isMainThread);
     lastURL = url.absoluteString;
     opened++;
@@ -53,8 +60,8 @@ static bool screenCheck(void) {
 #define EKEventStore FakeHost
 #define CGPreflightScreenCaptureAccess() screenCheck()
 #define CGRequestScreenCaptureAccess() (++prompts, (bool)screen)
-#define AXIsProcessTrusted() ((bool)trusted)
-#define AXIsProcessTrustedWithOptions(options) (++prompts, (bool)trusted)
+#define NSRunningApplication FakeHost
+#define AEDeterminePermissionToAutomateTarget(target, a, b, ask) automation(target, ask)
 #import "../native/privacy.m"
 
 static void expect(int kind, int status) {
@@ -83,13 +90,18 @@ int main(void) {
         expect(2, Granted);
         screen = false;
         assert(!tape_permission(2, false));
+        expect(5, Closed);
+        assert(tape_permission(5, true) == Requesting);
+        expect(5, Closed);
+        assert(prompts == 1 && opened == 1);
+        running = true;
         assert(tape_permission(5, true) == Requesting);
         expect(5, Settings);
-        assert([lastURL hasSuffix:@"?Privacy_Accessibility"] && prompts == 2 && opened == 2);
+        assert(prompts == 3 && opened == 1); // Both browsers, no settings window.
         failLink = true;
-        assert(tape_permission(5, true) == Requesting);
-        expect(5, OpenFailed);
-        assert(prompts == 2 && opened == 3);
+        assert(tape_permission(2, true) == Requesting);
+        expect(2, OpenFailed);
+        assert(prompts == 3 && opened == 2);
         trusted = true;
         expect(5, Granted);
         assert(tape_permission(1, true) == Requesting);

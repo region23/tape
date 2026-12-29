@@ -290,8 +290,9 @@ priv fn run_codec(move args: Vec<str>) needs { std.sys.Fs, std.sys.Process } fai
     } else if std.os.target() is .Windows {
         let exe = std.sys.Process.self_path()?
         let bin = std.path.parent_in(std.path.host_flavor(), exe) catch { NotFound { .. } => fail invalid(exe) }
-        binary = joined(bin, "ffmpeg.exe")
-        let _ = regular(binary)?
+        // Next to Tape.exe or, when installed through Scoop, on PATH.
+        let near = joined(bin, "ffmpeg.exe")
+        binary = if std.sys.Fs.exists(near)? { near } else { "ffmpeg.exe" }
     }
     let cmd = std.sys.command(binary)
     cmd.args = ["-nostdin", "-v", "error", "-n", "-protocol_whitelist", "file"]

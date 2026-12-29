@@ -11,7 +11,7 @@ priv fn set_phase(mut a: App, p: Phase, message: str) needs { Desktop } {
 }
 
 priv fn failed(mut a: App, message: str) needs { Desktop } {
-    browser_abort(mut a)
+    a.call.client = ""
     if a.live { Desktop.capture_stop(); a.live = false }
     set_phase(mut a, .Error, message)
     a.hint = message.clone()
@@ -22,7 +22,7 @@ priv fn failed(mut a: App, message: str) needs { Desktop } {
 // a changed icon alone is easy to miss in the middle of a call.
 priv fn interrupted(mut a: App, message: str) needs { Machine } {
     let dir = if a.frames > 0 { a.dir.clone() } else { "" }
-    browser_abort(mut a)
+    a.call.client = ""
     if a.live { Desktop.capture_stop(); a.live = false }
     let text = message.clone()
     if !dir.is_empty() {
@@ -46,7 +46,7 @@ priv fn voice_consent(prefs: Settings) -> str {
     "\n\nВключено сравнение с локальными голосовыми профилями. Подтвердите, что все участники отдельно согласились на сравнение голосов."
 }
 
-priv fn start_capture(mut a: App, live: bool, bundle: str = "") needs { Machine } fails { std.sys.IoError } {
+priv fn start_capture(mut a: App, live: bool, bundle: str = "", site: str = "") needs { Machine } fails { std.sys.IoError } {
     let bundle_id = if bundle.is_empty() { a.prefs.selected_app.clone() } else { bundle.clone() }
     if live {
         if a.demo { return }
@@ -62,8 +62,8 @@ priv fn start_capture(mut a: App, live: bool, bundle: str = "") needs { Machine 
         }
         Desktop.show(-1)
         if !Desktop.confirm("Записать микрофон и весь звук приложения?",
-            "$bundle_id\n\nБудут слышны все звонки, вкладки и уведомления этого приложения. Закройте лишнее. Подтвердите, что участники предупреждены и согласны.${voice_consent(a.prefs)}", "Согласен, записать") { return }
-        if !bundle.is_empty() && !native_revalidate(bundle) { a.hint = "Звонок завершён или изменился."; return }
+            "${app_name(bundle_id)}${if site.is_empty() { "" } else { " · $site" }}\n\nБудут слышны все звонки, вкладки и уведомления этого приложения. Закройте лишнее. Микрофон пишется, даже если он выключен в самом звонке. Подтвердите, что участники предупреждены и согласны.${voice_consent(a.prefs)}", "Согласен, записать") { return }
+        if !bundle.is_empty() && !still_calling(bundle) { a.hint = "Звонок завершён или изменился."; return }
         if Desktop.capture_start(bundle_id) != 1 {
             failed(mut a, "Запустите один экземпляр выбранного приложения и проверьте микрофон.")
             return
@@ -76,7 +76,8 @@ priv fn start_capture(mut a: App, live: bool, bundle: str = "") needs { Machine 
     a.at = std.sys.Clock.now()
     reset_meeting(mut a)
     a.compare_this_call = live && a.prefs.voice_match
-    if live && bundle_id == TELEMOST { a.origin = "https://telemost.yandex.ru" }
+    a.origin = if !live { "" } else if bundle_id == TELEMOST { "https://telemost.yandex.ru" }
+        else if bundle_id == MTS_APP { MTS_LINK } else { site.clone() }
     set_phase(mut a, .Starting, "")
 }
 
@@ -181,7 +182,6 @@ priv fn recording_action(mut a: App, action: i32) needs { Machine } fails { std.
 }
 
 priv fn handle(mut a: App, action: i32) needs { Machine } fails { std.sys.IoError } {
-    if a.web.recording { browser_action(mut a, action)?; return }
     let recording = running(a)
     if recording { recording_action(mut a, action)? }
     if action == 1 { toggle_menu(a); return }
@@ -267,7 +267,7 @@ priv fn launch() -> u8 needs { Machine } fails { std.sys.IoError } {
     defer std.sys.Fs.Lock.release(move instance)
     let damaged = ""
     let documents = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), base, "Documents"), "Tape")
-    let prefs = if demo { Settings { root: std.path.join_in(std.path.host_flavor(), home, "meetings"), sources: presets(), catalog: 1 } }
+    let prefs = if demo { Settings { root: std.path.join_in(std.path.host_flavor(), home, "meetings"), sources: presets(), catalog: 2 } }
         else { load_settings(std.path.join_in(std.path.host_flavor(), home, "settings.json"), documents, mut damaged)? }
     if mode == "--smoke-llm" {
         let port = std.num.parse_u64(args.get_cloned(3) ?? "19371") ?? 0
@@ -298,10 +298,9 @@ priv fn launch() -> u8 needs { Machine } fails { std.sys.IoError } {
 priv fn ui_step(mut a: App) needs { Machine } {
     login_tick(mut a)
     privacy_tick(mut a)
-    browser_tick(mut a) catch { e => fault(mut a, io_message(e)) }
-    if !a.input_gap && (a.live || a.web.recording) && a.phase is .Starting | .Recording {
-        let last = if a.live { a.at / 1000000 } else { a.web.audio_at }
-        if std.sys.Clock.now() / 1000000 >= last + 2500 {
+    call_tick(mut a) catch { e => fault(mut a, io_message(e)) }
+    if !a.input_gap && a.live && a.phase is .Starting | .Recording {
+        if std.sys.Clock.now() >= a.at + 2_500_000_000 {
             a.input_gap = true
             a.meters = Meters {}
             render_meters(a)
@@ -329,7 +328,6 @@ priv fn run_ui(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
         else if updates_due(a) { check_updates(mut a, false) }
         else { ui_step(mut a) }
     }
-    browser_abort(mut a)
     0
 }
 

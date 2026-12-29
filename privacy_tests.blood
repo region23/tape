@@ -6,11 +6,11 @@ test "privacy prompts direct denied audio and call detector to the right setting
     assert update_permission(mut a, 2, 2)
     assert a.hint == "Ожидаем ответа macOS…"
     assert can_request(2, 2)
-    assert can_request(5, 2)
-    assert !can_request(1, 2) && !can_request(3, 2)
+    assert !can_request(1, 2) && !can_request(3, 2) && !can_request(5, 2) && !can_request(5, 4)
+    assert permission_label(4) == "Браузер закрыт" && permission_hint(5, 4).contains("Откройте Chrome")
     assert update_permission(mut a, 2, -1)
     assert a.hint.contains("Запись экрана")
-    assert permission_hint(5, -1).contains("Универсальный доступ")
+    assert permission_hint(5, -1).contains("Автоматизация")
     assert permission_hint(5, -2).contains("Системные настройки")
     assert update_permission(mut a, 2, 1)
     assert a.hint == "Доступ разрешён."

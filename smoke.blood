@@ -162,6 +162,9 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
     click(mut a, 21)?
     let _ = Desktop.poll(80)
     snapshot(a, 1, "sources")?
+    // The added sites go right after the presets.
+    let base = a.prefs.sources.len()
+    let row = 1000 + base.to_i32() * 3
     click(mut a, 1001)?
     if field(120) != "https://telemost.yandex.ru/" { return 1 }
     snapshot(a, 1, "edit")?
@@ -172,19 +175,19 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
     handle(mut a, 41)?
     Desktop.set(120, "http://corp.example", false)
     click(mut a, 46)?
-    if field(120) != "http://corp.example" || a.prefs.sources.len() != 3 { return 1 }
+    if field(120) != "http://corp.example" || a.prefs.sources.len() != base { return 1 }
     snapshot(a, 1, "invalid")?
     Desktop.set(120, "CORP.example/calls/*?token=redact", false)
     if !Desktop.edit_command(true) || Desktop.poll(300) != 46 { return 1 }
     handle(mut a, 46)?
-    if a.prefs.sources.len() != 4 || a.prefs.sources[3].path != "/calls" { return 1 }
-    click(mut a, 1010)?
+    if a.prefs.sources.len() != base + 1 || a.prefs.sources[base].path != "/calls" { return 1 }
+    click(mut a, row + 1)?
     if field(120) != "https://corp.example/calls" { return 1 }
     Desktop.set(120, "corp.example/new", false)
     click(mut a, 46)?
-    if a.prefs.sources[3].path != "/new" { return 1 }
-    click(mut a, 1011)?
-    if a.prefs.sources.len() != 3 { return 1 }
+    if a.prefs.sources[base].path != "/new" { return 1 }
+    click(mut a, row + 2)?
+    if a.prefs.sources.len() != base { return 1 }
     for domain in ["a.long.subdomain.example/meetings/weekly-planning/participants", "team.example", "calls.example"] {
         click(mut a, 45)?
         if Desktop.poll(300) != 41 { return 1 }
@@ -192,7 +195,7 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
         Desktop.set(120, domain, false)
         click(mut a, 46)?
     }
-    if a.prefs.sources.len() != 6 { return 1 }
+    if a.prefs.sources.len() != base + 3 { return 1 }
     if std.os.target() is .Windows {
         if a.offset != 4 { return 1 }
         click(mut a, 43)?
@@ -203,12 +206,12 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
         if a.offset != 0 { return 1 }
     } else {
         snapshot(a, 1, "sources-full")?
-        click(mut a, 1014)?
-        click(mut a, 1014)?
-        if a.prefs.sources.len() != 4 { return 1 }
+        click(mut a, row + 5)?
+        click(mut a, row + 5)?
+        if a.prefs.sources.len() != base + 1 { return 1 }
     }
-    click(mut a, 1011)?
-    if a.prefs.sources.len() != 3 { return 1 }
+    click(mut a, row + 2)?
+    if a.prefs.sources.len() != base { return 1 }
     // Automatic capture is refused until a source is switched on.
     click(mut a, 1)?
     if !(std.os.target() is .Windows) {

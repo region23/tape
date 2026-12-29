@@ -7,6 +7,22 @@
 #import <UserNotifications/UserNotifications.h>
 
 static EKEventStore *store;
+enum { OpenFailed = -2, Settings = -1, Granted = 1, Requesting = 2, Checking = 3, Closed = 4 };
+
+// Reading tab addresses needs a separate Automation consent for each browser.
+// macOS can ask for it only while that browser is running.
+static int browserAccess(bool ask) {
+    int result = Closed;
+    for (NSString *bundle in @[@"com.google.Chrome", @"ru.yandex.desktop.yandex-browser"]) {
+        if (![NSRunningApplication runningApplicationsWithBundleIdentifier:bundle].count) continue;
+        NSAppleEventDescriptor *target = [NSAppleEventDescriptor descriptorWithBundleIdentifier:bundle];
+        OSStatus s = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, ask);
+        if (s == errAEEventWouldRequireUserConsent) result = 0;
+        else if (s != noErr && result) result = Settings;
+        else if (s == noErr && result == Closed) result = Granted;
+    }
+    return result;
+}
 
 // Keep the authorization gate independent from the display snapshot. Capture
 // and calendar access must check the actual permission even after revocation.
@@ -21,7 +37,7 @@ static int accessStatus(int kind) {
         if (s == EKAuthorizationStatusFullAccess) return 1;
         return s == EKAuthorizationStatusDenied || s == EKAuthorizationStatusRestricted ? -1 : 0;
     }
-    if (kind == 5) return AXIsProcessTrusted();
+    if (kind == 5) return browserAccess(false);
     return 0;
 }
 
@@ -34,7 +50,6 @@ typedef struct {
     NSTimeInterval nextCheck, fastUntil;
 } PermissionView;
 static PermissionView permissions[6];
-enum { OpenFailed = -2, Settings = -1, Granted = 1, Requesting = 2, Checking = 3 };
 
 int tape_permission_view(int kind, bool force) {
     @autoreleasepool {
@@ -69,7 +84,7 @@ static NSString *privacyPane(int kind) {
         case 1: return @"Privacy_Microphone";
         case 2: return @"Privacy_ScreenCapture";
         case 3: return @"Privacy_Calendars";
-        case 5: return @"Privacy_Accessibility";
+        case 5: return @"Privacy_Automation";
         default: return nil;
     }
 }
@@ -105,7 +120,7 @@ int tape_permission(int kind, bool ask) {
         }
         if (!privacyPane(kind)) return OpenFailed;
         PermissionView *p = &permissions[kind];
-        bool direct = p->requested && (kind == 2 || kind == 5);
+        bool direct = p->requested && kind == 2;
         if (p->status == Requesting && !direct) return Requesting;
         p->requested = true;
         p->checking = false;
@@ -114,12 +129,16 @@ int tape_permission(int kind, bool ask) {
         unsigned generation = ++p->generation;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             int status = accessStatus(kind);
-            if (status || direct) {
+            if (status == Closed) {
+                dispatch_async(dispatch_get_main_queue(), ^{ if (p->generation == generation) p->status = Closed; });
+            } else if (status || direct) {
                 completeRequest(kind, generation, status == Granted, status != Granted);
             } else if (kind == 1) {
                 [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
                     completeRequest(kind, generation, granted, false);
                 }];
+            } else if (kind == 5) {
+                completeRequest(kind, generation, browserAccess(true) == Granted, false);
             } else if (kind == 3) {
                 EKEventStore *request = [EKEventStore new];
                 [request requestFullAccessToEventsWithCompletion:^(BOOL granted, NSError *error) {
@@ -128,10 +147,8 @@ int tape_permission(int kind, bool ask) {
                     completeRequest(kind, generation, granted, false);
                 }];
             } else {
-                // CG does not prompt again after denial. AX's prompt is async
-                // and may be suppressed. Route both to their exact TCC pane.
-                bool granted = kind == 2 ? CGRequestScreenCaptureAccess() :
-                    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt:@YES});
+                // CG does not prompt again after denial. Open its exact TCC pane.
+                bool granted = CGRequestScreenCaptureAccess();
                 completeRequest(kind, generation, granted, !granted);
             }
         });

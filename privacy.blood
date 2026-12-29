@@ -7,12 +7,13 @@ priv fn permission_label(status: i32) -> str {
         1 => "Разрешено"
         2 => "Запрос…"
         3 => "Проверка…"
+        4 => "Браузер закрыт"
         _ => "Нет доступа"
     }
 }
 
 priv fn can_request(kind: i32, status: i32) -> bool {
-    status <= 0 || (status == 2 && (kind == 2 || kind == 5))
+    status <= 0 || (status == 2 && kind == 2)
 }
 
 priv fn permission_hint(kind: i32, status: i32) -> str {
@@ -22,11 +23,12 @@ priv fn permission_hint(kind: i32, status: i32) -> str {
         1 => "Микрофон"
         2 => "Запись экрана и системного аудио"
         3 => "Календари"
-        _ => "Универсальный доступ"
+        _ => "Автоматизация"
     }
     if status == -2 { return "Откройте «Системные настройки» → «Конфиденциальность и безопасность» → «$pane» и включите Tape." }
     if kind == 2 { return "Включите Tape в разделе «$pane». Если доступ уже включён, перезапустите Tape." }
-    if kind == 5 { return "Включите Tape в разделе «$pane». Если приложения нет в списке, добавьте Tape.app кнопкой «+»." }
+    if status == 4 { return "Откройте Chrome или Яндекс Браузер и повторите запрос." }
+    if kind == 5 { return "Включите браузер под строкой Tape в разделе «$pane»." }
     "Включите Tape в разделе «$pane» в настройках конфиденциальности macOS."
 }
 

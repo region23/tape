@@ -78,24 +78,3 @@ test "meters use the fixture and fallback samples actually persisted" {
         assert m.mic[21] == 12 && m.remote[21] == 12
     }
 }
-
-test "meters skip rejected and paused Chrome packets" {
-    provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("tape-web-levels")?
-        defer std.r#test.TempDir.close_quiet(move t)
-        let a = App { prefs: Settings { root: t.path().clone() }, home: t.path().clone(), phase: .Recording }
-        a.web.recording = true
-        a.web.epoch = 1
-        let mic = Vec.filled<u8>(3200, 0)
-        let remote = Vec.filled<u8>(3200, 4)
-        let msg = WebMessage { op: "pcm", epoch: 1, mic: std.enc.base64_str(mic, .Standard), remote: std.enc.base64_str(remote, .Standard) }
-        assert append_packet(mut a, msg, 100)?
-        assert a.meters.mic_quiet == 1600 && a.meters.remote_quiet == 0
-        assert a.meters.remote[20] > 0 && a.meters.remote[21] > 0
-        assert !append_packet(mut a, msg, 110)?
-        a.phase = .Paused
-        msg.sequence = 1
-        assert !append_packet(mut a, msg, 120)?
-        assert a.meters.mic_quiet == 1600 && a.meters.remote[19] == 0
-    }
-}

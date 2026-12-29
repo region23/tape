@@ -161,13 +161,11 @@ bool tape_preview(SLICE(path),uint64_t start,uint64_t end) {
     return false;
 }
 
-// There is no EventKit, AX or installed Native Messaging host on this target.
+// There is no EventKit or call detector on this target.
 // Report unavailable rather than infer a call from an open window or URL.
 size_t tape_events(int64_t start,char *out,size_t cap) { (void)start; (void)out; (void)cap; return 0; }
 // Lists are paged on this target and a stopped stream ends the capture.
 void tape_scroll(int tag,int x,int y,int w,int h,int content) { (void)tag; (void)x; (void)y; (void)w; (void)h; (void)content; }
 int32_t tape_capture_missing(void) { return 0; }
-int32_t tape_bridge_read(unsigned char *out,size_t n) { (void)out; (void)n; return 0; }
-bool tape_bridge_send(SLICE(command)) { (void)command; (void)commandN; return false; }
-void tape_bridge_close(void) {}
 int32_t tape_call_state(SLICE(bundle)) { (void)bundle; (void)bundleN; return 0; }
+int32_t tape_call_tabs(SLICE(bundle),char *out,size_t cap) { (void)bundle; (void)bundleN; (void)out; (void)cap; return -1; }

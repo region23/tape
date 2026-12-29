@@ -10,11 +10,16 @@ priv struct Source {
 }
 
 priv fn presets() -> Vec<Source> {
-    [
+    let list: Vec<Source> = [
         Source { label: "Телемост", identity: "https://telemost.yandex.ru" }
         Source { label: "eXpress", app: true, identity: if std.os.target() is .Windows { "" } else { EXPRESS } }
         Source { label: "МТС Линк", identity: MTS_LINK }
     ]
+    if !(std.os.target() is .Windows) {
+        list.push(Source { label: "Телемост, приложение", app: true, identity: TELEMOST })
+        list.push(Source { label: "МТС Линк, приложение", app: true, identity: MTS_APP })
+    }
+    list
 }
 
 // Only store the canonical origin and a path prefix. A path segment must match
@@ -39,8 +44,7 @@ priv fn matches(src: Source, app: bool, input: str) -> bool {
     src.identity == site.identity && (src.path == "/" || src.path == site.path || site.path.starts_with("${src.path}/"))
 }
 
-// Events are accepted only from a trusted platform adapter with an isolated
-// audio session. There is deliberately no "meeting started" CLI or URL scheme.
+// Events are accepted only from a trusted platform adapter. There is deliberately no "meeting started" CLI or URL scheme.
 @derive(Copy, Eq)
 priv enum Signal { Unknown, Joined, Muted, Reconnecting, Ended, Closed }
 
@@ -49,7 +53,6 @@ priv struct Observation {
     app: bool = false
     identity: str
     verified: bool = false
-    isolated: bool = false
     signal: Signal = .Unknown
     ms: u64
 }
@@ -74,7 +77,7 @@ priv fn observe(mut g: Gate, src: Source, event: Observation, opt_in: bool) -> D
     }
     if !g.session.is_empty() {
         if event.session != g.session { return .Wait }
-        if event.signal == .Closed || !event.isolated {
+        if event.signal == .Closed {
             g = Gate {}
             return .Stop
         }
@@ -85,14 +88,14 @@ priv fn observe(mut g: Gate, src: Source, event: Observation, opt_in: bool) -> D
         if event.ms >= (g.lost ?? event.ms) + grace { g = Gate {}; return .Stop }
         return .Wait
     }
-    if !event.isolated || event.signal != .Joined {
+    if event.signal != .Joined {
         if g.pending == event.session { g = Gate {} }
         return .Wait
     }
     if g.pending != event.session || event.ms < g.since || event.ms > g.since + 5000 {
         g.pending = event.session.clone()
         g.since = event.ms
-    } else if event.ms >= g.since + 1200 {
+    } else if event.ms >= g.since + 3000 {
         g.session = event.session.clone()
         return .Begin
     }
@@ -125,63 +128,20 @@ priv fn overlaps(events: Vec<Event>, start: i64, origin: str) -> Vec<Event> {
 priv const EXPRESS: str = "ru.unlimitedtech.express.desktop"
 priv const TELEMOST: str = "ru.yandex.desktop.telemost"
 priv const MTS_LINK: str = "https://my.mts-link.ru"
+priv const MTS_APP: str = "ru.weteams.desktop"
+priv const CHROME: str = "com.google.Chrome"
+priv const YANDEX: str = "ru.yandex.desktop.yandex-browser"
 
 priv fn is_verified_app(bundle: str) -> bool {
-    !(std.os.target() is .Windows) && (bundle == EXPRESS || bundle == TELEMOST)
+    !(std.os.target() is .Windows) && (bundle == EXPRESS || bundle == TELEMOST || bundle == MTS_APP)
 }
 
-// Adapter flags in native/call.m. Only same-window controls in an authenticated
-// client plus simultaneous audio input/output can prompt the user to record.
-// During a recorded call the controls may hide while its audio keeps running.
-priv fn native_signal(mask: i32, held: bool = false) -> Signal {
+// Adapter flags in native/call.m: 1 running, 2 microphone, 4 sound. Both sounds
+// at once start a call. While it is held, a muted or silent side is normal.
+priv fn call_signal(mask: i32, open: bool = true, held: bool = false) -> Signal {
     if mask < 0 { return .Unknown }
     if mask == 0 { return .Closed }
-    if (mask & 7) != 7 {
-        if !held || (mask & 24) == 0 { return .Ended }
-        return if (mask & 24) == 24 { .Muted } else { .Reconnecting }
-    }
-    if (mask & 16) == 0 { return .Reconnecting }
-    if (mask & 32) != 0 { return .Muted }
-    if (mask & 8) == 0 { return .Reconnecting }
-    .Joined
-}
-
-@derive(std.Json)
-priv struct WebMessage {
-    op: str
-    site: str = ""
-    linked: bool = false
-    leave: bool = false
-    control: bool = false
-    incoming: u64 = 0
-    epoch: u64 = 0
-    sequence: u64 = 0
-    mic: str = ""
-    remote: str = ""
-}
-
-priv fn web_signal(msg: WebMessage, previous: u64, held: bool = false) -> Signal {
-    if !msg.leave || !msg.control {
-        // Sites hide their toolbar. Live packets still prove the call.
-        if !held || !msg.linked { return .Ended }
-        return if msg.incoming > previous { .Muted } else { .Reconnecting }
-    }
-    if !msg.linked { return .Reconnecting }
-    if previous == 0 || msg.incoming <= previous { return .Muted }
-    .Joined
-}
-
-priv fn web_samples(raw: str) -> Option<Vec<u8>> {
-    // Exactly 100 ms of mono PCM16LE at 16 kHz, strict padded Base64.
-    if raw.len() != 4268 { return .None }
-    let bytes = (try std.enc.base64_decode_vec_with(raw, .Standard, .Strict)).ok()?
-    if bytes.len() != 3200 { return .None }
-    .Some(bytes)
-}
-
-priv fn source_for(sources: Vec<Source>, app: bool, identity: str) -> Option<Source> {
-    for s in sources {
-        if matches(s, app, identity) { return .Some(s.clone()) }
-    }
-    .None
+    if !open { return .Ended }
+    if (mask & 6) == 6 { return .Joined }
+    if held && (mask & 6) != 0 { .Muted } else { .Reconnecting }
 }

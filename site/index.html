@@ -33,8 +33,8 @@ p { margin:0 0 16px } .soft { color:var(--soft) }
 .solid canvas { visibility:visible; filter:drop-shadow(0 0 1px rgba(27,32,44,.6)) } .solid svg { visibility:hidden }
 .hero .state { display:flex; align-items:center; justify-content:center; gap:10px; margin:8px 0 0; font-size:19px; font-weight:600; font-variant-numeric:tabular-nums }
 #dot { width:12px; height:12px; border-radius:50%; background:#8d95a5; transition:background .3s }
-.install { display:flex; max-width:540px; background:var(--ink); color:var(--bg); border-radius:12px; overflow:hidden; margin:28px 0 12px }
-.install code { flex:1; padding:15px 18px; overflow-x:auto; white-space:nowrap; font:15px/1.6 ui-monospace,Menlo,monospace }
+.install { display:flex; max-width:540px; background:var(--ink); color:var(--bg); border-radius:12px; overflow:hidden; margin:24px 0 12px }
+.install code { flex:1; padding:15px 18px; overflow-x:auto; white-space:pre; font:15px/1.6 ui-monospace,Menlo,monospace }
 .install button { border:0; background:var(--red); color:#fff; font:600 15px/1 inherit; font-family:inherit; padding:0 20px; cursor:pointer }
 .install button:focus-visible, a:focus-visible { outline:3px solid var(--link); outline-offset:2px }
 .hero .small { font-size:15px; max-width:none }
@@ -54,8 +54,11 @@ footer { padding-top:28px; padding-bottom:56px; border-top:1px solid var(--line)
       <h1>Запись и расшифровка созвонов</h1>
       <p class="soft">Tape записывает ваши созвоны и расшифровывает их прямо на компьютере. Регистрироваться не нужно, аудио никуда не отправляется.</p>
       <p class="soft">Поддерживает Телемост, МТС Линк и eXpress. Другие звонилки можно добавить самому.</p>
-      <div class="install"><code id="cmd">brew install --cask region23/tap/tape</code><button type="button" id="copy">Копировать</button></div>
-      <p class="soft small">Для Mac на Apple Silicon с macOS 26 и новее. Ставится через <a href="https://brew.sh/ru/">Homebrew</a>.<br>Версия для Windows 11 пока только <a href="https://github.com/region23/tape/blob/main/docs/windows.md">в исходниках</a>.</p>
+      <div class="install"><code>brew install --cask region23/tap/tape</code><button type="button">Копировать</button></div>
+      <p class="soft small">Для Mac на Apple Silicon с macOS 26 и новее, через <a href="https://brew.sh/ru/">Homebrew</a>.</p>
+      <div class="install"><code>scoop bucket add region23 https://github.com/region23/scoop-bucket
+scoop install region23/tape</code><button type="button">Копировать</button></div>
+      <p class="soft small">Для Windows 11, через <a href="https://scoop.sh">Scoop</a>. Автозапись звонков пока работает только на Mac.</p>
     </div>
     <div>
       <div id="tape" class="stage">
@@ -76,7 +79,7 @@ footer { padding-top:28px; padding-bottom:56px; border-top:1px solid var(--line)
     <img class="shot" src="recording.png" width="704" height="828" alt="Меню Tape во время записи: таймер, уровни двух дорожек, пауза и остановка">
     <div>
       <h2>Запись из строки меню</h2>
-      <p>Один раз выберите в настройках приложение, в котором созваниваетесь. Подойдёт любое, даже браузер. Дальше запись начинается и заканчивается в меню кассеты.</p>
+      <p>Один раз выберите в настройках приложение, в котором созваниваетесь. Подойдёт любое, даже браузер. Дальше запись начинается и заканчивается в меню кассеты. На Mac можно включить автозапись: Tape сам заметит звонок и спросит, записать ли его.</p>
       <p>Tape берёт звук только из этого приложения, поэтому музыка из плеера в запись не попадёт. Микрофон пишется отдельно, так проще понять, где вы, а где собеседники.</p>
       <p>Расшифровка идёт в фоне, и следующий звонок можно записывать сразу.</p>
     </div>
@@ -103,12 +106,14 @@ footer { padding-top:28px; padding-bottom:56px; border-top:1px solid var(--line)
 </footer>
 <script src="cassette.js"></script>
 <script>
-const button = document.getElementById("copy");
-button.addEventListener("click", async () => {
-  try { await navigator.clipboard.writeText(document.getElementById("cmd").textContent); button.textContent = "Готово"; }
-  catch { getSelection().selectAllChildren(document.getElementById("cmd")); button.textContent = "Нажмите ⌘C"; }
-  setTimeout(() => { button.textContent = "Копировать"; }, 2000);
-});
+for (const button of document.querySelectorAll(".install button")) {
+  const command = button.previousElementSibling;
+  button.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(command.textContent); button.textContent = "Готово"; }
+    catch { getSelection().selectAllChildren(command); button.textContent = "Нажмите ⌘C"; }
+    setTimeout(() => { button.textContent = "Копировать"; }, 2000);
+  });
+}
 </script>
 </body>
 </html>

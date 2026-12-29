@@ -37,7 +37,7 @@ priv struct App {
     advanced: bool = false
     models: Vec<str> = []
     catalog_base: str = ""
-    web: BrowserSession = BrowserSession {}
+    call: CallWatch = CallWatch {}
     who: Review = Review {}
     origin: str = ""
     events: Vec<Event> = []
@@ -114,7 +114,7 @@ priv fn track_detail(a: App) -> str {
     let mic = quiet_track(a.phase, a.meters.mic_quiet)
     if mic && remote { return "Тишина на обеих дорожках" }
     if mic { return "Микрофон · тишина" }
-    if remote { return if a.web.recording { "Вкладка · тишина" } else { "Система · тишина" } }
+    if remote { return "Система · тишина" }
     if a.step != .Idle { "Предыдущая встреча обрабатывается" } else { "Текущая встреча" }
 }
 
@@ -134,7 +134,7 @@ priv fn menu(a: App) needs { Desktop } {
     if !busy {
         text_at(182, 13, 77, "Система", 1)
         text_at(182, 42, 77, "Микрофон", 1)
-        Desktop.control(25, 104, 264, 14, 68, 22, if a.web.recording { "Звук вкладки Chrome" } else { "Системное аудио выбранного приложения" }, "blue")
+        Desktop.control(25, 104, 264, 14, 68, 22, "Системное аудио выбранного приложения", "blue")
         Desktop.control(25, 105, 264, 43, 68, 22, "Звук микрофона", "purple")
     }
     let dot = match shown(a) {
@@ -149,7 +149,7 @@ priv fn menu(a: App) needs { Desktop } {
     line(20, 76, 312)
     if running {
         Desktop.control(1, 106, 20, 87, 312, 21, track_detail(a), "")
-        text_at(20, 108, 312, if a.live || a.web.recording { capture_label(a) } else { "Тестовая встреча" }, 2, 24)
+        text_at(20, 108, 312, if a.live { capture_label(a) } else { "Тестовая встреча" }, 2, 24)
         if a.phase == .Paused { Desktop.control(4, 4, 16, 144, 155, 36, "Продолжить", "circle.fill") }
         else { Desktop.control(4, 4, 16, 144, 155, 36, "Пауза", "pause.fill") }
         if !active(a.phase) { Desktop.enable(4, false, "Ожидание звука") }
@@ -279,7 +279,7 @@ priv fn recording_page(a: App) needs { Desktop } {
     toggle(9, 696, 156, "Автозапись встреч", a.prefs.automatic)
     let windows = std.os.target() is .Windows
     if windows { Desktop.enable(9, false, "В Windows доступен ручной запуск") }
-    text_at(238, 184, 500, if windows { "В Windows правила сохраняются. Запускайте запись вручную." } else { "Запуск после входа в звонок. Для сайтов нужен модуль Chrome." }, 1)
+    text_at(238, 184, 500, if windows { "В Windows правила сохраняются. Запускайте запись вручную." } else { "Tape заметит звонок и спросит, записать ли его." }, 1)
     text_at(238, 224, 210, "Источники", 2)
     button(45, 706, 218, 32, "Добавить сайт или приложение", 24, "plus")
     let total = a.prefs.sources.len()
@@ -339,8 +339,8 @@ priv fn privacy_page(a: App) needs { Desktop } {
     let windows = std.os.target() is .Windows
     text_at(238, 74, 410, if windows { "Разрешения Windows" } else { "Разрешения macOS" }, 2)
     icon_button(54, 706, 68, "Обновить статус разрешений", "arrow.clockwise")
-    let labels = ["Микрофон", "Аудио приложения", "Календарь", "Детектор звонка"]
-    let icons = ["mic", "speaker.wave.2", "calendar", "accessibility"]
+    let labels = ["Микрофон", "Аудио приложения", "Календарь", "Вкладки браузера"]
+    let icons = ["mic", "speaker.wave.2", "calendar", "macwindow"]
     let n: u64 = if windows { 2 } else { 4 }
     group_box(238, 110, 500, n.to_i32()*46)
     for i in 0..n {
@@ -353,11 +353,11 @@ priv fn privacy_page(a: App) needs { Desktop } {
         text_at(462, y+13, 126, permission_label(s), 1)
         if s == 1 { symbol(690, y+11, "checkmark.circle") }
         else if can_request(kind, s) {
-            button(if i == 3 { 57 } else { i.to_i32()+50 }, 594, y+7, 130, if s == 0 && kind != 5 { "Запросить…" } else { "Настройки…" })
+            button(if i == 3 { 57 } else { i.to_i32()+50 }, 594, y+7, 130, if s == 0 { "Запросить…" } else { "Настройки…" })
         }
     }
     if !windows {
-        text_at(238, 302, 500, "Для звука нужна запись экрана и системного аудио. Видео не сохраняется. Для детектора нужен «Универсальный доступ».", 1, 51)
+        text_at(238, 302, 500, "Для звука нужна запись экрана и системного аудио. Видео не сохраняется. По адресам вкладок Tape узнаёт звонок на сайте.", 1, 51)
         text_at(238, 361, 433, "Искать встречу в календаре после записи")
         toggle(58, 696, 359, "Искать встречу в календаре", a.prefs.calendar_match)
     }

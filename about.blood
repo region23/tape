@@ -1,7 +1,7 @@
 namespace tape
 
 // The only place with the version. The build script copies it to the bundle.
-priv const VERSION: str = "0.1.1"
+priv const VERSION: str = "0.1.2"
 priv const SITE: str = "https://tape.makeitbeta.ru"
 priv const CHANNEL: str = "https://t.me/pavlenkodev"
 priv const SOURCE: str = "https://github.com/region23/tape"
@@ -16,10 +16,11 @@ priv fn about_page(a: App) needs { Desktop } {
     text_at(238, 178, 230, "Обновления", 2)
     if a.update.is_empty() {
         button(91, 562, 172, 176, "Проверить сейчас")
-        text_at(238, 208, 500, "Homebrew обновляет Tape командой brew upgrade.", 1)
+        text_at(238, 208, 500, if std.os.target() is .Windows { "Scoop обновляет Tape командой scoop update tape." }
+            else { "Homebrew обновляет Tape командой brew upgrade." }, 1)
     } else {
         button(93, 562, 172, 176, "Что нового…", 6)
-        text_at(238, 208, 500, if std.os.target() is .Windows { "Доступна версия ${a.update}. Скачайте её со страницы релиза." }
+        text_at(238, 208, 500, if std.os.target() is .Windows { "Доступна версия ${a.update}. Выполните scoop update tape" }
             else { "Доступна версия ${a.update}. Выполните brew upgrade --cask tape" }, 0)
     }
     text_at(238, 245, 433, "Сообщать о новых версиях")
