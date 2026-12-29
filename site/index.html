@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tape — запись и расшифровка встреч на Mac</title>
-<meta name="description" content="Tape записывает встречи, расшифровывает их на вашем Mac и готовит итоги. Без аккаунта и облака. Открытый код.">
+<meta name="description" content="Программа для Mac, которая записывает звонки и расшифровывает их прямо на компьютере. Бесплатная, с открытым кодом.">
 <meta property="og:title" content="Tape — запись и расшифровка встреч на Mac">
-<meta property="og:description" content="Аудио, тексты и голоса остаются на вашем компьютере. Открытый код, лицензия MIT.">
+<meta property="og:description" content="Записывает звонок и микрофон, расшифровывает разговор прямо на компьютере. Бесплатно, код открыт.">
 <meta property="og:image" content="https://tape.makeitbeta.ru/icon.png">
 <meta property="og:url" content="https://tape.makeitbeta.ru/">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -31,36 +31,30 @@ p { margin:0 0 16px } .soft { color:var(--soft) }
 .stage::after { content:""; position:absolute; z-index:-1; left:18%; right:18%; bottom:3%; height:9%; border-radius:50%; background:#000; opacity:.28; filter:blur(18px) }
 .stage canvas { position:absolute; inset:0; width:100%; height:100%; visibility:hidden; cursor:grab; touch-action:pan-y } .stage canvas:active { cursor:grabbing }
 .solid canvas { visibility:visible; filter:drop-shadow(0 0 1px rgba(27,32,44,.6)) } .solid svg { visibility:hidden }
-.hero .state { display:flex; align-items:center; justify-content:center; gap:10px; margin:8px 0 16px; font-size:19px; font-weight:600; font-variant-numeric:tabular-nums }
+.hero .state { display:flex; align-items:center; justify-content:center; gap:10px; margin:8px 0 0; font-size:19px; font-weight:600; font-variant-numeric:tabular-nums }
 #dot { width:12px; height:12px; border-radius:50%; background:#8d95a5; transition:background .3s }
-.states { display:flex; justify-content:center; flex-wrap:wrap; gap:6px }
-.states button { border:1px solid var(--line); background:var(--card); color:var(--ink); font:15px/1 inherit; font-family:inherit; padding:10px 14px; border-radius:9px; cursor:pointer }
-.states button[aria-pressed=true] { border-color:var(--ink) }
-.states button:focus-visible { outline:3px solid var(--link); outline-offset:2px }
 .install { display:flex; max-width:540px; background:var(--ink); color:var(--bg); border-radius:12px; overflow:hidden; margin:28px 0 12px }
 .install code { flex:1; padding:15px 18px; overflow-x:auto; white-space:nowrap; font:15px/1.6 ui-monospace,Menlo,monospace }
 .install button { border:0; background:var(--red); color:#fff; font:600 15px/1 inherit; font-family:inherit; padding:0 20px; cursor:pointer }
 .install button:focus-visible, a:focus-visible { outline:3px solid var(--link); outline-offset:2px }
-.hero .small { font-size:15px }
+.hero .small { font-size:15px; max-width:none }
 section { padding:56px 0; border-top:1px solid var(--line) }
 .split { display:grid; grid-template-columns:352px 1fr; gap:56px; align-items:center }
 .shot { width:100%; height:auto; border-radius:14px; border:1px solid var(--line); display:block }
-dl { margin:0 } dt { font-weight:650; margin-top:18px } dt:first-child { margin-top:0 } dd { margin:2px 0 0; color:var(--soft) }
 .wide { margin-top:28px }
-.limits { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:28px 32px }
-.limits ul { margin:0; padding-left:20px } .limits li { margin:6px 0 }
+.text { max-width:42em }
 footer { padding-top:28px; padding-bottom:56px; border-top:1px solid var(--line); display:flex; flex-wrap:wrap; gap:8px 28px; font-size:16px }
-@media (max-width:780px) { .hero, .split { grid-template-columns:1fr; gap:36px } .hero { padding:40px 0 48px } .stage { max-width:440px; margin:auto } .split .shot { max-width:352px } section { padding:44px 0 } .limits { padding:22px } .install { flex-direction:column } .install code { font-size:14px } .install button { padding:14px } }
+@media (max-width:780px) { .hero, .split { grid-template-columns:1fr; gap:36px } .hero { padding:40px 0 48px } .stage { max-width:440px; margin:auto } .split .shot { max-width:352px } section { padding:44px 0 } .install { flex-direction:column } .install code { font-size:14px } .install button { padding:14px } }
 </style>
 </head>
 <body>
 <main>
   <div class="hero">
     <div>
-      <h1>Встреча записана. Расшифровка у вас.</h1>
-      <p class="soft">Tape живёт в строке меню Mac, пишет звонок и микрофон двумя дорожками и превращает их в текст с именами и временем. Всё это без аккаунта и отправки аудио в облако.</p>
+      <h1>Запись и расшифровка звонков на Mac</h1>
+      <p class="soft">Tape записывает звук звонка и ваш микрофон, а потом расшифровывает разговор прямо на компьютере. Регистрироваться не нужно, аудио никуда не отправляется.</p>
       <div class="install"><code id="cmd">brew install --cask region23/tap/tape</code><button type="button" id="copy">Копировать</button></div>
-      <p class="soft small">macOS 26 и новее, Apple Silicon. Нужен <a href="https://brew.sh/ru/">Homebrew</a>.</p>
+      <p class="soft small">Для macOS 26 и новее на Apple Silicon. Ставится через <a href="https://brew.sh/ru/">Homebrew</a>.</p>
     </div>
     <div>
       <div id="tape" class="stage">
@@ -74,51 +68,41 @@ footer { padding-top:28px; padding-bottom:56px; border-top:1px solid var(--line)
         <canvas role="img" aria-label="Объёмная кассета Tape. Цвет и катушки показывают состояние записи"></canvas>
       </div>
       <p class="state"><span id="dot"></span><span id="state">Ожидание</span></p>
-      <div class="states" role="group" aria-label="Показать состояние">
-        <button type="button" data-state="recording">Запись</button><button type="button" data-state="paused">Пауза</button><button type="button" data-state="processing">Обработка</button><button type="button" data-state="ready">Готово</button>
-      </div>
     </div>
   </div>
 
   <section class="split">
     <img class="shot" src="recording.png" width="704" height="828" alt="Меню Tape во время записи: таймер, уровни двух дорожек, пауза и остановка">
     <div>
-      <h2>Одна кнопка, две дорожки</h2>
-      <dl>
-        <dt>Только выбранное приложение</dt><dd>Tape пишет звук одного приложения и ваш микрофон, а не всё, что играет на компьютере.</dd>
-        <dt>Обработка в фоне</dt><dd>Пока одна встреча расшифровывается, можно записывать следующую.</dd>
-        <dt>Запись переживёт сбой</dt><dd>После сбоя или выключения Mac Tape сам доделает прерванную встречу.</dd>
-      </dl>
+      <h2>Запись из строки меню</h2>
+      <p>Один раз выберите в настройках приложение, в котором созваниваетесь. Дальше запись начинается и заканчивается в меню кассеты.</p>
+      <p>Tape берёт звук только из этого приложения, поэтому музыка из плеера в запись не попадёт. Микрофон пишется отдельно, так проще понять, где вы, а где собеседники.</p>
+      <p>Расшифровка идёт в фоне, и следующий звонок можно записывать сразу.</p>
     </div>
   </section>
 
   <section>
-    <h2>Кто что сказал</h2>
-    <p class="soft">Tape разделяет голоса и показывает короткие отрывки. Послушайте, подпишите имена, и они появятся в тексте и итогах.</p>
+    <h2>Расшифровка с именами</h2>
+    <p class="text">После звонка Tape покажет, какие голоса услышал, и даст прослушать отрывок каждого. Впишите имена, и они появятся в расшифровке и итогах. Если кого-то не узнали, оставьте поле пустым.</p>
     <img class="shot wide" src="review.png" width="1528" height="1080" loading="lazy" alt="Окно «Кто говорил?» с голосами встречи и полями для имён">
   </section>
 
   <section>
-    <h2>Файлы ваши</h2>
-    <p>Каждая встреча — папка с MP3, расшифровкой и итогами в Markdown. Их можно открыть, найти и перенести без Tape.</p>
-    <p class="soft">Речь распознаётся на Mac. Для итогов подключите свою модель: локальную, например через oMLX, Ollama или LM Studio, либо внешний сервер. Внешний сервер получит текст встречи, но только после вашего согласия. Аудио не передаётся никуда.</p>
+    <h2>Итоги и файлы</h2>
+    <p class="text">Итоги пишет языковая модель, которую вы подключаете сами. Она может работать на вашем компьютере, например в oMLX, Ollama или LM Studio, или на чужом сервере. На чужой сервер уйдёт только текст разговора, и сначала Tape спросит разрешения. Без модели у вас будут запись и расшифровка.</p>
+    <p class="text">Каждый звонок хранится в своей папке: звук в MP3, расшифровка и итоги в Markdown. Их можно открыть в любом редакторе, даже если вы удалите Tape.</p>
   </section>
 
   <section>
-    <div class="limits">
-      <h2>Что стоит знать заранее</h2>
-      <ul>
-        <li>Это ранняя версия. Проверьте её на тестовом звонке до важной встречи.</li>
-        <li>Предупредите участников о записи и получите их согласие.</li>
-        <li>Используйте наушники, иначе микрофон услышит собеседников из колонок.</li>
-        <li>Имена, решения и сроки в итогах сверяйте с расшифровкой.</li>
-      </ul>
-    </div>
+    <h2>Перед первым звонком</h2>
+    <p class="text">Это первая версия. Она проверена на тестовых записях, но ещё не на настоящих звонках, поэтому начните с пробного. Если что-то сломается, напишите <a href="https://github.com/region23/tape/issues">на GitHub</a>.</p>
+    <p class="text">Наденьте наушники. Иначе микрофон услышит собеседников из колонок, и в расшифровке появятся повторы.</p>
+    <p class="text">Предупредите всех, что записываете. Имена, сроки и договорённости из итогов сверяйте с расшифровкой: модель иногда ошибается.</p>
   </section>
 </main>
 <footer>
-  <a href="https://github.com/region23/tape">Исходный код</a>
-  <a href="https://github.com/region23/tape/releases">Версии</a>
+  <a href="https://github.com/region23/tape">Код на GitHub</a>
+  <a href="https://github.com/region23/tape/releases">Все версии</a>
   <a href="https://t.me/pavlenkodev">Телеграм-канал автора</a>
   <span class="soft">Лицензия MIT</span>
 </footer>

@@ -3,16 +3,15 @@
 (() => {
 const box = document.getElementById("tape"), canvas = box.querySelector("canvas");
 const label = document.getElementById("state"), dot = document.getElementById("dot");
-const buttons = [...document.querySelectorAll("[data-state]")];
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 
-const DARK = [.014,.018,.032], RED = [.8,.008,.024], BLUE = [.004,.1,.8];
+const DARK = [.014,.018,.032], RED = [.8,.008,.024], BLUE = [.004,.1,.8], GREEN = [.006,.3,.06];
 const states = {
   idle:       { color: DARK, css: "#8d95a5", wait: 2.5, next: "recording" },
   recording:  { color: RED,  css: "#e5342f", wait: 6,   next: "paused" },
   paused:     { color: RED,  css: "#e5342f", wait: 3,   next: "processing" },
   processing: { color: BLUE, css: "#2f7df0", wait: 6,   next: "ready" },
-  ready:      { color: DARK, css: "#8d95a5", wait: 4,   next: "recording" },
+  ready:      { color: GREEN, css: "#23a455", wait: 4,   next: "recording" },
 };
 let state = "idle", since = 0, seconds = 0, auto = !calm.matches;
 let color = [...DARK], reels = 0, speed = 0, bars = 0, yaw = -.5, pitch = .16, turn = 0;
@@ -31,7 +30,6 @@ function enter(name) {
   if (state === "processing" && name !== "processing") turn = Math.ceil(turn / (2 * Math.PI)) * 2 * Math.PI;
   state = name; since = 0;
   dot.style.background = states[name].css;
-  for (const b of buttons) b.setAttribute("aria-pressed", String(b.dataset.state === name));
   caption();
 }
 
@@ -156,7 +154,6 @@ function step(now) {
 }
 function wake() { if (visible && !document.hidden && !frame) frame = requestAnimationFrame(step); }
 
-for (const b of buttons) b.addEventListener("click", () => { auto = false; enter(b.dataset.state); });
 canvas.addEventListener("pointerdown", e => { held = [e.clientX - dragX * 160, e.clientY - dragY * 160]; canvas.setPointerCapture(e.pointerId); });
 canvas.addEventListener("pointermove", e => { if (held) { dragX = (e.clientX - held[0]) / 160; dragY = Math.max(-.7, Math.min(.7, (e.clientY - held[1]) / 160)); } });
 for (const name of ["pointerup", "pointercancel"]) canvas.addEventListener(name, () => { held = null; dragX %= 2 * Math.PI; });
