@@ -20,6 +20,40 @@ priv fn click(mut a: App, id: i32) needs { Machine } fails { std.sys.IoError } {
     handle(mut a, id)?
 }
 
+priv fn drain(mut a: App) needs { Machine } { while !a.jobs.is_empty() { work(mut a) } }
+
+// Called while a real stage runs in the background. Drives the same buttons.
+priv fn smoke_job(mut a: App) needs { Machine } {
+    let _ = Desktop.poll(20)
+    smoke_overlap(mut a) catch { e => {
+        std.sys.Stdio.eprintln("overlap · ${io_message(e)}")
+        a.rehearsal = -1
+    } }
+}
+
+priv fn smoke_overlap(mut a: App) needs { Machine } fails { std.sys.IoError } {
+    if a.step != .Recognition || a.rehearsal <= 0 { return }
+    if a.rehearsal == 1 {
+        // Settings and a new recording stay available during recognition.
+        settings_page(mut a, 24)?
+        snapshot(a, 1, "result-busy")?
+        settings_page(mut a, 21)?
+        click(mut a, 3)?
+        a.rehearsal = 2
+    } else if a.rehearsal == 2 || a.rehearsal == 3 {
+        handle(mut a, 0)?
+        if a.phase == .Recording && a.rehearsal == 2 {
+            if !Desktop.visible(0) { click(mut a, 1)? }
+            snapshot(a, 0, "recording-while-busy")?
+            a.rehearsal = 3
+        }
+    } else if a.rehearsal == 10 {
+        menu(a)
+        click(mut a, 14)?
+        a.rehearsal = 11
+    }
+}
+
 // Only the local Python fixture provides this second, authenticated catalogue.
 // Exercise the actual secure field, keyboard retry and in-memory model menu.
 priv fn smoke_catalog(mut a: App) -> bool needs { Machine } fails { std.sys.IoError } {
@@ -84,6 +118,12 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
         a.login = 0
         general_page(a)
     }
+    click(mut a, 27)?
+    snapshot(a, 1, "about")?
+    a.update = "9.9.9"
+    settings_page(mut a, 27)?
+    snapshot(a, 1, "about-update")?
+    a.update = ""
     click(mut a, 23)?
     snapshot(a, 1, "privacy")?
     click(mut a, 22)?
@@ -152,15 +192,30 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
         Desktop.set(120, domain, false)
         click(mut a, 46)?
     }
-    if a.offset != 4 || a.prefs.sources.len() != 5 { return 1 }
-    click(mut a, 43)?
-    snapshot(a, 1, "sources-full")?
-    click(mut a, 44)?
-    click(mut a, 1002)?
-    if a.offset != 0 { return 1 }
+    if a.prefs.sources.len() != 5 { return 1 }
+    if std.os.target() is .Windows {
+        if a.offset != 4 { return 1 }
+        click(mut a, 43)?
+        snapshot(a, 1, "sources-full")?
+        click(mut a, 44)?
+        click(mut a, 1002)?
+        if a.offset != 0 { return 1 }
+    } else {
+        snapshot(a, 1, "sources-full")?
+        click(mut a, 1014)?
+        if a.prefs.sources.len() != 4 { return 1 }
+    }
     click(mut a, 1011)?
     click(mut a, 1008)?
+    // Automatic capture is refused until a source is switched on.
     click(mut a, 1)?
+    if !(std.os.target() is .Windows) {
+        a.page = 21
+        preferences_action(mut a, 10)?
+        if a.prefs.automatic || a.hint.is_empty() { return 1 }
+        a.hint = ""
+        if !Desktop.visible(0) { click(mut a, 1)? }
+    }
     click(mut a, 3)?
     let started = std.sys.Clock.now()
     let paused = false
@@ -212,6 +267,7 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
     }
     if !saw_mic || !saw_remote { std.sys.Stdio.eprintln("Missing channel level or silence indication"); return 1 }
     click(mut a, 5)?
+    drain(mut a)
     std.sys.Stdio.eprintln("${a.dir}\n${a.note}")
     if a.phase != .Ready {
         if a.page == 26 { snapshot(a,1,"review-after-error")? }
@@ -234,11 +290,10 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
         }
         settings_page(mut a,26)?
         snapshot(a,1,"review-many")?
-        Desktop.set(3000,"Черновик",false)
-        click(mut a,83)?
-        if a.who.offset != 5 { return 1 }
-        click(mut a,82)?
-        if field(3000) != "Черновик" { return 1 }
+        Desktop.set(3007,"Черновик",false)
+        remember_draft(mut a)
+        settings_page(mut a,26)?
+        if field(3007) != "Черновик" { return 1 }
         a.who = original
         settings_page(mut a,26)?
     }
@@ -270,6 +325,7 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
     snapshot(a, 1, "invited")?
     Desktop.set(3000, "Алексей", false)
     click(mut a, 85)?
+    drain(mut a)
     if a.phase != .Ready { std.sys.Stdio.eprintln(a.hint); return 1 }
     let revised = tape.library.read(a.dir)?
     if revised.calendar_event != "one" || revised.transcript_file == m.transcript_file ||
@@ -286,6 +342,38 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
     click(mut a, 70)?
     let _ = Desktop.poll(100)
     snapshot(a, 1, "speakers")?
+    if !(std.os.target() is .Windows) && !smoke_parallel(mut a)? { return 1 }
     std.sys.write_text(std.path.join_in(std.path.host_flavor(), a.home, "verified.txt"), "${a.dir}\n${m.status}\n")?
     0
+}
+
+// A second meeting is recorded while the first one is recognized again. Then
+// the next recognition is cancelled from the menu. Audio and text stay.
+priv fn smoke_parallel(mut a: App) -> bool needs { Machine } fails { std.sys.IoError } {
+    let first = a.dir.clone()
+    let previous = tape.library.read(first)?.transcript_file
+    settings_page(mut a, 24)?
+    a.rehearsal = 1
+    click(mut a, 61)?
+    if !locked(a, first) { return false }
+    work(mut a)
+    if a.rehearsal != 3 || !running(a) || a.step != .Idle { std.sys.Stdio.eprintln("No overlap · ${a.rehearsal}"); return false }
+    if tape.library.read(first)?.transcript_file == previous || a.dir == first { return false }
+    let second = a.dir.clone()
+    while a.frames < 112000 { let _ = Desktop.poll(65); handle(mut a, 0)? }
+    if !Desktop.visible(0) { click(mut a, 1)? }
+    click(mut a, 5)?
+    drain(mut a)
+    if a.phase != .Ready || a.dir.is_empty() || a.dir == first { std.sys.Stdio.eprintln("second · ${a.note}"); return false }
+    let made = tape.library.read(a.dir)?
+    if made.frames < 112000 || made.transcript_file.is_empty() { return false }
+    std.sys.Stdio.eprintln("parallel · $first\n         · $second → ${a.dir}")
+    a.rehearsal = 10
+    settings_page(mut a, 24)?
+    click(mut a, 61)?
+    let start = std.sys.Clock.now()
+    drain(mut a)
+    let ms = (std.sys.Clock.now() - start) / 1_000_000
+    std.sys.Stdio.eprintln("cancel · $ms ms · ${a.note}")
+    a.rehearsal == 11 && tape.library.read(a.dir)?.status == "cancelled" && a.jobs.is_empty()
 }

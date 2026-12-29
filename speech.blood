@@ -115,35 +115,95 @@ priv fn label(turns: Vec<Turn>, at: f64, mut cursor: u64) -> str {
     if id is .Some(n) { "Speaker ${n + 1}" } else { "Speaker ?" }
 }
 
-priv fn render(json: str, turns: Vec<Turn>, owner: bool, tag: str = "") -> Option<str> {
+priv fn parse(json: str) -> Option<Vec<Word>> {
+    let words: Vec<Word> = []
+    for line in json.lines() {
+        if line.is_empty() { continue }
+        for w in (try std.json.decode<Vec<Word>>(line)).ok()? {
+            if w.start < 0.0 || w.end < w.start || w.end > 150000.0 { return .None }
+            words.push(w.clone())
+        }
+    }
+    .Some(words)
+}
+
+priv fn render(words: Vec<Word>, turns: Vec<Turn>, owner: bool, tag: str = "") -> str {
     let out = ""
     let who = ""
     let beginning: f64 = 0.0
     let last: f64 = 0.0
     let cursor: u64 = 0
     let sentence = false
-    for line in json.lines() {
-        if line.is_empty() { continue }
-        let words = (try std.json.decode<Vec<Word>>(line)).ok()?
-        for w in words {
-            if w.start < 0.0 || w.end < w.start || w.end > 150000.0 { return .None }
-            let content = w.text.replace("\n", " ").replace("\r", " ").trim()
-            if content.is_empty() { continue }
-            let person = if owner { "Микрофон" } else { label(turns, (w.start + w.end) * 0.5, mut cursor) }
-            if person != who || sentence || w.start - last >= 1.0 || w.start - beginning >= 15.0 {
-                if !out.is_empty() { out.push("\n\n") }
-                who = person
-                beginning = w.start
-                out.push("[${timestamp(beginning)}] **$who**: $tag")
-            } else if !w.join {
-                out.push(" ")
-            }
-            out.push(content)
-            last = w.end
-            sentence = content.ends_with(".") || content.ends_with("!") || content.ends_with("?")
+    for w in words {
+        let content = w.text.replace("\n", " ").replace("\r", " ").trim()
+        if content.is_empty() { continue }
+        let person = if owner { "Микрофон" } else { label(turns, (w.start + w.end) * 0.5, mut cursor) }
+        if person != who || sentence || w.start - last >= 1.0 || w.start - beginning >= 15.0 {
+            if !out.is_empty() { out.push("\n\n") }
+            who = person
+            beginning = w.start
+            out.push("[${timestamp(beginning)}] **$who**: $tag")
+        } else if !w.join {
+            out.push(" ")
+        }
+        out.push(content)
+        last = w.end
+        sentence = content.ends_with(".") || content.ends_with("!") || content.ends_with("?")
+    }
+    out
+}
+
+// Loudspeakers feed the other side back into the microphone a moment later.
+// The same words within a second on both tracks are one voice, not two.
+priv fn plain(text: str) -> str {
+    let out = ""
+    for ch in std.text.lower(text).chars() {
+        if std.text.is_alphanumeric(std.text.Char(ch)) { out.push_scalar(ch) }
+    }
+    out
+}
+
+// An echo is distorted, so word endings can differ between the two passes.
+priv fn alike(a: str, b: str) -> bool {
+    if a.is_empty() || b.is_empty() { return false }
+    if a == b { return true }
+    let common: u64 = 0
+    while common < a.len() && common < b.len() && a.byte(common) == b.byte(common) { common += 1 }
+    common >= 6 && common * 10 >= std.num.max(a.len(), b.len()) * 7
+}
+
+// Drop only runs of three or more matching words. Short answers such as
+// "да" stay, even when both sides speak at once. The audio is never changed.
+priv fn without_echo(local: Vec<Word>, remote: Vec<Word>) -> Vec<Word> {
+    let far: Vec<str> = []
+    for w in remote { far.push(plain(w.text)) }
+    let echo = Vec.filled<bool>(local.len(), false)
+    let at: u64 = 0
+    for i in 0..local.len() {
+        let w = local[i]
+        let word = plain(w.text)
+        while at < remote.len() && remote[at].start < w.start - 1.0 { at += 1 }
+        for j in at..remote.len() {
+            if remote[j].start > w.start + 0.4 { break }
+            if alike(word, far[j]) { echo[i] = true; break }
         }
     }
-    .Some(out)
+    let kept: Vec<Word> = []
+    let i: u64 = 0
+    while i < local.len() {
+        if !echo[i] { kept.push(local[i].clone()); i += 1; continue }
+        // One misheard word inside a run belongs to the run.
+        let end = i + 1
+        let hits: u64 = 1
+        while end < local.len() {
+            if echo[end] { end += 1; hits += 1 }
+            else if end + 1 < local.len() && echo[end + 1] { end += 2; hits += 1 }
+            else { break }
+        }
+        if hits < 3 { for k in i..end { kept.push(local[k].clone()) } }
+        i = end
+    }
+    kept
 }
 
 priv fn diarize_block(wav: str, dir: str, start_ms: u64, end_ms: u64) -> Vec<Turn> needs { std.sys.Process, std.sys.Fs } {
@@ -203,40 +263,58 @@ priv fn decode_track(dir: str, wav: str, language: str) -> Option<str> needs { s
     infer(wav, move cmd, 0, 0, false) ?? .None
 }
 
-/// .None means processing failed. A successful silent channel is .Some("").
-priv fn analyze(wav: str, language: str, owner: bool, cache_clips: bool) -> Option<str>
+// TinyASR accepts a single language per file. An explicitly requested
+// bilingual pass gives two hypotheses, both stay visibly tagged.
+priv fn passes(language: str) -> Vec<(str, str)> {
+    if language == "ru+en" { return [("ru", "[RU] "), ("en", "[EN] ")] }
+    if language == "ru" || language == "en" || language == "uk" { return [(language.clone(), "")] }
+    []
+}
+
+/// .None means processing failed. A successful silent channel has no words.
+priv fn hear(dir: str, wav: str, language: str) -> Option<Vec<Vec<Word>>> needs { std.sys.Process, std.sys.Fs } {
+    let heard: Vec<Vec<Word>> = []
+    for (code, _) in passes(language) { heard.push(parse(decode_track(dir, wav, code)?)?) }
+    if heard.is_empty() { return .None }
+    .Some(heard)
+}
+
+priv fn write(heard: Vec<Vec<Word>>, turns: Vec<Turn>, owner: bool, language: str) -> str {
+    let body = ""
+    let tags = passes(language)
+    for i in 0..heard.len() { body = merge(body, render(heard[i], turns, owner, tags[i].1)) }
+    body
+}
+
+priv fn voices(dir: str, wav: str, heard: Vec<Vec<Word>>) -> Vec<Turn> needs { std.sys.Process, std.sys.Fs } {
+    for words in heard { if !words.is_empty() { return diarize(wav, dir) } }
+    []
+}
+
+/// Store only anonymous turn boundaries for instant preview. Never save an
+/// embedding here. The cache is optional: a read-only folder keeps its text.
+pub fn recognize_with_clips(wav: str, language: str) -> Option<str>
 needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
-    let mixed = language == "ru+en"
-    if !mixed && language != "ru" && language != "en" && language != "uk" { return .None }
     let dir = runtime()
-    // TinyASR accepts a single language per file. Keep both hypotheses
-    // visibly tagged when the user explicitly requests a bilingual pass.
-    let first = decode_track(dir, wav, if mixed { "ru" } else { language.clone() })?
-    let second = if mixed { decode_track(dir, wav, "en")? } else { "" }
-    let silent = first.trim().is_empty() && second.trim().is_empty()
-    let turns = if owner || silent { [] } else { diarize(wav, dir) }
-    let body = if mixed {
-        merge(render(first, turns, owner, "[RU] ")?, render(second, turns, owner, "[EN] ")?)
-    } else {
-        render(first, turns, owner)?
-    }
-    if cache_clips && !owner {
-        // This is an optional cache. A read-only folder must not discard text.
-        save_index(wav, turns) catch { std.sys.IoError { .. } => return .Some(body) }
-    }
+    let heard = hear(dir, wav, language)?
+    let turns = voices(dir, wav, heard)
+    let body = write(heard, turns, false, language)
+    save_index(wav, turns) catch { std.sys.IoError { .. } => return .Some(body) }
     .Some(body)
 }
 
-pub fn recognize(wav: str, language: str, owner: bool) -> Option<str>
+/// Both tracks of one meeting, with loudspeaker echo removed from the text.
+pub fn recognize_meeting(mic: str, remote: str, language: str, done: Atomic<u64>) -> Option<str>
 needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
-    analyze(wav, language, owner, false)
-}
-
-/// Called for the remote track in Tape's own library. Store only anonymous
-/// turn boundaries for instant preview. Never save an embedding here.
-pub fn recognize_with_clips(wav: str, language: str) -> Option<str>
-needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
-    analyze(wav, language, false, true)
+    let dir = runtime()
+    let local = hear(dir, mic, language)?
+    done.store(1, .Release)
+    let far = hear(dir, remote, language)?
+    let turns = voices(dir, remote, far)
+    for i in 0..local.len() { local[i] = without_echo(local[i], far[i]) }
+    let body = merge(write(local, [], true, language), write(far, turns, false, language))
+    save_index(remote, turns) catch { std.sys.IoError { .. } => return .Some(body) }
+    .Some(body)
 }
 
 @derive(std.Json)

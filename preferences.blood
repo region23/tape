@@ -6,13 +6,23 @@ priv fn persist_settings(a: App) needs { std.sys.Fs } fails { std.sys.IoError } 
     std.sys.write_text(std.path.join_in(std.path.host_flavor(), a.home, "settings.json"), std.json.encode(a.prefs))?
 }
 
-priv fn settings_page(mut a: App, page: i32) needs { Machine } fails { std.sys.IoError } {
+priv fn settings_page(mut a: App, target: i32) needs { Machine } fails { std.sys.IoError } {
+    let page = target
     if a.page != page { a.offset = 0; a.site_edit = .None; a.advanced = false; a.profile_edit = "" }
     a.page = page
+    if page >= 24 && page <= 26 && !a.dir.is_empty() && !locked(a, a.dir) &&
+        !std.sys.Fs.exists(std.path.join_in(std.path.host_flavor(), a.dir, "meeting.json"))? {
+        // Deleted or moved in Finder. Continue with whatever is there now.
+        reset_meeting(mut a)
+        a.page = 24
+        page = 24
+        a.hint = "Папка прошлой встречи удалена или перемещена."
+    }
     if (page == 24 || page == 25) && a.dir.is_empty() { a.dir = tape.library.latest(a.prefs.root, false)? }
     match page {
         21 => recording_page(a)
         22 => ai_page(a)
+        27 => about_page(a)
         23 => {
             let _ = read_permissions(mut a, false)
             privacy_page(a)
@@ -110,7 +120,7 @@ priv fn save_ai(mut a: App, action: i32) -> bool needs { Machine } fails { std.s
         secret = saved
     }
     Desktop.set(102, if action == 31 { "Загружаем список моделей…" } else { "Проверяем подключение…" }, false)
-    let buttons: Vec<i32> = [20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 35]
+    let buttons: Vec<i32> = [20, 21, 22, 23, 24, 25, 27, 30, 31, 32, 33, 34, 35]
     for id in buttons { Desktop.enable(id, false, "") }
     let response = scope {
         let task = fork { if action == 31 { tape.llm.models(cfg, secret) } else { tape.llm.probe(cfg, secret) } }
@@ -172,20 +182,32 @@ priv fn permitted() -> bool needs { Desktop } {
 priv fn edit_sources(mut a: App, id: i32) needs { Desktop } {
     if id == 9 || id == 10 {
         if std.os.target() is .Windows && !a.prefs.automatic { a.hint = "В Windows доступен ручной запуск записи."; return }
-        a.prefs.automatic = !a.prefs.automatic
+        if a.prefs.automatic { a.prefs.automatic = false; return }
+        let sites = false
+        let apps = false
+        for s in a.prefs.sources {
+            if s.enabled && !s.app { sites = true }
+            if s.enabled && s.app { apps = true }
+        }
+        if !sites && !apps { a.hint = "Сначала включите хотя бы один источник в списке."; return }
+        a.prefs.automatic = true
+        a.hint = if apps && !a.demo && (!permitted() || Desktop.permission(5, false) != 1) {
+            "Автозапись включена, но приложениям не хватает разрешений. Проверьте раздел «Приватность»."
+        } else if sites { "Для сайтов откройте встречу в Chrome и нажмите значок модуля Tape." } else { "" }
         return
     }
     let count = a.prefs.sources.len()
-    if id == 43 { if a.offset >= 4 { a.offset -= 4 }; return }
-    if id == 44 { if a.offset+4 < count { a.offset += 4 }; return }
+    let rows = source_rows()
+    if id == 43 { if a.offset >= rows { a.offset -= rows }; return }
+    if id == 44 { if a.offset+rows < count { a.offset += rows }; return }
     if id == 47 {
         a.site_edit = .None
-        if a.offset > 0 && a.offset >= count { a.offset -= 4 }
+        if a.offset > 0 && a.offset >= count { a.offset -= rows }
         return
     }
     if id == 41 {
         a.site_edit = .Some(count)
-        a.offset = count / 4 * 4
+        a.offset = count / rows * rows
         return
     }
     let slot = if id >= 1000 { a.offset + ((id - 1000) / 3).to_u64() } else { a.site_edit ?? count }
@@ -197,7 +219,7 @@ priv fn edit_sources(mut a: App, id: i32) needs { Desktop } {
         if part == 2 {
             if !a.demo && !Desktop.confirm("Удалить источник «${src.label}»?", "Существующие записи останутся в папке встреч.", "Удалить") { return }
             let _ = a.prefs.sources.try_remove(slot)
-            if a.offset > 0 && a.offset >= a.prefs.sources.len() { a.offset -= 4 }
+            if a.offset > 0 && a.offset >= a.prefs.sources.len() { a.offset -= rows }
             a.hint = "Источник удалён."
             return
         }
@@ -239,7 +261,7 @@ priv fn edit_sources(mut a: App, id: i32) needs { Desktop } {
         a.hint = "Изменения сохранены."
     } else {
         a.prefs.sources.push(src)
-        a.offset = slot / 4 * 4
+        a.offset = slot / rows * rows
         a.hint = "Источник добавлен."
     }
     a.site_edit = .None
@@ -248,10 +270,10 @@ priv fn edit_sources(mut a: App, id: i32) needs { Desktop } {
 priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sys.IoError } {
     a.hint = ""
     if a.page == 26 {
-        if (id >= 82 && id <= 85) || (id >= 3100 && id < 3205) { identify(mut a, id)?; return }
+        if (id >= 82 && id <= 85) || (id >= 3100 && id < 3300) { identify(mut a, id)?; return }
         remember_draft(mut a)
     }
-    if id >= 20 && id <= 25 {
+    if (id >= 20 && id <= 25) || id == 27 {
         if id != a.page { settings_page(mut a, id)? }
         return
     }
@@ -285,7 +307,7 @@ priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sy
     } else if id == 45 {
         Desktop.choices(45, 41, "Добавить сайт…", "Добавить приложение…", a.demo)
         return
-    } else if id == 9 || id == 10 || (id >= 41 && id <= 47) || (id >= 1000 && id < 1012) {
+    } else if id == 9 || id == 10 || (id >= 41 && id <= 47) || (id >= 1000 && id < 1180) {
         let before = std.json.encode(a.prefs)
         edit_sources(mut a, id)
         if id == 46 && a.site_edit.is_some() {
@@ -315,6 +337,9 @@ priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sy
         } else if !a.demo && Desktop.confirm("Предлагать имена по голосу?",
             "Только для встреч с явным согласием всех участников на сравнение голосов. Перед каждой встречей убедитесь в согласии. Tape сравнит реплики локально. Новые профили не создаются.", "Включить") { a.prefs.voice_match = true }
         persist_settings(a)?
+    } else if id >= 91 && id <= 96 {
+        about_action(mut a, id)?
+        if id > 92 { return }
     } else if id == 87 || id == 88 {
         change_login(mut a, id)
         return
@@ -341,6 +366,7 @@ priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sy
     } else if id == 56 {
         let dir = tape.library.latest(a.prefs.root, true)?
         if dir.is_empty() { a.hint = "Незавершённых записей нет." }
+        else if locked(a, dir) { a.hint = "Последняя запись уже обрабатывается." }
         else if Desktop.confirm("Восстановить запись?", "$dir\n\nУбедитесь, что запись уже не идёт.", "Восстановить") {
             reset_meeting(mut a)
             a.dir = dir

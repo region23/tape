@@ -11,7 +11,7 @@ static SMAppServiceStatus current;
 + (LoginFixture *)mainAppService { return [LoginFixture new]; }
 + (LoginFixture *)mainBundle { return [LoginFixture new]; }
 + (void)openSystemSettingsLoginItems { opens++; }
-- (NSString *)bundleIdentifier { return @"local.tape.recorder"; }
+- (NSString *)bundleIdentifier { return @"ru.makeitbeta.tape"; }
 - (SMAppServiceStatus)status { return current; }
 - (BOOL)registerAndReturnError:(NSError **)error {
     if (fail) return NO;

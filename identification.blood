@@ -80,9 +80,12 @@ priv fn match_profiles(dir: str, home: str, rows: Vec<tape.library.Speaker>, con
     hints
 }
 
+// Many fragments still arrive in parts, a normal meeting fits one scrolled list.
+priv fn voice_rows() -> u64 { if std.os.target() is .Windows { 5 } else { 60 } }
+
 priv fn remember_draft(mut a: App) needs { Desktop } {
     if a.page != 26 || !Desktop.visible(1) { return }
-    for i in a.who.offset..std.num.min(a.who.offset+5,a.who.rows.len()) {
+    for i in a.who.offset..std.num.min(a.who.offset+voice_rows(),a.who.rows.len()) {
         if a.who.rows[i].label == "Speaker ?" { continue }
         a.who.rows[i].name = field(3000 + (i-a.who.offset).to_i32()).trim()
     }
@@ -92,43 +95,50 @@ priv fn identification_page(a: App) needs { Desktop } {
     sidebar(a, "Кто говорил?")
     let n = a.who.rows.len()
     let first = a.who.offset
-    let end = std.num.min(first+5,n)
+    let end = std.num.min(first+voice_rows(),n)
+    let rows = (end-first).to_i32()
+    let scrolled = rows > 5
     text_at(238, 65, 500, "Послушайте реплики и укажите имена. Если не уверены, оставьте поле пустым. К нему можно вернуться позже.", 1, 45)
-    if n > 0 { group_box(238, 122, 500, (end-first).to_i32()*60) }
+    if n > 0 { group_box(238, 122, 500, if scrolled { 272 } else { rows*60 }) }
+    let x: i32 = if scrolled { 0 } else { 238 }
+    let top: i32 = if scrolled { 0 } else { 122 }
+    if scrolled { Desktop.scroll(155, 238, 123, 499, 270, rows*60) }
     for i in first..end {
         let k = (i-first).to_i32()
-        let y = 122+k*60
+        let y = top+k*60
         let s = a.who.rows[i]
         let clips = a.who.samples[i]
         let uncertain = s.label.starts_with("Фрагмент ")
         let label = if uncertain { "Фрагмент" } else { s.label.replace("Speaker ", "Спикер ") }
-        if k > 0 { line(252, y, 472) }
-        icon_button(3100+k, 249, y+14, "Послушать · $label", "play.fill")
+        if k > 0 { line(x+14, y, 472) }
+        icon_button(3100+k, x+11, y+14, "Послушать · $label", "play.fill")
         Desktop.enable(3100+k, !clips.is_empty(), "Нет реплик с таймкодами")
-        text_at(290, y+8, 151, label)
+        text_at(x+52, y+8, 151, label)
         let hint = a.who.hints[i]
         let detail = if !hint.is_empty() { "Похож на $hint" }
             else if s.label == "Микрофон" { "Ваш голос" }
             else if !clips.is_empty() { timer(clips[0].start_ms*16) }
             else { "Нет фрагментов" }
-        text_at(290, y+29, 151, detail, 1)
+        text_at(x+52, y+29, 151, detail, 1)
         if s.label == "Speaker ?" {
-            text_at(449, y+19, 268, "Повторите распознавание", 1)
+            text_at(x+211, y+19, 268, "Повторите распознавание", 1)
         } else {
             let combo = !a.people.is_empty() || !hint.is_empty()
-            input(3000+k, 450, y+15, 235, if combo { "Выберите или введите имя" } else { "Введите имя" }, s.name, if combo { 12 } else { 10 })
+            input(3000+k, x+212, y+15, 235, if combo { "Выберите или введите имя" } else { "Введите имя" }, s.name, if combo { 12 } else { 10 })
             if !hint.is_empty() { Desktop.set(3000+k, hint, true) }
             for name in a.people { if !name.is_empty() && name != hint { Desktop.set(3000+k, name, true) } }
-            if !uncertain && s.label != "Микрофон" { icon_button(3200+k, 694, y+14, "Открыть профиль · $label", "person.crop.circle") }
+            if !uncertain && s.label != "Микрофон" { icon_button(3200+k, x+456, y+14, "Открыть профиль · $label", "person.crop.circle") }
         }
     }
-    if n > 5 {
+    if scrolled { Desktop.group(0, false) }
+    let paged = n > voice_rows()
+    if paged {
         icon_button(82, 238, 443, "Предыдущие голоса", "chevron.left")
         icon_button(83, 278, 443, "Следующие голоса", "chevron.right")
         Desktop.enable(82, first > 0, "")
         Desktop.enable(83, end < n, "")
     }
-    if n > 0 { text_at(if n > 5 { 318 } else { 238 }, 449, 150, "${first+1}–$end из $n", 1) }
+    if n > 0 { text_at(if paged { 318 } else { 238 }, 449, 150, if paged { "${first+1}–$end из $n" } else { "Голосов · $n" }, 1) }
     button(84, 477, 443, 105, "Позже")
     button(85, 594, 443, 144, "Подтвердить", 6)
 }
@@ -136,6 +146,7 @@ priv fn identification_page(a: App) needs { Desktop } {
 priv fn update_names(mut a: App, names: Vec<tape.library.Speaker>) needs { Machine } fails { std.sys.IoError } {
     if !tape.library.apply_names(a.dir, names)? { a.hint = "Имена не изменились."; return }
     a.who = Review {}
+    a.result = outcome(a.dir)
     a.hint = "Имена сохранены в новой версии расшифровки."
     if a.prefs.ai.model.is_empty() { return }
     if a.prefs.ai.remote && !Desktop.confirm("Обновить итоги на внешнем сервере?",
@@ -146,6 +157,7 @@ priv fn update_names(mut a: App, names: Vec<tape.library.Speaker>) needs { Machi
 priv fn listen(mut a: App, i: u64) needs { Machine } fails { std.sys.IoError } {
     if i >= a.who.rows.len() { return }
     let s = a.who.rows[i]
+    if locked(a, a.dir) { a.hint = "Встреча обрабатывается. Послушать можно после завершения."; return }
     tape.library.ensure_tracks(a.dir)?
     let wav = std.path.join_in(std.path.host_flavor(), a.dir, if s.label == "Микрофон" { "mic.wav" } else { "remote.wav" })
     let clips = tape.speech.clips(wav,s.label)
@@ -163,16 +175,17 @@ priv fn listen(mut a: App, i: u64) needs { Machine } fails { std.sys.IoError } {
 
 priv fn identify(mut a: App, id: i32) needs { Machine } fails { std.sys.IoError } {
     remember_draft(mut a)
-    if id >= 3100 && id < 3105 {
+    if id >= 3100 && id < 3160 {
         listen(mut a, a.who.offset+(id-3100).to_u64())?
         Desktop.set(102, a.hint, false)
         return
     }
     let _ = Desktop.preview("",0,0)
-    if id == 82 && a.who.offset >= 5 { a.who.offset -= 5 }
-    if id == 83 && a.who.offset+5 < a.who.rows.len() { a.who.offset += 5 }
+    if id == 82 && a.who.offset >= voice_rows() { a.who.offset -= voice_rows() }
+    if id == 83 && a.who.offset+voice_rows() < a.who.rows.len() { a.who.offset += voice_rows() }
     if id == 84 { Desktop.show(-2); return }
-    if id == 85 {
+    if id == 85 && locked(a, a.dir) { a.hint = "Встреча обрабатывается. Имена можно сохранить после завершения." }
+    else if id == 85 {
         let m = tape.library.read(a.dir)?
         if a.who.revision != m.transcript_file { a.hint = "Расшифровка изменилась. Проверьте имена ещё раз." }
         else {
@@ -182,7 +195,7 @@ priv fn identify(mut a: App, id: i32) needs { Machine } fails { std.sys.IoError 
             if a.phase != .Error { a.page = 24 }
         }
     }
-    if id >= 3200 && id < 3205 {
+    if id >= 3200 && id < 3260 {
         let i = a.who.offset+(id-3200).to_u64()
         if i >= a.who.rows.len() { return }
         let m = tape.library.read(a.dir)?
@@ -194,58 +207,4 @@ priv fn identify(mut a: App, id: i32) needs { Machine } fails { std.sys.IoError 
     }
     let page = a.page
     settings_page(mut a, page)?
-}
-
-priv fn finish_meeting(mut a: App, spoken: bool) needs { Machine } fails { std.sys.IoError } {
-    let warning = ""
-    if a.phase != .Error {
-        a.dir = tape.library.rename_meeting(a.dir) catch { e => {
-            warning = "Папка осталась под прежним именем. ${io_message(e)}"
-            a.dir.clone()
-        } }
-    }
-    let m = tape.library.read(a.dir)?
-    if spoken && !m.speakers.is_empty() {
-        a.who = new_review(a.dir, m)?
-        let distinct = false
-        let unassigned = false
-        for row in m.speakers {
-            if row.label.starts_with("Фрагмент ") { unassigned = true }
-            if row.label.starts_with("Speaker ") && row.label != "Speaker ?" { distinct = true }
-        }
-        if !distinct && unassigned && a.phase != .Error {
-            warning = "Не удалось разделить голоса. Проверьте фрагменты вручную и установку локальных моделей."
-        }
-        if a.compare_this_call && a.prefs.voice_match && !a.demo && m.source == "capture" {
-            if a.phase != .Error { set_phase(mut a,.Recognition,"Сравнение с локальными профилями") }
-            let dir = a.dir.clone()
-            let home = a.home.clone()
-            let rows = a.who.rows.clone()
-            let consent = a.prefs.voice_match
-            let hints = scope {
-                let task = fork { match_profiles(dir,home,rows,consent) }
-                while !std.tasks.Task.is_finished(task) { pump(mut a) }
-                std.tasks.Task.join_ok(move task)
-            }
-            a.who.hints = hints
-        }
-    }
-    if a.prefs.cleanup && a.phase != .Error {
-        let dir = a.dir.clone()
-        let required = !a.prefs.ai.model.is_empty()
-        Desktop.set(103,"Проверка MP3 перед очисткой",false)
-        let ok = scope {
-            let task = fork { (try tape.library.cleanup_audio(dir, required)).is_ok() }
-            while !std.tasks.Task.is_finished(task) { pump(mut a) }
-            std.tasks.Task.join_ok(move task)
-        }
-        if !ok { warning = "Не удалось удалить временные дорожки. Проверьте файлы встречи." }
-    }
-    if a.quit { return }
-    if a.phase != .Error { show_ready(mut a) }
-    if spoken && !a.demo && a.prefs.calendar_match && m.source == "capture" &&
-        m.calendar_event.is_empty() && Desktop.permission(3,false) == 1 { find_events(mut a)? }
-    if !warning.is_empty() { a.hint = warning; Desktop.set(102, a.hint, false) }
-    if spoken && !a.events.is_empty() && m.calendar_event.is_empty() { settings_page(mut a,24)? }
-    else if spoken && a.prefs.review && !m.speakers.is_empty() { settings_page(mut a,26)? }
 }

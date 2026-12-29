@@ -12,6 +12,8 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/tape-asr.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 mkdir -p src/lid include models out
+# Match LSMinimumSystemVersion. Without this the adapters need the build machine's macOS.
+export MACOSX_DEPLOYMENT_TARGET=26.0
 while read -r hash file; do
     case "$file" in
         "$speaker") release=speaker-recongition-models ;;

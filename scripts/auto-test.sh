@@ -5,7 +5,7 @@ mkdir -p build
 node --check extension/action.js
 node --check extension/session.mjs
 node --test scripts/bridge_test.mjs
-clang -mmacosx-version-min=15.0 -fobjc-arc -Wall -Wextra -Werror scripts/bridge_fixture.m \
+clang -mmacosx-version-min=26.0 -fobjc-arc -Wall -Wextra -Werror scripts/bridge_fixture.m \
     -framework AppKit -framework ApplicationServices -framework CoreAudio -framework Security \
     -o build/bridge-fixture
 build/bridge-fixture

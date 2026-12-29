@@ -14,6 +14,7 @@ priv struct Settings {
     cleanup: bool = false
     review: bool = true
     selected_app: str = ""
+    updates: bool = true
 }
 
 priv bundle Files = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process }
@@ -45,17 +46,15 @@ priv fn recognize_audio(dir: str, language: str, done: Atomic<u64>) -> tape.llm.
 {
     let m = tape.library.read(dir)?
     tape.library.ensure_tracks(dir)?
-    let local: Option<str> = if m.source != "import" {
-        tape.speech.recognize(std.path.join_in(std.path.host_flavor(), dir, "mic.wav"), language, true)
-    } else { .Some("") }
-    if m.source != "import" && local.is_some() { done.store(1, .Release) }
-    let remote = tape.speech.recognize_with_clips(std.path.join_in(std.path.host_flavor(), dir, "remote.wav"), language)
-    if local.is_none() || remote.is_none() {
+    let remote = std.path.join_in(std.path.host_flavor(), dir, "remote.wav")
+    let text = if m.source == "import" { tape.speech.recognize_with_clips(remote, language) }
+        else { tape.speech.recognize_meeting(std.path.join_in(std.path.host_flavor(), dir, "mic.wav"), remote, language, done) }
+    let .Some(raw) = text else {
         tape.library.status(dir, "stt_failed")?
-        return problem("Не удалось запустить TinyASR. Проверьте локальные модели и дорожки WAV.")
+        return problem("Не удалось запустить распознавание речи. Проверьте локальные модели и дорожки WAV.")
     }
     done.store(if m.source != "import" { 2 } else { 1 }, .Release)
-    let words = separate_unknown(tape.speech.merge(local ?? "", remote ?? ""))
+    let words = separate_unknown(raw)
     if words.is_empty() {
         tape.library.status(dir, "no_speech")?
         return problem("Речь не обнаружена. Аудио сохранено.")
@@ -123,6 +122,23 @@ priv fn settings(path: str, root: str) -> Settings needs { std.sys.Fs } fails { 
         }
     }
     prefs
+}
+
+// A damaged file must not keep the app from starting. Put it aside untouched.
+priv fn load_settings(path: str, root: str, mut damaged: str) -> Settings
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError }
+{
+    settings(path, root) catch {
+        std.sys.IoError { kind: .Invalid, .. } => {
+            damaged = "settings-damaged-${std.sys.Clock.wall().ns / 1_000_000_000}.json"
+            let parent = std.path.parent_in(std.path.host_flavor(), path) catch {
+                NotFound { .. } => fail std.sys.IoError { path: path.clone(), kind: .Invalid }
+            }
+            std.sys.Fs.rename(path, std.path.join_in(std.path.host_flavor(), parent, damaged))?
+            Settings { root: root.clone(), sources: presets() }
+        }
+        e => fail e
+    }
 }
 
 // Overlapping or unclustered speech is never one speaker. Each timestamp

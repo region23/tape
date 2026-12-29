@@ -21,6 +21,8 @@ priv struct BrowserSession {
     sequence: u64 = 0
 }
 
+priv const CALL_ENDED: str = "Звонок завершён. Запись остановлена, встреча обрабатывается."
+
 priv fn capture_label(a: App) -> str needs { Desktop } {
     if a.web.recording { return "Chrome · ${a.origin}" }
     if !a.web.client.is_empty() { return app_name(a.web.client) }
@@ -28,7 +30,16 @@ priv fn capture_label(a: App) -> str needs { Desktop } {
 }
 
 priv fn native_revalidate(bundle: str) -> bool needs { Desktop } {
-    is_verified_app(bundle) && native_signal(Desktop.call_state(bundle)) is .Joined | .Muted
+    if !is_verified_app(bundle) { return false }
+    // A single slow Accessibility answer must not cancel a confirmed start.
+    for _ in 0..5 {
+        match native_signal(Desktop.call_state(bundle)) {
+            .Joined | .Muted => return true
+            .Unknown => {}
+            _ => return false
+        }
+    }
+    false
 }
 
 priv fn browser_abort(mut a: App) needs { Desktop } {
@@ -98,10 +109,10 @@ priv fn browser_evidence(mut web: BrowserSession, src: Source, msg: WebMessage, 
         return .Wait
     }
     if msg.op != "probe" { return .Stop }
-    let state = web_signal(msg, web.previous)
+    let state = web_signal(msg, web.previous, web.recording)
     web.heartbeat = now
-    web.previous = if msg.linked && msg.leave && msg.control { msg.incoming } else { 0 }
-    if web.prepared && state == .Ended { return .Stop }
+    web.previous = if msg.linked && (web.recording || (msg.leave && msg.control)) { msg.incoming } else { 0 }
+    if web.prepared && !web.recording && state == .Ended { return .Stop }
     if !web.prepared {
         if state != .Joined { return .Wait }
         web.prepared = true
@@ -164,8 +175,8 @@ priv fn browser_message(mut a: App, msg: WebMessage, now: u64) -> bool needs { M
 priv fn browser_poll(mut a: App, now: u64) -> bool needs { Machine } fails { std.sys.IoError } {
     if !a.web.site.is_empty() {
         if source_for(a.prefs.sources, false, a.web.site) is .None { return false }
-        if now > a.web.heartbeat + 5000 { return false }
-        if a.web.recording && a.phase != .Paused && now > a.web.audio_at + 4000 { return false }
+        if now > a.web.heartbeat + 15000 { return false }
+        if a.web.recording && a.phase != .Paused && now > a.web.audio_at + 15000 { return false }
     }
     a.web.listening = true
     let data = Vec.filled<u8>(32768, 0)
@@ -191,7 +202,7 @@ priv fn native_watch(mut a: App, now: u64) needs { Machine } fails { std.sys.IoE
         for s in a.prefs.sources {
             if !s.enabled || !s.app || !is_verified_app(s.identity) { continue }
             if !a.web.native_gate.session.is_empty() && s.identity != a.web.native_gate.session { continue }
-            let candidate = native_signal(Desktop.call_state(s.identity))
+            let candidate = native_signal(Desktop.call_state(s.identity), !a.web.native_gate.session.is_empty())
             if candidate != .Joined && a.web.native_gate.session.is_empty() { continue }
             if state == .Joined { a.web.native_gate = Gate {}; return }
             source = .Some(s.clone())
@@ -216,14 +227,17 @@ priv fn native_watch(mut a: App, now: u64) needs { Machine } fails { std.sys.IoE
     if decision == .Stop {
         a.web.native_gate = Gate {}
         a.web.client = ""
-        if a.live { recording_action(mut a, 5)? }
+        if a.live {
+            recording_action(mut a, 5)?
+            Desktop.alert(CALL_ENDED)
+        }
     }
 }
 
 priv fn browser_tick(mut a: App) needs { Machine } fails { std.sys.IoError } {
     if a.demo || std.os.target() is .Windows { return }
     let now = std.sys.Clock.now() / 1000000
-    let running = active(a.phase) || a.phase == .Starting
+    let running = running(a)
     if !running { a.web.client = "" }
     if running && !a.web.recording && a.web.client.is_empty() {
         if a.web.listening { browser_abort(mut a) }
@@ -240,7 +254,12 @@ priv fn browser_tick(mut a: App) needs { Machine } fails { std.sys.IoError } {
     }
     if sites && a.web.client.is_empty() {
         if !browser_poll(mut a, now)? {
-            if !a.web.site.is_empty() { browser_finish(mut a, false)?; return }
+            if !a.web.site.is_empty() {
+                let recorded = a.web.recording && a.frames > 0
+                browser_finish(mut a, false)?
+                if recorded { Desktop.alert(CALL_ENDED) }
+                return
+            }
             // A rejected connection or unavailable socket must not disable
             // desktop observation or reset a previously declined prompt.
             Desktop.bridge_close()

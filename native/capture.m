@@ -4,11 +4,15 @@
 #import <AVFoundation/AVFoundation.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
-enum { Rate = 16000, Capacity = 4 * Rate, Mic = 0, Remote = 1 };
+enum { Rate = 16000, Capacity = 30 * Rate, Mic = 0, Remote = 1,
+    Lag = 3 * Rate,   // A track may trail the other by three seconds, then gets silence.
+    Jitter = 32,      // Rounding of 16 kHz timestamps and converter latency, 2 ms.
+    Gap = Rate / 50   // A 20 ms hole is missing audio, not clock drift.
+};
 typedef struct {
     int16_t samples[Capacity];
     int64_t end;
-    BOOL seen;
+    double heard;     // Uptime of the last accepted packet.
 } Track;
 
 static dispatch_queue_t captureQueue(void) {
@@ -27,18 +31,20 @@ static BOOL authorized(void) {
 
 @interface TapeCapture : NSObject <SCStreamOutput, SCStreamDelegate> {
     SCStream *_stream;
+    SCStreamConfiguration *_config;
     NSRunningApplication *_app;
     AVCaptureDevice *_mic;
     AVAudioConverter *_converter[2];
     Track _track[2];
-    int64_t _cursor, _resume;
-    double _deadline;
+    int64_t _cursor, _resume, _shift;
+    double _deadline, _replug;
     BOOL _paused;
 }
 - (void)prepare:(NSRunningApplication *)app microphone:(AVCaptureDevice *)mic;
 - (void)shutdown;
 - (void)pause:(BOOL)pause;
 - (int)read:(unsigned char *)mic remote:(unsigned char *)remote frames:(size_t)count;
+- (int)missing;
 @end
 
 static TapeCapture *active;
@@ -58,6 +64,7 @@ static TapeCapture *active;
     _mic = mic;
     _cursor = -1;
     _deadline = NSProcessInfo.processInfo.systemUptime + 15;
+    _track[Mic].heard = _track[Remote].heard = _deadline - 15;
     [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:NO
         completionHandler:^(SCShareableContent *content, NSError *error) {
         dispatch_async(captureQueue(), ^{
@@ -87,6 +94,7 @@ static TapeCapture *active;
             cfg.minimumFrameInterval = CMTimeMake(1, 1);
             SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:self];
             self->_stream = stream;
+            self->_config = cfg;
             if (![stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:captureQueue() error:nil]
                 || ![stream addStreamOutput:self type:SCStreamOutputTypeMicrophone sampleHandlerQueue:captureQueue() error:nil]) {
                 [self shutdown];
@@ -111,7 +119,9 @@ static TapeCapture *active;
     if (_paused == pause) return;
     _paused = pause;
     _cursor = -1;
+    _shift = 0;
     memset(_track, 0, sizeof _track);
+    _track[Mic].heard = _track[Remote].heard = NSProcessInfo.processInfo.systemUptime;
     _converter[Mic] = _converter[Remote] = nil;
     if (!pause) {
         // Exclude callbacks queued by the OS during the pause.
@@ -120,7 +130,7 @@ static TapeCapture *active;
         CMTime now = CMClockGetTime(clock);
         if (!CMTIME_IS_NUMERIC(now)) { [self shutdown]; return; }
         _resume = CMTimeConvertScale(now, Rate, kCMTimeRoundingMethod_RoundTowardPositiveInfinity).value;
-        _deadline = NSProcessInfo.processInfo.systemUptime + 4;
+        _deadline = NSProcessInfo.processInfo.systemUptime + 15;
     }
 }
 
@@ -131,51 +141,74 @@ static TapeCapture *active;
     CMItemCount n = CMSampleBufferGetNumSamples(sample);
     if (!asbd || asbd->mFormatID != kAudioFormatLinearPCM || !isfinite(asbd->mSampleRate)
         || asbd->mSampleRate < 8000 || asbd->mSampleRate > 192000 || n < 1 || n > asbd->mSampleRate
-        || !asbd->mChannelsPerFrame || asbd->mChannelsPerFrame > 2) return nil;
-    AVAudioFormat *format = [[AVAudioFormat alloc] initWithStreamDescription:asbd];
+        || !asbd->mChannelsPerFrame || asbd->mChannelsPerFrame > 64) return nil;
+    BOOL many = asbd->mChannelsPerFrame > 2;
+    AVAudioChannelLayout *layout = many ? [AVAudioChannelLayout
+        layoutWithLayoutTag:kAudioChannelLayoutTag_DiscreteInOrder | asbd->mChannelsPerFrame] : nil;
+    AVAudioFormat *format = [[AVAudioFormat alloc] initWithStreamDescription:asbd channelLayout:layout];
     if (!format) return nil;
     AVAudioConverter *converter = _converter[index];
-    if (!converter) {
+    // A headset can change its format in the middle of a call.
+    if (!converter || ![converter.inputFormat isEqual:format]) {
         AVAudioFormat *dest = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatInt16
             sampleRate:Rate channels:1 interleaved:YES];
         converter = [[AVAudioConverter alloc] initFromFormat:format toFormat:dest];
         if (!converter) return nil;
         converter.primeMethod = AVAudioConverterPrimeMethod_None;
+        // Interfaces with many inputs carry the microphone on the first one.
+        if (many) converter.channelMap = @[@0];
         _converter[index] = converter;
-    } else if (![converter.inputFormat isEqual:format]) return nil;
-    AVAudioPCMBuffer *input = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:(AVAudioFrameCount)n];
-    if (!input) return nil;
-    input.frameLength = (AVAudioFrameCount)n;
-    if (CMSampleBufferCopyPCMDataIntoAudioBufferList(sample, 0, (int32_t)n, input.mutableAudioBufferList)) return nil;
+    }
     AVAudioFrameCount capacity = (AVAudioFrameCount)ceil(n * Rate / asbd->mSampleRate) + 128;
     AVAudioPCMBuffer *out = [[AVAudioPCMBuffer alloc] initWithPCMFormat:converter.outputFormat frameCapacity:capacity];
     if (!out) return nil;
-    __block BOOL supplied = NO;
+    __block CMItemCount at = 0;
     AVAudioConverterOutputStatus status = [converter convertToBuffer:out error:nil
         withInputFromBlock:^AVAudioBuffer *(AVAudioPacketCount wanted, AVAudioConverterInputStatus *state) {
-        (void)wanted;
-        if (supplied) { *state = AVAudioConverterInputStatus_NoDataNow; return nil; }
-        supplied = YES;
+        // The converter ignores anything beyond the requested count, usually 4096.
+        AVAudioFrameCount part = (AVAudioFrameCount)MIN(n - at, (CMItemCount)MAX(wanted, 1));
+        AVAudioPCMBuffer *input = part ? [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:part] : nil;
+        input.frameLength = part;
+        if (!input || CMSampleBufferCopyPCMDataIntoAudioBufferList(sample, (int32_t)at, (int32_t)part, input.mutableAudioBufferList)) {
+            *state = AVAudioConverterInputStatus_NoDataNow;
+            return nil;
+        }
+        at += part;
         *state = AVAudioConverterInputStatus_HaveData;
         return input;
     }];
     return status == AVAudioConverterOutputStatus_Error ? nil : out;
 }
 
-- (BOOL)append:(AVAudioPCMBuffer *)pcm index:(int)index start:(int64_t)pts {
+static void silence(Track *track, int64_t end) {
+    while (track->end < end) track->samples[track->end++ % Capacity] = 0;
+}
+
+// Keep both streams on one presentation timeline. A late start, a hole or a
+// stalled device becomes silence on its own track and never ends the meeting.
+- (void)append:(AVAudioPCMBuffer *)pcm index:(int)index start:(int64_t)pts {
+    if (!pcm.frameLength) return;
     if (_cursor < 0) _cursor = _track[Mic].end = _track[Remote].end = pts;
-    Track *track = &_track[index];
-    int64_t end = pts + pcm.frameLength;
-    // Keep both streams on the same presentation timeline. Trim overlaps and
-    // pad short gaps. Fail closed on discontinuities or a stalled reader.
-    if (end <= track->end) return !track->seen;
-    if (end - _cursor > Capacity || pts - track->end > Rate / 4) return NO;
-    while (track->end < pts) track->samples[track->end++ % Capacity] = 0;
+    Track *track = &_track[index], *other = &_track[!index];
+    track->heard = NSProcessInfo.processInfo.systemUptime;
+    if (pts + pcm.frameLength - _cursor > Capacity) {
+        // The reader is behind: drop this packet. It becomes silence later.
+        if (MIN(track->end, other->end) > _cursor) return;
+        // Nothing is buffered, so the clock itself jumped, e.g. after sleep.
+        int64_t jump = pts - MAX(track->end, other->end);
+        _shift += jump;
+        pts -= jump;
+    }
     const int16_t *src = pcm.int16ChannelData[0];
-    for (; track->end < end; track->end++)
-        track->samples[track->end % Capacity] = src[track->end - pts];
-    track->seen = YES;
-    return YES;
+    int64_t count = pcm.frameLength, skip = 0, drift = pts - track->end;
+    if (drift > Gap) silence(track, pts);
+    else if (drift < -Gap) skip = -drift;
+    // Packets rarely hold a whole number of 16 kHz frames. Join them exactly and
+    // let a real clock difference slew by a single sample, without any clicks.
+    else if (drift > Jitter) track->samples[track->end++ % Capacity] = src[0];
+    else if (drift < -Jitter) skip = 1;
+    for (; skip < count; skip++) track->samples[track->end++ % Capacity] = src[skip];
+    silence(other, track->end - Lag);
 }
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
@@ -183,26 +216,46 @@ static TapeCapture *active;
         if (active != self || _paused || stream != _stream) return;
         if (type != SCStreamOutputTypeAudio && type != SCStreamOutputTypeMicrophone) return;
         CMTime time = CMSampleBufferGetPresentationTimeStamp(sample);
-        if (!CMSampleBufferDataIsReady(sample) || !CMTIME_IS_NUMERIC(time)) { [self shutdown]; return; }
+        if (!CMSampleBufferDataIsReady(sample) || !CMTIME_IS_NUMERIC(time)) return;
         int64_t pts = CMTimeConvertScale(time, Rate, kCMTimeRoundingMethod_Default).value;
-        if (pts < 0 || pts > INT64_MAX - Capacity) { [self shutdown]; return; }
+        if (pts < 0 || pts > INT64_MAX / 2) return;
         if (pts < _resume) return;
         int i = type == SCStreamOutputTypeAudio ? Remote : Mic;
         AVAudioPCMBuffer *pcm = [self convert:sample index:i];
-        if (!pcm || (pcm.frameLength && ![self append:pcm index:i start:pts])) [self shutdown];
+        if (pcm) [self append:pcm index:i start:pts - _shift];
     }
+}
+
+// Move to the current default microphone when the chosen one is unplugged.
+- (void)replaceMicrophone:(double)now {
+    if (_mic.connected || !_stream || now < _replug) return;
+    _replug = now + 2;
+    AVCaptureDevice *next = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeAudio];
+    if (!next.connected || !next.uniqueID.length) return;
+    _config.microphoneCaptureDeviceID = next.uniqueID;
+    [_stream updateConfiguration:_config completionHandler:^(NSError *error) {
+        dispatch_async(captureQueue(), ^{ if (!error && active == self) self->_mic = next; });
+    }];
+}
+
+// Bit 0: no microphone packets for three seconds. Bit 1: no application audio.
+- (int)missing {
+    if (_paused) return 0;
+    double limit = NSProcessInfo.processInfo.systemUptime - 3;
+    return (_track[Mic].heard < limit) | (_track[Remote].heard < limit) << 1;
 }
 
 - (int)read:(unsigned char *)mic remote:(unsigned char *)remote frames:(size_t)count {
     double now = NSProcessInfo.processInfo.systemUptime;
-    if (_app.terminated || !_mic.connected || (!_paused && now > _deadline)) {
+    if (_app.terminated || (!_paused && now > _deadline)) {
         [self shutdown];
         return -1;
     }
-    if (_paused || !_track[Mic].seen || !_track[Remote].seen) return 0;
+    [self replaceMicrophone:now];
+    if (_paused || _cursor < 0) return 0;
     size_t ready = (size_t)(MIN(_track[Mic].end, _track[Remote].end) - _cursor);
     size_t frames = MIN(count, ready);
-    if (frames) _deadline = now + 4;
+    if (frames) _deadline = now + 15;
     for (size_t at = 0; at < frames;) {
         size_t pos = _cursor % Capacity;
         size_t n = MIN(frames - at, Capacity - pos);
@@ -245,6 +298,12 @@ int tape_capture_read(unsigned char *mic, size_t ml, unsigned char *remote, size
         }
     });
     return frames;
+}
+
+int tape_capture_missing(void) {
+    __block int mask = 0;
+    dispatch_sync(captureQueue(), ^{ mask = [active missing]; });
+    return mask;
 }
 
 void tape_capture_pause(bool pause) {

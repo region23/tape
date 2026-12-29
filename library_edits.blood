@@ -195,6 +195,7 @@ priv fn move_meeting(dir: str, target: str, leaf: str, archive: Stamp) -> bool
 /// titles take precedence over a Markdown heading in the current summary.
 pub fn rename_meeting(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     if !(std.sys.Fs.lstat(dir)?.kind is .Dir) { fail invalid(dir) }
+    adopt_copy(dir)?
     let m = read(dir)?
     let label = slug(meeting_title(dir, m)?)
     if label.is_empty() { return dir.clone() }

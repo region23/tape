@@ -252,6 +252,36 @@ test "cleanup requires good results and restores separate tracks from a verified
 }
 
 @target(os: "macos")
+test "a copied meeting folder is adopted as a whole, a replaced track is not" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-copy")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = begin_synthetic(t.path())?
+        append_tones(dir, 0, SAMPLE_RATE)?
+        stop(dir)?
+        finalize(dir)?
+        let other = t.join("elsewhere")?
+        std.sys.Fs.create_dir_mode(other, 448)?
+        let copy = joined(other, leaf_name(dir)?)
+        let cmd = std.sys.command("/bin/cp")
+        cmd.args = ["-R", dir.clone(), copy.clone()]
+        let _ = std.sys.Process.run(cmd)?
+        ensure_tracks(copy)?
+        ensure_tracks(copy)?
+        save_transcript(copy, "Тест", "asr")?
+        cleanup_audio(copy, false)?
+        ensure_tracks(copy)?
+        assert wav_frames(joined(copy, "mic.wav"))? == SAMPLE_RATE
+        // In the original folder a single foreign file of equal size is refused.
+        let mic = joined(dir, "mic.wav")
+        let data = std.sys.Fs.read(mic)?
+        std.sys.Fs.rename(mic, joined(dir, "old.wav"))?
+        std.sys.Fs.write(mic, data)?
+        assert (try ensure_tracks(dir)).is_err()
+    }
+}
+
+@target(os: "macos")
 test "cleanup refuses a replaced file or archive before touching any tracks" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("tape-replace")?

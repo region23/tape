@@ -91,6 +91,9 @@ test "only input overflows qualify for splitting" {
     let blank = read_choice(r#"{"choices":[{"message":{"content":"    "}}]}"#)?
     assert !blank.error.is_empty()
     assert (try read_choice("{}")).is_err()
+    let reasoned = read_choice(r#"{"choices":[{"message":{"content":"<think>\nшаг 1\n</think>\n\n# Итог"}}]}"#)?
+    assert reasoned.text == "# Итог"
+    assert !read_choice(r#"{"choices":[{"message":{"content":"<think>без конца"}}]}"#)?.error.is_empty()
 }
 
 // scripts/llm_fixture.py opts in to loopback integration. No network by default.

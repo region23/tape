@@ -4,6 +4,7 @@
 #include <mmsystem.h>
 #include <wincred.h>
 #include <commctrl.h>
+#include <tlhelp32.h>
 
 static HWND owner(void) {
     return IsWindowVisible(tape_windows[1]) ? tape_windows[1] : NULL;
@@ -50,7 +51,7 @@ size_t choose_path(int tag,char *out,size_t cap) {
         if (!ok) return 0;
     } else {
         OPENFILENAMEW p={.lStructSize=sizeof(p),.hwndOwner=owner(),.lpstrFile=path,.nMaxFile=ARRAYSIZE(path),
-            .lpstrFilter=tag==-3 ? L"Приложения\0*.exe\0" : L"Аудио\0*.wav;*.mp3;*.m4a;*.ogg;*.flac;*.aac;*.opus;*.webm\0",
+            .lpstrFilter=tag==-3 ? L"Приложения\0*.exe\0" : L"Аудио\0*.wav;*.mp3;*.m4a;*.mp4;*.mov;*.ogg;*.flac;*.aac;*.opus;*.aiff;*.aif\0",
             .Flags=OFN_EXPLORER|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_FILEMUSTEXIST|OFN_DONTADDTORECENT};
         if (!GetOpenFileNameW(&p)) return 0;
     }
@@ -69,9 +70,35 @@ void tape_open(SLICE(path)) {
     WCHAR *s=WIDE(path);
     if (!s) return;
     DWORD attrs=GetFileAttributesW(s);
-    if (attrs!=INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY))
+    const WCHAR *ext=wcsrchr(s,L'.');
+    // Folders and Tape's own Markdown results only, never another file type.
+    if (attrs!=INVALID_FILE_ATTRIBUTES && ((attrs & FILE_ATTRIBUTE_DIRECTORY) || (ext && !_wcsicmp(ext,L".md"))))
         ShellExecuteW(owner(),L"open",s,NULL,NULL,SW_SHOWNORMAL);
     free(s);
+}
+// Only Tape's own public pages, never a file or another scheme.
+void tape_browse(SLICE(url)) {
+    WCHAR *s=WIDE(url);
+    if (!s) return;
+    if (!wcsncmp(s,L"https://",8)) ShellExecuteW(owner(),L"open",s,NULL,NULL,SW_SHOWNORMAL);
+    free(s);
+}
+// Cancelled processing: end only the helpers this process has started.
+void tape_end_children(void) {
+    HANDLE list=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+    PROCESSENTRY32W p={.dwSize=sizeof(p)};
+    if (list==INVALID_HANDLE_VALUE) return;
+    FILETIME own, born, a, b, c;
+    GetProcessTimes(GetCurrentProcess(),&own,&a,&b,&c);
+    for (BOOL ok=Process32FirstW(list,&p); ok; ok=Process32NextW(list,&p)) {
+        if (p.th32ParentProcessID!=GetCurrentProcessId()) continue;
+        HANDLE child=OpenProcess(PROCESS_TERMINATE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,p.th32ProcessID);
+        if (!child) continue;
+        // A reused parent id belongs to processes older than this one.
+        if (GetProcessTimes(child,&born,&a,&b,&c) && CompareFileTime(&born,&own)>=0) TerminateProcess(child,1);
+        CloseHandle(child);
+    }
+    CloseHandle(list);
 }
 bool tape_confirm(SLICE(title),SLICE(detail),SLICE(yes)) {
     WCHAR *s=WIDE(title), *text=WIDE(detail), *ok=WIDE(yes);
@@ -137,6 +164,9 @@ bool tape_preview(SLICE(path),uint64_t start,uint64_t end) {
 // There is no EventKit, AX or installed Native Messaging host on this target.
 // Report unavailable rather than infer a call from an open window or URL.
 size_t tape_events(int64_t start,char *out,size_t cap) { (void)start; (void)out; (void)cap; return 0; }
+// Lists are paged on this target and a stopped stream ends the capture.
+void tape_scroll(int tag,int x,int y,int w,int h,int content) { (void)tag; (void)x; (void)y; (void)w; (void)h; (void)content; }
+int32_t tape_capture_missing(void) { return 0; }
 int32_t tape_bridge_read(unsigned char *out,size_t n) { (void)out; (void)n; return 0; }
 bool tape_bridge_send(SLICE(command)) { (void)command; (void)commandN; return false; }
 void tape_bridge_close(void) {}

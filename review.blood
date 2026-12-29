@@ -1,6 +1,6 @@
 namespace tape
 
-priv fn meeting_page(a: App) needs { Desktop, std.sys.Fs } fails { std.sys.IoError } {
+priv fn meeting_page(a: App) needs { Desktop, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     sidebar(a, "Последняя запись")
     icon_button(86, 706, 19, "Выбрать другую папку с записью Tape…", "folder.badge.plus")
     if a.dir.is_empty() {
@@ -14,7 +14,7 @@ priv fn meeting_page(a: App) needs { Desktop, std.sys.Fs } fails { std.sys.IoErr
     } else { "Дата неизвестна" }
     let source = if m.source == "import" { "Импорт" } else if m.source == "synthetic" { "Тест записи" } else { "Встреча" }
     text_at(238, 74, 456, "$date   ·   ${timer(m.frames)}   ·   $source", 2)
-    text_at(238, 101, 456, a.dir, 1)
+    text_at(238, 101, 456, short_path(a.dir), 1)
     icon_button(60, 706, 82, "Открыть папку этой записи", "folder")
     let title = m.title.clone()
     if title.is_empty() && !m.summary_file.is_empty() {
@@ -35,52 +35,63 @@ priv fn meeting_page(a: App) needs { Desktop, std.sys.Fs } fails { std.sys.IoErr
     input(130, 330, 138, 276, "Короткое название", title)
     button(63, 618, 137, 120, "Сохранить", 6)
     let transcribed = !m.transcript_file.is_empty()
-    button(61, 238, 185, 244, if transcribed { "Распознать снова" } else { "Распознать речь" })
-    if a.prefs.ai.model.is_empty() {
-        button(69, 494, 185, 244, "Настроить итоги…")
-    } else if transcribed {
-        button(62, 494, 185, 244, if m.summary_file.is_empty() { "Подвести итоги" } else { "Повторить итоги" })
+    // Results first, repeated processing below them.
+    let d: i32 = if transcribed { 42 } else { 0 }
+    if transcribed {
+        button(89, 238, 185, 244, "Открыть расшифровку", 4, "doc.text")
+        button(90, 494, 185, 244, "Открыть итоги", 4, "text.badge.checkmark")
+        if m.summary_file.is_empty() { Desktop.enable(90, false, "Итогов пока нет") }
     }
-    line(238, 234, 500)
+    button(61, 238, 185+d, 244, if transcribed { "Распознать снова" } else { "Распознать речь" })
+    if a.prefs.ai.model.is_empty() {
+        button(69, 494, 185+d, 244, "Настроить итоги…")
+    } else if transcribed {
+        button(62, 494, 185+d, 244, if m.summary_file.is_empty() { "Подвести итоги" } else { "Повторить итоги" })
+    }
+    line(238, 234+d, 500)
     if (std.os.target() is .Windows || m.source != "capture") && !(a.demo && !a.events.is_empty()) {
-        text_at(238, 254, 500, "Файлы встречи", 2)
-        text_at(238, 289, 145, "Расшифровка")
-        text_at(395, 289, 343, if transcribed { m.transcript_file.clone() } else { "Нет расшифровки" }, 1)
-        text_at(238, 321, 145, "Итоги")
-        text_at(395, 321, 343, if m.summary_file.is_empty() { "Пока нет итогов" } else { m.summary_file.clone() }, 1)
-        line(238, 362, 500)
-        text_at(238, 383, 300, "Спикеры", 2)
+        text_at(238, 254+d, 300, "Спикеры", 2)
         if m.speakers.is_empty() {
-            text_at(238, 412, 500, "Нет распознанных голосов.", 1)
+            text_at(238, 286+d, 500, "Нет распознанных голосов.", 1)
         } else {
-            text_at(238, 412, 300, "Голосов в расшифровке · ${m.speakers.len()}", 1)
-            button(68, 558, 392, 180, "Имена спикеров…")
+            text_at(238, 286+d, 300, "Голосов в расшифровке · ${m.speakers.len()}", 1)
+            button(68, 558, 266+d, 180, "Имена спикеров…")
         }
+        lock_buttons(a)
         return
     }
-    text_at(238, 256, 150, "Календарь", 2)
-    button(64, 407, 250, 150, "Найти встречу")
+    text_at(238, 256+d, 150, "Календарь", 2)
+    button(64, 407, 250+d, 150, "Найти встречу")
     if !a.events.is_empty() || !m.calendar_event.is_empty() {
-        button(65, 569, 250, 169, "Не из календаря")
+        button(65, 569, 250+d, 169, "Не из календаря")
     }
     if a.events.is_empty() {
         let detail = if m.calendar_event.is_empty() {
             "Поиск покажет события на момент начала записи. Выберите встречу, чтобы увидеть имена приглашённых в разделе «Спикеры»."
         } else { "Запись связана с событием. Чтобы обновить список приглашённых, снова найдите и выберите встречу." }
-        text_at(238, 298, 500, detail, 1, 58)
+        text_at(238, 294+d, 500, detail, 1, 58)
     } else {
-        for i in a.offset..std.num.min(a.offset+4, a.events.len()) {
+        for i in a.offset..std.num.min(a.offset+EVENT_ROWS, a.events.len()) {
             let e = a.events[i]
             let t = std.time.Timestamp { ns: e.start * 1000000000 }
             let time = std.time.format_civil(std.time.at_offset(t, m.offset_seconds), "%H:%M")
             let row = (i-a.offset).to_i32()
             let glyph = if e.id == m.calendar_event { "checkmark.circle.fill" } else { "calendar" }
-            button(2000 + row, 238, 290 + 36*row, 500, "$time   ${e.title}", 7, glyph)
+            button(2000 + row, 238, 288+d + 36*row, 500, "$time   ${e.title}", 7, glyph)
         }
-        if a.offset > 0 { icon_button(66, 238, 442, "Предыдущие события", "chevron.left") }
-        if a.offset + 4 < a.events.len() { icon_button(67, 280, 442, "Следующие события", "chevron.right") }
+        if a.offset > 0 { icon_button(66, 238, 446, "Предыдущие события", "chevron.left") }
+        if a.offset + EVENT_ROWS < a.events.len() { icon_button(67, 280, 446, "Следующие события", "chevron.right") }
     }
-    if !m.speakers.is_empty() { button(68, 558, 442, 180, "Имена спикеров…") }
+    if !m.speakers.is_empty() { button(68, 558, 446, 180, "Имена спикеров…") }
+    lock_buttons(a)
+}
+
+priv const EVENT_ROWS: u64 = 3
+priv const LOCKED: str = "Встреча обрабатывается. Дождитесь завершения."
+
+priv fn lock_buttons(a: App) needs { Desktop } {
+    if !locked(a, a.dir) { return }
+    for id in [61i32, 62, 63, 64, 65, 68, 2000, 2001, 2002] { Desktop.enable(id, false, LOCKED) }
 }
 
 priv fn speakers_page(a: App) needs { Desktop, std.sys.Fs } fails { std.sys.IoError } {
@@ -144,7 +155,7 @@ priv fn find_events(mut a: App) needs { Desktop, std.sys.Fs } fails { std.sys.Io
     let .Ok(events) = try std.json.decode<Vec<Event>>(body) else { a.hint = "Не удалось получить события."; return }
     a.events = overlaps(events, m.start_unix, a.origin)
     a.offset = 0
-    a.hint = if a.events.is_empty() { "Нет совпадений." } else if a.events.len() == 1 { "Проверьте предложенное событие и нажмите на него для привязки." } else { "Выберите событие или укажите, что встречи нет в календаре." }
+    a.hint = if a.events.is_empty() { "Нет событий на это время." } else if a.events.len() == 1 { "Проверьте предложенное событие и нажмите на него для привязки." } else { "Выберите событие или укажите, что встречи нет в календаре." }
 }
 
 priv fn review_action(mut a: App, id: i32) needs { Machine } fails { std.sys.IoError } {
@@ -190,8 +201,13 @@ priv fn review_action(mut a: App, id: i32) needs { Machine } fails { std.sys.IoE
         return
     }
     if a.dir.is_empty() { return }
+    if (id >= 61 && id <= 65 || id >= 71 && id <= 74 || id >= 2000) && locked(a, a.dir) { a.hint = LOCKED; return }
     let m = tape.library.read(a.dir)?
     match id {
+        89 | 90 => {
+            let name = if id == 89 { m.transcript_file } else { m.summary_file }
+            if !name.is_empty() { Desktop.open(std.path.join_in(std.path.host_flavor(), a.dir, name)) }
+        }
         60 => Desktop.open(a.dir)
         61 => {
             a.speaker = 0
@@ -208,13 +224,13 @@ priv fn review_action(mut a: App, id: i32) needs { Machine } fails { std.sys.IoE
             a.events.clear()
             a.hint = "Связь с календарём удалена."
         }
-        66 => { if a.offset >= 4 { a.offset -= 4 } }
-        67 => { if a.offset+4 < a.events.len() { a.offset += 4 } }
+        66 => { if a.offset >= EVENT_ROWS { a.offset -= EVENT_ROWS } }
+        67 => { if a.offset+EVENT_ROWS < a.events.len() { a.offset += EVENT_ROWS } }
         68 => { a.offset = 0; a.page = 26 }
         69 => { a.offset = 0; a.page = 22 }
         70 => { if !m.speakers.is_empty() { a.speaker = (a.speaker+1) % m.speakers.len(); a.excerpt = 0 } }
         _ => {
-            if id >= 2000 && id < 2004 {
+            if id >= 2000 && id < 2003 {
                 let i = a.offset + (id-2000).to_u64()
                 if i < a.events.len() {
                     let e = a.events[i]

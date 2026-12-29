@@ -2,6 +2,10 @@
 #import <AppKit/AppKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
+#include <libproc.h>
+#include <signal.h>
+
+void tape_capture_stop(void);
 static NSStatusItem *item;
 static NSPopover *popup;
 static NSWindow *panel;
@@ -9,6 +13,7 @@ static NSView *canvas;
 static NSMutableArray<NSNumber *> *events;
 static NSImage *image;
 static BOOL waiting;
+static NSMutableDictionary<NSNumber *, NSNumber *> *scrolled;
 
 // Status-item actions can arrive from AppKit while nextEvent is still waiting
 // for an event in our own window. Wake the Blood loop in that case only.
@@ -76,6 +81,13 @@ static void positionMenu(void) {
     return NO;
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    // Never veto logout, restart or shutdown. Captured audio is already on disk
+    // and Tape finishes that meeting at the next launch.
+    NSAppleEventDescriptor *event = NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;
+    if ([event attributeDescriptorForKeyword:kAEQuitReason] || [event paramDescriptorForKeyword:kAEQuitReason]) {
+        tape_capture_stop();
+        return NSTerminateNow;
+    }
     enqueue(-1);
     return NSTerminateCancel;
 }
@@ -189,6 +201,14 @@ static TapeTarget *target;
 }
 @end
 
+// A long list inside a fixed form. Rows keep their own coordinates.
+@interface TapeScroll : NSScrollView
+@property NSInteger tag;
+@end
+@implementation TapeScroll
+@synthesize tag;
+@end
+
 @interface TapeGroup : TapeCanvas
 @property NSInteger tag;
 @end
@@ -207,7 +227,9 @@ int tape_start(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        if (target) return item.button.window != nil;
         events = [NSMutableArray new];
+        scrolled = [NSMutableDictionary new];
         target = [TapeTarget new];
         NSApp.delegate = target;
         item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
@@ -280,7 +302,13 @@ int tape_poll(int ms) {
 void tape_view(int window, int w, int h, TEXT(title)) {
     @autoreleasepool {
         canvas = window ? panel.contentView : popup.contentViewController.view;
-        if (window) [panel makeFirstResponder:nil];
+        if (window) {
+            [panel makeFirstResponder:nil];
+            // A list redraws after every edit. Keep the place the user is at.
+            [scrolled removeAllObjects];
+            for (TapeScroll *list in canvas.subviews)
+                if ([list isKindOfClass:TapeScroll.class]) scrolled[@(list.tag)] = @(NSMinY(list.documentVisibleRect));
+        }
         canvas.subviews = @[];
         BOOL resize = !NSEqualSizes(canvas.bounds.size, NSMakeSize(w,h));
         if (window) {
@@ -322,6 +350,25 @@ void tape_group(int tag, bool hidden) {
         canvas = g;
     }
 }
+// Controls added next belong to the list until tape_group(0).
+void tape_scroll(int tag, int x, int y, int w, int h, int content) {
+    @autoreleasepool {
+        TapeScroll *list = [[TapeScroll alloc] initWithFrame:NSMakeRect(x,y,w,h)];
+        list.tag = tag;
+        list.drawsBackground = NO;
+        list.borderType = NSNoBorder;
+        list.hasVerticalScroller = YES;
+        list.autohidesScrollers = YES;
+        list.scrollerStyle = NSScrollerStyleOverlay;
+        TapeCanvas *rows = [[TapeCanvas alloc] initWithFrame:NSMakeRect(0,0,w,content)];
+        list.documentView = rows;
+        [panel.contentView addSubview:list];
+        CGFloat offset = MIN(scrolled[@(tag)].doubleValue, MAX(0,content-h));
+        [rows scrollPoint:NSMakePoint(0,offset)];
+        [list flashScrollers];
+        canvas = rows;
+    }
+}
 void tape_hide(int tag, bool hidden) {
     @autoreleasepool {
         if (hidden) [panel makeFirstResponder:nil];
@@ -341,6 +388,7 @@ void tape_focus(int tag, int submit, int cancel) {
         target.cancel = cancel > 0 ? (NSButton *)find(cancel) : nil;
         [(NSTextField *)find(tag) setDelegate:target];
         [panel makeFirstResponder:find(tag)];
+        [find(tag) scrollRectToVisible:NSInsetRect(find(tag).bounds,0,-14)];
     }
 }
 void tape_choices(int tag, int first, TEXT(one), TEXT(two), bool testFirst) {
@@ -421,6 +469,13 @@ void tape_control(int type, int tag, int x, int y, int w, int h, TEXT(label), TE
             f.font = [NSFont systemFontOfSize:14];
             f.cell.scrollable = YES;
             f.cell.wraps = NO;
+            // A bezelled cell draws from the top of a taller frame. Center it.
+            f.cell.usesSingleLineMode = YES;
+            CGFloat height = ceil(f.intrinsicContentSize.height);
+            if (height > 0 && height < h) {
+                r.origin.y += round((h-height)/2);
+                r.size.height = height;
+            }
             view = f;
         } else if (type == 25) {
             TapeWave *wave = [TapeWave new];
@@ -501,8 +556,8 @@ void tape_wave(int tag, const uint8_t *levels, size_t count, bool silent) {
         if (wave.silent == silent && wave.levels.length == count && !memcmp(wave.levels.bytes,levels,count)) return;
         wave.levels = [NSData dataWithBytes:levels length:count];
         wave.silent = silent;
-        wave.accessibilityValue = silent ? @"Нет сигнала" : @"";
-        wave.toolTip = silent ? [wave.accessibilityLabel stringByAppendingString:@" · Нет сигнала"] : wave.accessibilityLabel;
+        wave.accessibilityValue = silent ? @"Звук не поступает" : @"";
+        wave.toolTip = silent ? [wave.accessibilityLabel stringByAppendingString:@" · Звук не поступает"] : wave.accessibilityLabel;
         wave.needsDisplay = YES;
     }
 }
@@ -533,7 +588,7 @@ size_t tape_get(int tag, char *out, size_t n) {
             NSOpenPanel *p = NSOpenPanel.openPanel;
             p.canChooseDirectories = tag == -2; p.canChooseFiles = !p.canChooseDirectories;
             if (tag == -3) { p.allowedContentTypes = @[UTTypeApplicationBundle]; p.directoryURL = [NSURL fileURLWithPath:@"/Applications"]; }
-            else if (tag == -1) p.allowedContentTypes = @[UTTypeAudio];
+            else if (tag == -1) p.allowedContentTypes = @[UTTypeAudio, UTTypeMPEG4Movie, UTTypeQuickTimeMovie];
             [NSApp activateIgnoringOtherApps:YES];
             if ([p runModal] != NSModalResponseOK) return 0;
             s = tag == -3 ? [NSBundle bundleWithURL:p.URL].bundleIdentifier : p.URL.path;
@@ -559,6 +614,13 @@ size_t tape_app_name(TEXT(bundle), char *out, size_t n) {
 void tape_open(TEXT(path)) {
     @autoreleasepool { [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:STR(path)]]; }
 }
+// Only Tape's own public pages, never a file or another scheme.
+void tape_browse(TEXT(url)) {
+    @autoreleasepool {
+        NSURL *page = [NSURL URLWithString:STR(url)];
+        if ([page.scheme isEqualToString:@"https"]) [NSWorkspace.sharedWorkspace openURL:page];
+    }
+}
 bool tape_confirm(TEXT(title), TEXT(detail), TEXT(yes)) {
     @autoreleasepool {
         NSAlert *a = [NSAlert new];
@@ -567,6 +629,13 @@ bool tape_confirm(TEXT(title), TEXT(detail), TEXT(yes)) {
         [NSApp activateIgnoringOtherApps:YES];
         return [a runModal] == NSAlertSecondButtonReturn;
     }
+}
+// Blood does not stop a child process when its task is cancelled. Tape starts
+// only its own helpers: FFmpeg, speech recognition and curl.
+void tape_end_children(void) {
+    pid_t children[64];
+    int n = proc_listchildpids(getpid(),children,sizeof children);
+    for (int i=0; i<n && i<64; i++) if (children[i] > 1) kill(children[i],SIGKILL);
 }
 bool tape_reduce(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
 void tape_ink(int color, double alpha) {
@@ -693,6 +762,7 @@ bool tape_click(int tag) {
         NSView *view = tag == 1 ? item.button : find(tag);
         if (![view isKindOfClass:NSButton.class] || ![(NSButton *)view isEnabled] || view.hiddenOrHasHiddenAncestor) return false;
         if (tag != 1) {
+            [view scrollRectToVisible:NSInsetRect(view.bounds,0,-10)];
             NSView *root = view.window.contentView;
             NSPoint p = [view convertPoint:NSMakePoint(NSMidX(view.bounds),NSMidY(view.bounds)) toView:root.superview];
             if ([root hitTest:p] != view) { NSLog(@"Unreachable control %d",tag); return false; }

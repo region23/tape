@@ -1,6 +1,6 @@
 # Tape development guidance
 
-Tape is an experimental, local-first macOS and Windows meeting recorder and AI notetaker. Product requirements and approved decisions are in README.md; approved visual references are in `design/`.
+Tape is an experimental, local-first macOS and Windows meeting recorder and AI notetaker. Product requirements and approved decisions are in docs/requirements.md; approved visual references are in `design/`.
 
 ## Language and toolchain
 

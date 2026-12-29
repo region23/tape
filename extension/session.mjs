@@ -154,7 +154,7 @@ choose.addEventListener("click", async () => {
     playback = new AudioContext();
     await Promise.all([audio.resume(), playback.resume()]);
     if (closed || await currentURL() !== selected) throw Error();
-    port = chrome.runtime.connectNative("local.tape.recorder");
+    port = chrome.runtime.connectNative("ru.makeitbeta.tape");
     timeout = setTimeout(() => finish(failed), 90000);
     port.onMessage.addListener(command);
     port.onDisconnect.addListener(() => finish(chrome.runtime.lastError || !target ? failed : stopped));

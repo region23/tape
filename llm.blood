@@ -75,15 +75,15 @@ priv struct Response {
 
 // -q disables ~/.curlrc. Input is a quoted curl config on stdin. The key
 // and transcript are never part of argv, environment, temporary files or logs.
-priv fn transport(input: str, listing: bool) -> std.sys.Output needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+priv fn transport(input: str, seconds: u64) -> std.sys.Output needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let windows = std.os.target() is .Windows
     let system = std.sys.Env.var("SystemRoot") ?? r"C:\Windows"
     let cmd = std.sys.command(if windows { std.path.join_in(std.path.host_flavor(), system, r"System32\curl.exe") } else { "/usr/bin/curl" })
     cmd.args = ["-q", "-gsS", "--noproxy", "*", "--proto", "=http,https",
-        "--connect-timeout", "5", "--max-time", if listing { "10" } else { "300" }, "--max-filesize", "8388608",
+        "--connect-timeout", "5", "--max-time", "$seconds", "--max-filesize", "8388608",
         "--write-out", "\n%{http_code}", "--config", "-"]
     if !windows { cmd.env = .Some([]) }
-    cmd.timeout_ns = if listing { 15_000_000_000 } else { 310_000_000_000 }
+    cmd.timeout_ns = (seconds + 10) * 1_000_000_000
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
     if (try child.write_all(input)) is .Err(err) {
         child.abort()
@@ -92,7 +92,7 @@ priv fn transport(input: str, listing: bool) -> std.sys.Output needs { std.sys.P
     child.close()?
 }
 
-priv fn request(ep: Endpoint, key: str, path: str, body: str) -> Response needs { std.sys.Process, std.sys.Env } {
+priv fn request(ep: Endpoint, key: str, path: str, body: str, seconds: u64) -> Response needs { std.sys.Process, std.sys.Env } {
     if !ep.error.is_empty() { return Response { error: ep.error.clone() } }
     let url = "${ep.url}$path"
     let input = "url = ${std.json.encode(url)}\n"
@@ -106,7 +106,7 @@ priv fn request(ep: Endpoint, key: str, path: str, body: str) -> Response needs 
         input.push("data-binary = ${std.json.encode(body)}\n")
     }
     let unavailable = Response { error: "Сервер недоступен. Проверьте адрес, сертификат и время ответа." }
-    let .Ok(out) = try transport(input, path == "/models") else { return unavailable }
+    let .Ok(out) = try transport(input, seconds) else { return unavailable }
     if out.status != .Code(0) { return unavailable }
     let end = out.stdout.rfind("\n") ?? out.stdout.len()
     if end == out.stdout.len() { return unavailable }
@@ -145,7 +145,7 @@ priv fn catalog(body: str, model: str) -> Reply fails { std.json.Bad } {
 }
 
 pub fn models(cfg: Config, key: str) -> Reply needs { std.sys.Process, std.sys.Env } {
-    let result = request(endpoint(cfg), key, "/models", "")
+    let result = request(endpoint(cfg), key, "/models", "", 10)
     if !result.error.is_empty() { return Reply { error: result.error, unauthorized: result.code == 401 } }
     catalog(result.body, cfg.model) ?? Reply { error: "Неверный формат списка моделей. Введите модель вручную." }
 }
@@ -191,6 +191,14 @@ priv struct Completion {
     truncated: bool = false
 }
 
+// Some local servers leave the model's reasoning in front of the answer.
+priv fn answer_only(raw: str) -> str {
+    let text = raw.trim()
+    if !text.starts_with("<think>") { return text }
+    let .Ok(end) = try text.find("</think>") else { return "" }
+    text[end + 8..].trim()
+}
+
 priv fn read_choice(body: str) -> Completion fails { std.json.Bad } {
     let choice = std.json.Cursor.new(body).field("choices")?.index(0)?
     let reason = choice.str_or("finish_reason", "stop")?
@@ -199,7 +207,7 @@ priv fn read_choice(body: str) -> Completion fails { std.json.Bad } {
         return Completion { truncated: true, error: "Модель не завершила ответ. Увеличьте резерв для вывода и рассуждений." }
     }
     if reason != "stop" { return Completion { error: "Модель прервала ответ." } }
-    let text = choice.field("message")?.field("content")?.as_str()?.trim()
+    let text = answer_only(choice.field("message")?.field("content")?.as_str()?)
     if text.is_empty() { return Completion { error: "Модель вернула пустой ответ." } }
     Completion { text }
 }
@@ -214,9 +222,9 @@ priv fn context_error(response: Response) -> bool {
         || body.contains("input is too long") || body.contains("too many input tokens")
 }
 
-priv fn complete(ep: Endpoint, cfg: Config, key: str, system: str, text: str) -> Completion needs { std.sys.Process, std.sys.Env } {
+priv fn complete(ep: Endpoint, cfg: Config, key: str, system: str, text: str, seconds: u64) -> Completion needs { std.sys.Process, std.sys.Env } {
     let chat = Chat { model: cfg.model.clone(), messages: messages(system, text), max_tokens: cfg.reserve }
-    let response = request(ep, key, "/chat/completions", std.json.encode(chat))
+    let response = request(ep, key, "/chat/completions", std.json.encode(chat), seconds)
     if !response.error.is_empty() {
         let too_long = context_error(response)
         return Completion { error: response.error, too_long, unauthorized: response.code == 401 }
@@ -228,7 +236,7 @@ pub fn probe(cfg: Config, key: str) -> Reply needs { std.sys.Process, std.sys.En
     if cfg.model.trim().is_empty() { return Reply { error: "Укажите модель." } }
     let test_cfg = cfg.clone()
     test_cfg.reserve = std.num.min(cfg.reserve, 512)
-    let result = complete(endpoint(cfg), test_cfg, key, "Reply with OK.", "Test")
+    let result = complete(endpoint(cfg), test_cfg, key, "Reply with OK.", "Test", 60)
     // A reasoning model can consume the short probe budget before emitting
     // "OK". This establishes connectivity only. Never publish partial text.
     if result.truncated { return Reply { text: "Сервер доступен · ответ обрезан" } }
@@ -253,7 +261,7 @@ priv struct TokenCheck { overflow: bool = false, error: str = "" }
 priv fn check_length(ep: Endpoint, cfg: Config, key: str, system: str, text: str) -> TokenCheck needs { std.sys.Process, std.sys.Env } {
     if !ep.local { return TokenCheck {} }
     let body = CountRequest { model: cfg.model.clone(), messages: messages(system, text) }
-    let response = request(ep, key, "/tokenize", std.json.encode(body))
+    let response = request(ep, key, "/tokenize", std.json.encode(body), 60)
     if response.code != 200 {
         if response.code == 0 || response.code == 401 || response.code == 403 || response.code == 429 || response.code >= 500 {
             return TokenCheck { error: response.error }
@@ -292,6 +300,10 @@ priv fn split_turns(text: str, cap: u64) -> Vec<str> {
     parts
 }
 
+// A local reasoning model may spend many minutes on an hour of speech. The user
+// can cancel at any time, and processing does not block the app.
+priv fn patience(ep: Endpoint) -> u64 { if ep.local { 3600 } else { 900 } }
+
 priv fn by_parts(ep: Endpoint, cfg: Config, key: str, system: str, transcript: str, max_bytes: u64) -> Reply needs { std.sys.Process, std.sys.Env } {
     let partial = "$system$PART"
     let merge = "$system$MERGE"
@@ -306,7 +318,7 @@ priv fn by_parts(ep: Endpoint, cfg: Config, key: str, system: str, transcript: s
         if parts.len() > 128 { break }
         let notes: Vec<str> = []
         let retry = for part in parts {
-            let result = complete(ep, cfg, key, instruction, part)
+            let result = complete(ep, cfg, key, instruction, part, patience(ep))
             if result.too_long {
                 break true
             }
@@ -319,7 +331,7 @@ priv fn by_parts(ep: Endpoint, cfg: Config, key: str, system: str, transcript: s
         }
         let combined = std.text.join(notes, "\n\n")
         if combined.len() <= budget(merge, cfg.context, cfg.reserve) {
-            let answer = complete(ep, cfg, key, merge, combined)
+            let answer = complete(ep, cfg, key, merge, combined, patience(ep))
             if !answer.too_long { return Reply { text: answer.text, error: answer.error } }
             limit = std.num.min(limit, combined.len() / 2)
         }
@@ -348,7 +360,7 @@ pub fn summarize(cfg: Config, key: str, transcript: str) -> Reply needs { std.sy
         // Let the completion endpoint try the full transcript with its reserve.
         if count.overflow { return by_parts(ep, cfg, key, system, transcript, std.num.min(bytes, transcript.len() / 2)) }
     }
-    let answer = complete(ep, cfg, key, system, transcript)
+    let answer = complete(ep, cfg, key, system, transcript, patience(ep))
     if !answer.too_long { return Reply { text: answer.text, error: answer.error } }
     by_parts(ep, cfg, key, system, transcript, std.num.min(bytes, transcript.len() / 2))
 }

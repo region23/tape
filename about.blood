@@ -1,0 +1,124 @@
+namespace tape
+
+// The only place with the version. The build script copies it to the bundle.
+priv const VERSION: str = "0.1.0"
+priv const SITE: str = "https://tape.makeitbeta.ru"
+priv const CHANNEL: str = "https://t.me/pavlenkodev"
+priv const SOURCE: str = "https://github.com/region23/tape"
+priv const LATEST: str = "https://api.github.com/repos/region23/tape/releases/latest"
+priv const DAY: u64 = 86_400_000_000_000
+
+priv fn about_page(a: App) needs { Desktop } {
+    sidebar(a, "О программе")
+    text_at(238, 74, 500, "Tape $VERSION", 2)
+    text_at(238, 101, 500, "Записывает встречи, расшифровывает их и готовит итоги. Аудио и голосовые профили остаются на этом устройстве.", 1, 39)
+    line(238, 157, 500)
+    text_at(238, 178, 230, "Обновления", 2)
+    if a.update.is_empty() {
+        button(91, 562, 172, 176, "Проверить сейчас")
+        text_at(238, 208, 500, "Homebrew обновляет Tape командой brew upgrade.", 1)
+    } else {
+        button(93, 562, 172, 176, "Что нового…", 6)
+        text_at(238, 208, 500, if std.os.target() is .Windows { "Доступна версия ${a.update}. Скачайте её со страницы релиза." }
+            else { "Доступна версия ${a.update}. Выполните brew upgrade --cask tape" }, 0)
+    }
+    text_at(238, 245, 433, "Сообщать о новых версиях")
+    toggle(92, 696, 243, "Сообщать о новых версиях", a.prefs.updates)
+    text_at(238, 271, 500, "Раз в день Tape запрашивает у GitHub номер последней версии. Данные о вас и встречах не передаются.", 1, 39)
+    line(238, 325, 500)
+    button(94, 230, 337, 500, "Сайт · tape.makeitbeta.ru", 7, "globe")
+    button(95, 230, 373, 500, "Телеграм-канал автора · t.me/pavlenkodev", 7, "paperplane")
+    button(96, 230, 409, 500, "Исходный код и лицензии · github.com/region23/tape", 7, "chevron.left.forwardslash.chevron.right")
+    text_at(238, 455, 500, "© 2026 pavlenkodev · Лицензия MIT", 1)
+}
+
+priv fn release(tag: str) -> Option<[u64; 3]> {
+    let name = tag.trim()
+    let n: [u64; 3] = [0, 0, 0]
+    let i: u64 = 0
+    for part in (if name.starts_with("v") { name[1..].clone() } else { name.clone() }).split(".") {
+        if i == 3 { return .None }
+        let value: Option<u64> = try std.num.parse_u64(part)
+        n[i] = value?
+        i += 1
+    }
+    if i != 3 { return .None }
+    .Some(n)
+}
+
+// Returns the newer version, or nothing for the same, older or odd tags.
+priv fn newer(tag: str, current: str) -> str {
+    let .Some(there) = release(tag) else { return "" }
+    let .Some(here) = release(current) else { return "" }
+    for i in 0..3u64 {
+        if there[i] != here[i] {
+            return if there[i] > here[i] { "${there[0]}.${there[1]}.${there[2]}" } else { "" }
+        }
+    }
+    ""
+}
+
+@derive(std.Json)
+priv struct Release { tag_name: str = "" }
+
+// System curl does HTTPS, as for summaries. No version, account or device
+// details are sent. .None means that GitHub could not be asked.
+priv fn latest_release() -> Option<str> needs { std.sys.Process, std.sys.Env } {
+    let windows = std.os.target() is .Windows
+    let system = std.sys.Env.var("SystemRoot") ?? r"C:\Windows"
+    let cmd = std.sys.command(if windows { std.path.join_in(std.path.host_flavor(), system, r"System32\curl.exe") } else { "/usr/bin/curl" })
+    cmd.args = ["-q", "-fsS", "--proto", "=https", "--connect-timeout", "5", "--max-time", "10",
+        "--max-filesize", "1048576", "-H", "User-Agent: Tape", "-H", "Accept: application/vnd.github+json", LATEST]
+    cmd.timeout_ns = 15_000_000_000
+    let output: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let out = output?
+    if out.status != .Code(0) { return .None }
+    let .Ok(found) = try std.json.decode<Release>(out.stdout) else { return .None }
+    .Some(found.tag_name)
+}
+
+// A daily check keeps the whole app live. A manual one shows its progress.
+priv fn check_updates(mut a: App, manual: bool) needs { Machine } {
+    a.update_checked = std.sys.Clock.now()
+    let found = scope {
+        let task = fork { latest_release() }
+        while !std.tasks.Task.is_finished(task) {
+            if a.quit { Desktop.end_children(); let _ = Desktop.poll(30) }
+            else if manual { pump(mut a) }
+            else { ui_step(mut a) }
+        }
+        std.tasks.Task.join_ok(move task)
+    }
+    if found is .Some(tag) { a.update = newer(tag, VERSION) }
+    if manual {
+        a.hint = if found.is_none() { "Не удалось проверить обновления. Попробуйте позже или откройте страницу проекта." }
+            else if a.update.is_empty() { "Установлена последняя версия." } else { "" }
+    } else if !a.update.is_empty() && !running(a) {
+        if Desktop.visible(0) { menu(a) }
+        if Desktop.visible(1) && a.page == 27 { about_page(a) }
+    }
+}
+
+priv fn updates_due(a: App) -> bool needs { std.sys.Clock } {
+    a.prefs.updates && !a.demo && !running(a) &&
+        (a.update_checked == 0 || std.sys.Clock.now() > a.update_checked + DAY)
+}
+
+priv fn about_action(mut a: App, id: i32) needs { Machine } fails { std.sys.IoError } {
+    match id {
+        91 => {
+            if a.demo { return }
+            Desktop.enable(91, false, "")
+            Desktop.set(102, "Проверяем обновления…", false)
+            check_updates(mut a, true)
+        }
+        92 => {
+            a.prefs.updates = !a.prefs.updates
+            persist_settings(a)?
+        }
+        93 => Desktop.browse("$SOURCE/releases/latest")
+        94 => Desktop.browse(SITE)
+        95 => Desktop.browse(CHANNEL)
+        _ => Desktop.browse(SOURCE)
+    }
+}

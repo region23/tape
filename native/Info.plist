@@ -4,13 +4,14 @@
 <dict>
     <key>CFBundleName</key><string>Tape</string>
     <key>CFBundleDisplayName</key><string>Tape</string>
-    <key>CFBundleIdentifier</key><string>local.tape.recorder</string>
+    <key>CFBundleIdentifier</key><string>ru.makeitbeta.tape</string>
     <key>CFBundleExecutable</key><string>Tape</string>
+    <key>CFBundleIconFile</key><string>Tape</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleDevelopmentRegion</key><string>ru</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleVersion</key><string>1</string>
-    <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>Для записи вашей дорожки во время встречи по вашей команде.</string>

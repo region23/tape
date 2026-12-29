@@ -158,7 +158,7 @@ size_t tape_events(int64_t start, char *out, size_t cap) {
         if (tape_permission(3, false) != 1) return 0;
         if (!store) store = [EKEventStore new];
         NSPredicate *range = [store predicateForEventsWithStartDate:[NSDate dateWithTimeIntervalSince1970:start]
-            endDate:[NSDate dateWithTimeIntervalSince1970:start+1] calendars:nil];
+            endDate:[NSDate dateWithTimeIntervalSince1970:start+601] calendars:nil];
         NSMutableArray *result = [NSMutableArray new];
         for (EKEvent *e in [store eventsMatchingPredicate:range]) {
             if (e.isAllDay || e.status == EKEventStatusCanceled || !e.eventIdentifier) continue;

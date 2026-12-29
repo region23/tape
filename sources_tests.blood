@@ -38,6 +38,39 @@ test "No window, music, microphone or calendar can establish a call" {
     e.signal = .Closed
     assert observe(mut g, s, e, true) == .Stop
 }
+test "a single slow or hidden observation never ends a recorded call" {
+    let s = Source { label: "eXpress", app: true, identity: EXPRESS, enabled: true }
+    let e = Observation { identity: EXPRESS, app: true, session: "a", verified: true, isolated: true, signal: .Joined, ms: 0 }
+    let g = Gate { session: "a" }
+    for signal in [Signal.Unknown, .Ended, .Reconnecting] {
+        e.signal = signal
+        e.ms += 1000
+        assert observe(mut g, s, e, true) == .Wait
+        e.signal = .Joined
+        e.ms += 4000
+        assert observe(mut g, s, e, true) == .Wait
+    }
+    e.signal = .Ended
+    assert observe(mut g, s, e, true) == .Wait
+    e.ms += 4900
+    assert observe(mut g, s, e, true) == .Wait
+    e.ms += 200
+    assert observe(mut g, s, e, true) == .Stop
+    g = Gate { session: "a" }
+    e.signal = .Unknown
+    assert observe(mut g, s, e, true) == .Wait
+    e.ms += 14000
+    assert observe(mut g, s, e, true) == .Wait
+    e.ms += 1000
+    assert observe(mut g, s, e, true) == .Stop
+}
+
+test "joining up to ten minutes early still finds the event" {
+    let events: Vec<Event> = [Event { id: "1", title: "Sync", start: 1000, end: 2800, origin: "", participants: [] }]
+    assert overlaps(events, 940, "").len() == 1 && overlaps(events, 400, "").len() == 1
+    assert overlaps(events, 399, "").is_empty() && overlaps(events, 2800, "").is_empty()
+}
+
 test "Calendar candidates must overlap actual start, possible ties preserved" {
     let e = Event { id: "1", title: "Test", start: 5, end: 9, origin: "", participants: ["Test"] }
     let events: Vec<Event> = [e.clone(), Event { id: "2", origin: "https://other.example", ..e }]
@@ -76,7 +109,7 @@ test "cancel pending start, stop on revoked isolation or exclusion, debounce rec
 }
 
 test "automatic capture checks native controls, identity and simultaneous audio" {
-    assert native_signal(-1) == .Closed
+    assert native_signal(-1) == .Unknown
     assert native_signal(0) == .Closed
     assert native_signal(1) == .Ended
     assert native_signal(1 + 8 + 16) == .Ended
@@ -85,6 +118,10 @@ test "automatic capture checks native controls, identity and simultaneous audio"
     assert native_signal(1 + 2 + 4 + 16) == .Reconnecting
     assert native_signal(31) == .Joined
     assert native_signal(1 + 2 + 4 + 16 + 32) == .Muted
+    // Once recording, hidden controls are not the end while audio still runs.
+    assert native_signal(1 + 8 + 16, true) == .Muted
+    assert native_signal(1 + 16, true) == .Reconnecting
+    assert native_signal(1, true) == .Ended && native_signal(0, true) == .Closed
     assert !is_verified_app("ru.yandex.desktop.telemost.example")
     assert !is_verified_app("ru.unlimitedtech.express.desktop.backup")
     if !(std.os.target() is .Windows) {
@@ -141,8 +178,17 @@ test "automatic capture browser requires connected audio packets, controls and t
     assert browser_evidence(mut web, src, probe, 12750) == .Wait
     probe.linked = true
     assert browser_evidence(mut web, src, probe, 13500) == .Wait
+    // The toolbar hides. Growing packets keep the recording for as long as needed.
     probe.leave = false
-    assert browser_evidence(mut web, src, probe, 14250) == .Stop
+    for i in 1..=40 {
+        probe.incoming += 50
+        assert browser_evidence(mut web, src, probe, 13500 + i * 750) == .Wait
+    }
+    // The peer connection is gone: five seconds of grace, then stop.
+    probe.linked = false
+    assert browser_evidence(mut web, src, probe, 44250) == .Wait
+    assert browser_evidence(mut web, src, probe, 48750) == .Wait
+    assert browser_evidence(mut web, src, probe, 49250) == .Stop
     assert browser_evidence(mut web, src, WebMessage { op: "stop" }, 15000) == .Stop
 }
 

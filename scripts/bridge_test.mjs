@@ -138,7 +138,7 @@ test("run the production extension action and session with synthetic Chrome APIs
     },
     runtime:{
       getURL: name => "chrome-extension://test/" + name,
-      connectNative(name) { assert.equal(name,"local.tape.recorder"); return port; }
+      connectNative(name) { assert.equal(name,"ru.makeitbeta.tape"); return port; }
     },
     scripting:{
       async executeScript({ target, world, func }) {

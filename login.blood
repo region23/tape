@@ -23,7 +23,7 @@ priv fn login_caption(state: i32) -> str {
     "При входе кассета появится в строке меню."
 }
 
-priv fn change_login(mut a: App, action: i32) needs { Desktop } {
+priv fn change_login(mut a: App, action: i32) needs { std.sys.Env, Desktop } {
     if a.demo || a.page != 20 { return }
     let command = login_command(a.login, action)
     let result = Desktop.login(command)
@@ -38,7 +38,7 @@ priv fn change_login(mut a: App, action: i32) needs { Desktop } {
     general_page(a)
 }
 
-priv fn login_tick(mut a: App) needs { Desktop, std.sys.Clock } {
+priv fn login_tick(mut a: App) needs { std.sys.Env, Desktop, std.sys.Clock } {
     if a.demo || a.page != 20 || !Desktop.visible(1) { return }
     let now = std.sys.Clock.now()
     if now < a.login_checked + 1_500_000_000 { return }
@@ -60,7 +60,7 @@ test "login is opt-in and needs approval after user revocation" {
     assert login_command(-2, 87) == 0
     assert login_command(-1, 87) == 0
     assert login_command(1, 88) == 3
-    provide { Desktop } {
+    provide { Desktop, std.sys.Host } {
         let a = App { prefs: Settings { root: "" }, home: "", demo: true }
         change_login(mut a, 87)
         assert a.login == 0

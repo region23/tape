@@ -2,6 +2,8 @@
 #import "../native/mac.m"
 #include <assert.h>
 
+void tape_capture_stop(void) {}
+
 static void timerText(const char *text) {
     tape_canvas(26,18,0xffffff);
     tape_draw(0,1,1,24,16,3);

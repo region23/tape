@@ -71,7 +71,8 @@ static const WCHAR *symbol(const WCHAR *name) {
         {L"sparkles",L"\ue8bc"}, {L"macwindow",L"\ue737"}, {L"calendar",L"\ue787"},
         {L"chevron.left",L"\ue76b"},{L"chevron.right",L"\ue76c"}, {L"xmark",L"\ue711"},
         {L"checkmark",L"\ue73e"}, {L"checkmark.circle",L"\ue73e"}, {L"checkmark.circle.fill",L"\ue73e"},
-        {L"arrow.up.forward.square",L"\ue8a7"}, {L"slider.horizontal.3",L"\ue9e9"}
+        {L"arrow.up.forward.square",L"\ue8a7"}, {L"slider.horizontal.3",L"\ue9e9"},
+        {L"info.circle",L"\ue946"}, {L"paperplane",L"\ue724"}, {L"chevron.left.forwardslash.chevron.right",L"\ue943"}
     };
     for (unsigned i=0; i<ARRAYSIZE(symbols); ++i)
         if (!wcscmp(name,symbols[i].key)) return symbols[i].icon;

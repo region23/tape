@@ -13,7 +13,7 @@ static int loginStatus(SMAppService *service) {
 
 int tape_login(int command) {
     @autoreleasepool {
-        if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"local.tape.recorder"]) return -1;
+        if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"ru.makeitbeta.tape"]) return -1;
         SMAppService *service = SMAppService.mainAppService;
         if (!service) return -1;
         int state = loginStatus(service);

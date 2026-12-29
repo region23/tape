@@ -17,6 +17,10 @@ blood build -o "$dst/MacOS/Tape"
 scripts/bridge.sh "$dst/MacOS/tape-bridge"
 plutil -lint native/Info.plist
 cp native/Info.plist "$dst/"
+version=$(sed -n 's/^priv const VERSION: str = "\(.*\)"$/\1/p' about.blood)
+plutil -replace CFBundleShortVersionString -string "$version" "$dst/Info.plist"
+plutil -replace CFBundleVersion -string "$version" "$dst/Info.plist"
+cp native/Tape.icns LICENSE THIRD_PARTY.md "$dst/Resources/"
 cp -p .speech/* "$dst/Resources/.speech/"
 if [ ! -s build/fixtures/mic.pcm ] || [ ! -s build/fixtures/remote.pcm ]; then
     scripts/fixtures.sh

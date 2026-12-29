@@ -11,6 +11,18 @@ priv struct App {
     frames: u64 = 0
     meters: Meters = Meters {}
     input_gap: bool = false
+    missing: i32 = 0
+    lost_since: u64 = 0
+    lost_told: bool = false
+    jobs: Vec<Job> = []
+    job: Job = Job {}
+    step: Phase = .Idle
+    progress: str = ""
+    stop_job: bool = false
+    result: str = ""
+    update: str = ""
+    update_checked: u64 = 0
+    rehearsal: i32 = 0 // Only --smoke moves this.
     login: i32 = 0
     login_checked: u64 = 0
     live: bool = false
@@ -36,13 +48,13 @@ priv struct App {
 }
 
 priv fn status(a: App) -> str {
-    match a.phase {
+    match shown(a) {
         .Idle => "Ожидание"
         .Starting => "Ожидание звука…"
         .Recording => "Запись ${timer(a.frames)}"
         .Paused => "Пауза ${timer(a.frames)}"
         .Encoding => "Сохранение аудио"
-        .Recognition => "Распознавание речи · TinyASR"
+        .Recognition => "Распознавание речи"
         .Summary => "Подготовка итогов"
         .Ready => "Готово"
         .Error => "Ошибка"
@@ -95,24 +107,28 @@ priv fn track_detail(a: App) -> str {
     if a.phase == .Paused { return "Запись приостановлена" }
     if a.input_gap { return "Нет данных от источника звука" }
     if a.phase == .Starting { return "Подключаем источники звука…" }
+    if a.missing == 3 { return "Звук не поступает. Ждём устройства" }
+    if a.missing == 1 { return "Микрофон пропал. Запись продолжается" }
+    if a.missing == 2 { return "Звук системы пропал. Запись продолжается" }
     let remote = quiet_track(a.phase, a.meters.remote_quiet)
     let mic = quiet_track(a.phase, a.meters.mic_quiet)
-    if mic && remote { return "На обеих дорожках тишина" }
-    if mic { return "Нет сигнала с микрофона" }
-    if remote { return if a.web.recording { "Нет звука во вкладке" } else { "Нет сигнала на дорожке «Система»" } }
-    "Текущая встреча"
+    if mic && remote { return "Тишина на обеих дорожках" }
+    if mic { return "Микрофон · тишина" }
+    if remote { return if a.web.recording { "Вкладка · тишина" } else { "Система · тишина" } }
+    if a.step != .Idle { "Предыдущая встреча обрабатывается" } else { "Текущая встреча" }
 }
 
+// Silence is normal in a conversation. Only a lost stream gets the red line.
 priv fn render_meters(a: App) needs { Desktop } {
     if !Desktop.visible(0) { return }
-    Desktop.wave(104, a.meters.remote.view_of(), a.input_gap || quiet_track(a.phase, a.meters.remote_quiet))
-    Desktop.wave(105, a.meters.mic.view_of(), a.input_gap || quiet_track(a.phase, a.meters.mic_quiet))
+    Desktop.wave(104, a.meters.remote.view_of(), a.input_gap || (a.missing & 2) != 0)
+    Desktop.wave(105, a.meters.mic.view_of(), a.input_gap || (a.missing & 1) != 0)
     if active(a.phase) || a.phase == .Starting { Desktop.set(106, track_detail(a), false) }
 }
 
 priv fn menu(a: App) needs { Desktop } {
-    let running = active(a.phase) || a.phase == .Starting
-    let busy = a.phase is .Encoding | .Recognition | .Summary
+    let running = running(a)
+    let busy = !running && a.step != .Idle
     Desktop.view(0, 352, 414, "")
     text_at(20, 10, 140, "Tape", 22, 27)
     if !busy {
@@ -121,7 +137,7 @@ priv fn menu(a: App) needs { Desktop } {
         Desktop.control(25, 104, 264, 14, 68, 22, if a.web.recording { "Звук вкладки Chrome" } else { "Системное аудио выбранного приложения" }, "blue")
         Desktop.control(25, 105, 264, 43, 68, 22, "Звук микрофона", "teal")
     }
-    let dot = match a.phase {
+    let dot = match shown(a) {
         .Recording | .Paused => "red"
         .Encoding | .Recognition | .Summary => "blue"
         .Error => "orange"
@@ -137,17 +153,22 @@ priv fn menu(a: App) needs { Desktop } {
         else { Desktop.control(4, 4, 16, 144, 155, 36, "Пауза", "pause.fill") }
         if !active(a.phase) { Desktop.enable(4, false, "Ожидание звука") }
         Desktop.control(5, 5, 181, 144, 155, 36, "Остановить", "stop.fill")
-    } else if busy {
-        let step = if a.phase == .Encoding { 1i32 } else if a.phase == .Recognition { 2 } else { 3 }
-        let count = if a.prefs.ai.model.is_empty() { 2i32 } else { 3 }
-        text_at(20, 96, 312, "Обработка встречи · этап $step из $count", 1)
-        Desktop.control(0, 103, 20, 130, 312, 48, a.note, "")
     } else {
-        if a.note.is_empty() {
-            text_at(20, 87, 312, "Запись на этом устройстве", 1)
-            text_at(20, 108, 312, if a.prefs.selected_app.is_empty() { "Микрофон и звук приложения" } else { app_name(a.prefs.selected_app) }, 2, 24)
-        } else { text_at(20, 88, 312, a.note, 0, 51) }
-        Desktop.control(4, 3, 16, 144, 155, 36, "Тест записи", "waveform")
+        if busy {
+            let step = if a.step == .Encoding { 1i32 } else if a.step == .Recognition { 2 } else { 3 }
+            let count = if a.prefs.ai.model.is_empty() { 2i32 } else { 3 }
+            let queue = if a.jobs.is_empty() { "" } else { " · в очереди ${a.jobs.len()}" }
+            text_at(20, 87, 312, "Обработка встречи · этап $step из $count$queue", 1)
+            Desktop.control(0, 103, 20, 108, 312, 24, a.progress, "")
+            Desktop.control(4, 14, 16, 144, 155, 36, "Отменить", "xmark")
+        } else {
+            if a.note.is_empty() {
+                text_at(20, 87, 312, "Запись на этом устройстве", 1)
+                text_at(20, 108, 312, if a.prefs.selected_app.is_empty() { "Микрофон и звук приложения" } else { app_name(a.prefs.selected_app) }, 2, 24)
+            } else { text_at(20, 88, 312, a.note, 0, 51) }
+            if a.result.is_empty() { Desktop.control(4, 3, 16, 144, 155, 36, "Тест записи", "waveform") }
+            else { Desktop.control(4, 13, 16, 144, 155, 36, if a.result.contains("summary") { "Итоги" } else { "Расшифровка" }, "doc.text") }
+        }
         Desktop.control(5, 2, 181, 144, 155, 36, "Записать…", "circle.fill")
     }
     button(7, 16, 192, 155, "Последняя запись")
@@ -158,11 +179,11 @@ priv fn menu(a: App) needs { Desktop } {
     line(20, 283, 312)
     button(6, 10, 289, 332, "Открыть папку встреч", 7, "folder")
     line(20, 326, 312)
-    button(11, 10, 331, 332, "Настройки…", 7, "gearshape")
+    button(11, 10, 331, 332, if a.update.is_empty() { "Настройки…" } else { "Настройки… · есть версия ${a.update}" }, 7, "gearshape")
     line(20, 368, 312)
     button(12, 10, 374, 332, "Выйти из Tape", 7, "power")
-    if running || busy {
-        for id in [7i32, 8, 10, 11, 12] { Desktop.enable(id, false, "Доступно после обработки записи") }
+    if running {
+        for id in [7i32, 8, 10, 11, 12] { Desktop.enable(id, false, "Доступно после остановки записи") }
     } else {
         Desktop.enable(10, !(std.os.target() is .Windows), if std.os.target() is .Windows { "В Windows доступен ручной запуск" } else { "Настроить источники и обнаружение звонков" })
     }
@@ -173,10 +194,10 @@ priv fn menu(a: App) needs { Desktop } {
 priv fn sidebar(a: App, title: str) needs { Desktop } {
     Desktop.view(1, 764, 540, "Tape")
     Desktop.control(17, 0, 0, 0, 212, 540, "", "")
-    let labels = ["Общие", "Запись", "ИИ и речь", "Приватность", "Последняя запись", "Спикеры"]
-    let icons = ["gearshape", "mic", "sparkles", "checkmark.shield", "clock", "person.2"]
+    let labels = ["Общие", "Запись", "ИИ и речь", "Приватность", "Последняя запись", "Спикеры", "О программе"]
+    let icons = ["gearshape", "mic", "sparkles", "checkmark.shield", "clock", "person.2", "info.circle"]
     for i in 0..labels.len() {
-        let id = i.to_i32() + 20
+        let id = if i == 6 { 27i32 } else { i.to_i32() + 20 } // 26 is a view of 25.
         let y = 18 + 41 * i.to_i32() + if i >= 4 { 25 } else { 0 }
         Desktop.control(if id == a.page || (a.page == 26 && id == 25) { 8 } else { 7 }, id, 12, y, 188, 36, labels[i], icons[i])
     }
@@ -242,11 +263,15 @@ priv fn ai_page(a: App) needs { Desktop } {
     button(33, 606, 442, 132, "Сохранить", 6)
 }
 
+// macOS scrolls long lists. The Windows host still shows them page by page.
+priv fn source_rows() -> u64 { if std.os.target() is .Windows { 4 } else { 60 } }
+
 priv fn recording_page(a: App) needs { Desktop } {
     sidebar(a, "Запись")
-    text_at(238, 74, 326, "Звук приложения", 2)
+    text_at(238, 74, 206, "Звук приложения", 2)
     let app = a.prefs.selected_app
-    text_at(238, 100, 328, if app.is_empty() { "Выберите приложение для ручной записи." } else { app_name(app) }, 1)
+    text_at(238, 100, 206, if app.is_empty() { "Приложение не выбрано" } else { app_name(app) }, 1)
+    button(3, 452, 81, 124, "Тест записи")
     button(40, 586, 81, 152, "Выбрать…", 4, "macwindow")
     line(238, 139, 500)
     text_at(238, 158, 424, "Автозапись встреч", 2)
@@ -258,42 +283,48 @@ priv fn recording_page(a: App) needs { Desktop } {
     button(45, 706, 218, 32, "Добавить сайт или приложение", 24, "plus")
     let total = a.prefs.sources.len()
     let count = if a.site_edit == .Some(total) { total + 1 } else { total }
-    let end = std.num.min(a.offset+4, count)
+    let end = std.num.min(a.offset+source_rows(), count)
     if count == 0 {
         group_box(238, 258, 500, 60)
         text_at(254, 277, 470, "Нажмите «+», чтобы добавить сайт или приложение.", 1)
         return
     }
-    group_box(238, 258, 500, (end-a.offset).to_i32() * 54)
+    let rows = (end-a.offset).to_i32()
+    // Half a row stays visible at the edge, so the list looks scrollable.
+    group_box(238, 258, 500, if rows > 4 { 191 } else { rows * 54 })
+    let top: i32 = if rows > 4 { 0 } else { 258 }
+    let x: i32 = if rows > 4 { 0 } else { 238 }
+    if rows > 4 { Desktop.scroll(154, 238, 259, 499, 189, rows * 54) }
     for i in a.offset..end {
         let row = (i-a.offset).to_i32()
-        let y = 258 + row * 54
+        let y = top + row * 54
         let id = 1000 + row * 3
-        if row > 0 { line(252, y, 472) }
+        if row > 0 { line(x+14, y, 472) }
         if a.site_edit == .Some(i) {
             let url = if i < total { "${a.prefs.sources[i].identity}${a.prefs.sources[i].path}" } else { "" }
-            symbol(251, y+15, "globe")
-            input(120, 285, y+12, 354, "Адрес сайта, например company.ru/call/*", url)
-            icon_button(47, 650, y+11, "Отменить ввод", "xmark")
-            button(46, 694, y+11, 32, "Сохранить сайт", 24, "checkmark")
+            symbol(x+13, y+15, "globe")
+            input(120, x+47, y+12, 354, "Адрес сайта, например company.ru/call/*", url)
+            icon_button(47, x+412, y+11, "Отменить ввод", "xmark")
+            button(46, x+456, y+11, 32, "Сохранить сайт", 24, "checkmark")
         } else {
             let src = a.prefs.sources[i]
             let detail = if src.app { if src.identity.is_empty() { "Выберите приложение" } else if !is_verified_app(src.identity) { "Нужна проверка · ручной запуск" } else { src.identity.clone() } } else { "${src.identity}${src.path}" }
-            symbol(251, y+15, if src.app { "macwindow" } else { "globe" })
-            text_at(285, y+7, 283, if src.app && src.label == src.identity { app_name(src.identity) } else { src.label.clone() })
-            text_at(285, y+26, 283, detail, 1)
-            toggle(id, 585, y+15, "Автозапись · ${src.label}", src.enabled)
-            icon_button(id+1, 650, y+11, "Изменить источник «${src.label}»", "pencil")
-            icon_button(id+2, 694, y+11, "Удалить источник «${src.label}»", "trash")
+            symbol(x+13, y+15, if src.app { "macwindow" } else { "globe" })
+            text_at(x+47, y+7, 283, if src.app && src.label == src.identity { app_name(src.identity) } else { src.label.clone() })
+            text_at(x+47, y+26, 283, detail, 1)
+            toggle(id, x+347, y+15, "Автозапись · ${src.label}", src.enabled)
+            icon_button(id+1, x+412, y+11, "Изменить источник «${src.label}»", "pencil")
+            icon_button(id+2, x+456, y+11, "Удалить источник «${src.label}»", "trash")
             if windows { Desktop.enable(id, false, "В Windows доступен ручной запуск") }
             if a.site_edit.is_some() {
                 for action in [id,id+1,id+2] { Desktop.enable(action, false, "Завершите ввод адреса") }
             }
         }
     }
+    if rows > 4 { Desktop.group(0, false) }
     if a.site_edit.is_some() {
-        for action in [9i32,40,45] { Desktop.enable(action, false, "Завершите ввод адреса") }
-    } else if count > 4 {
+        for action in [3i32,9,40,45] { Desktop.enable(action, false, "Завершите ввод адреса") }
+    } else if count > source_rows() {
         text_at(487, 224, 112, "${a.offset+1}–$end из $count", 1)
         icon_button(43, 614, 218, "Предыдущие источники", "chevron.left")
         icon_button(44, 654, 218, "Следующие источники", "chevron.right")
@@ -340,7 +371,13 @@ priv fn privacy_page(a: App) needs { Desktop } {
     toggle(53, 696, 445, "Уведомления", a.prefs.notifications)
 }
 
-priv fn general_page(a: App) needs { Desktop } {
+// "~/Documents/Tape" fits where the whole path does not.
+priv fn short_path(path: str) -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var("HOME") ?? ""
+    if base.len() > 1 && path.starts_with("$base/") { "~${path[base.len()..]}" } else { path.clone() }
+}
+
+priv fn general_page(a: App) needs { Desktop, std.sys.Env } {
     sidebar(a, "Общие")
     text_at(238, 68, 390, "Запускать Tape при входе в систему")
     toggle(87, 696, 66, "Запускать Tape при входе в систему", a.login == 1)
@@ -357,7 +394,7 @@ priv fn general_page(a: App) needs { Desktop } {
     button(55, 562, 151, 176, "Выбрать папку…")
     group_box(238, 196, 500, 48)
     symbol(251, 208, "folder")
-    text_at(285, 210, 390, a.prefs.root)
+    text_at(285, 210, 390, short_path(a.prefs.root))
     icon_button(6, 694, 204, "Открыть папку встреч", "arrow.up.forward.square")
     text_at(238, 263, 433, "Удалять временные дорожки после обработки")
     toggle(80, 696, 261, "Удалять временные дорожки", a.prefs.cleanup)

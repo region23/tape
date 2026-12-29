@@ -73,14 +73,15 @@ priv fn observe(mut g: Gate, src: Source, event: Observation, opt_in: bool) -> D
     }
     if !g.session.is_empty() {
         if event.session != g.session { return .Wait }
-        if event.signal is .Ended | .Closed || !event.isolated {
+        if event.signal == .Closed || !event.isolated {
             g = Gate {}
             return .Stop
         }
-        if event.signal == .Reconnecting {
-            if g.lost is .None { g.lost = .Some(event.ms) }
-            if event.ms >= (g.lost ?? event.ms) + 15000 { g = Gate {}; return .Stop }
-        } else if event.signal is .Joined | .Muted { g.lost = .None }
+        if event.signal is .Joined | .Muted { g.lost = .None; return .Wait }
+        // One slow or hidden observation is not the end of a call.
+        if g.lost is .None { g.lost = .Some(event.ms) }
+        let grace: u64 = if event.signal == .Ended { 5000 } else { 15000 }
+        if event.ms >= (g.lost ?? event.ms) + grace { g = Gate {}; return .Stop }
         return .Wait
     }
     if !event.isolated || event.signal != .Joined {
@@ -107,10 +108,13 @@ priv struct Event {
     participants: Vec<str>
 }
 
+// People join a few minutes early. A call can match an event about to begin.
+priv const EARLY: i64 = 600
+
 priv fn overlaps(events: Vec<Event>, start: i64, origin: str) -> Vec<Event> {
     let found: Vec<Event> = []
     for e in events {
-        if e.start <= start && start < e.end && (origin.is_empty() || e.origin.is_empty() || origin == e.origin) {
+        if e.start - EARLY <= start && start < e.end && (origin.is_empty() || e.origin.is_empty() || origin == e.origin) {
             found.push(e.clone())
         }
     }
@@ -126,9 +130,14 @@ priv fn is_verified_app(bundle: str) -> bool {
 
 // Adapter flags in native/call.m. Only same-window controls in an authenticated
 // client plus simultaneous audio input/output can prompt the user to record.
-priv fn native_signal(mask: i32) -> Signal {
-    if mask <= 0 { return .Closed }
-    if (mask & 7) != 7 { return .Ended }
+// During a recorded call the controls may hide while its audio keeps running.
+priv fn native_signal(mask: i32, held: bool = false) -> Signal {
+    if mask < 0 { return .Unknown }
+    if mask == 0 { return .Closed }
+    if (mask & 7) != 7 {
+        if !held || (mask & 24) == 0 { return .Ended }
+        return if (mask & 24) == 24 { .Muted } else { .Reconnecting }
+    }
     if (mask & 16) == 0 { return .Reconnecting }
     if (mask & 32) != 0 { return .Muted }
     if (mask & 8) == 0 { return .Reconnecting }
@@ -149,8 +158,12 @@ priv struct WebMessage {
     remote: str = ""
 }
 
-priv fn web_signal(msg: WebMessage, previous: u64) -> Signal {
-    if !msg.leave || !msg.control { return .Ended }
+priv fn web_signal(msg: WebMessage, previous: u64, held: bool = false) -> Signal {
+    if !msg.leave || !msg.control {
+        // Sites hide their toolbar. Live packets still prove the call.
+        if !held || !msg.linked { return .Ended }
+        return if msg.incoming > previous { .Muted } else { .Reconnecting }
+    }
     if !msg.linked { return .Reconnecting }
     if previous == 0 || msg.incoming <= previous { return .Muted }
     .Joined

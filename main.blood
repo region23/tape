@@ -7,8 +7,7 @@ priv fn set_phase(mut a: App, p: Phase, message: str) needs { Desktop } {
     if p != .Recording { a.meters = Meters {} }
     a.phase = p
     a.note = message.clone()
-    icon(a.phase, a.frames, status(a))
-    if Desktop.visible(0) { menu(a) }
+    refresh(a)
 }
 
 priv fn failed(mut a: App, message: str) needs { Desktop } {
@@ -17,6 +16,29 @@ priv fn failed(mut a: App, message: str) needs { Desktop } {
     set_phase(mut a, .Error, message)
     a.hint = message.clone()
     Desktop.set(102, message, false)
+}
+
+// Something broke while recording. Keep what was captured, process it and say so:
+// a changed icon alone is easy to miss in the middle of a call.
+priv fn interrupted(mut a: App, message: str) needs { Machine } {
+    let dir = if a.frames > 0 { a.dir.clone() } else { "" }
+    browser_abort(mut a)
+    if a.live { Desktop.capture_stop(); a.live = false }
+    let text = message.clone()
+    if !dir.is_empty() {
+        if (try tape.library.stop(dir)).is_ok() {
+            a.jobs.push(Job { dir, compare: a.compare_this_call, warning: message.clone() })
+            text.push(" Записанная часть сохранена и обрабатывается.")
+        } else { text.push(" Tape обработает записанную часть при следующем запуске.") }
+    }
+    a.hint = text.clone()
+    set_phase(mut a, .Error, text)
+    Desktop.alert(text)
+    if !a.demo { menu(a) }
+}
+
+priv fn fault(mut a: App, message: str) needs { Machine } {
+    if running(a) { interrupted(mut a, message) } else { failed(mut a, message) }
 }
 
 priv fn voice_consent(prefs: Settings) -> str {
@@ -58,19 +80,19 @@ priv fn start_capture(mut a: App, live: bool, bundle: str = "") needs { Machine 
     set_phase(mut a, .Starting, "")
 }
 
-priv fn tick(mut a: App, drain: bool) needs { Files, Desktop } fails { std.sys.IoError } {
+priv fn tick(mut a: App) needs { Machine } fails { std.sys.IoError } {
     if !a.live && a.phase == .Paused { return }
     let count: u64 = 0
     if a.live {
-        // Drain the entire native queue before a pause or stop.
-        let size: u64 = if drain { 128000 } else { 32768 }
+        let size: u64 = 128000
         let mic = Vec.filled<u8>(size, 0)
         let remote = Vec.filled<u8>(size, 0)
         let n = Desktop.capture_read(mut mic.items.slice_mut(0, size), mut remote.items.slice_mut(0, size))
         if n < 0 {
-            failed(mut a, "Захват прерван. Проверьте устройство и приложение. Запись можно восстановить в настройках.")
+            interrupted(mut a, "Захват звука прервался.")
             return
         }
+        track_loss(mut a, Desktop.capture_missing())
         if n == 0 { return }
         a.at = std.sys.Clock.now()
         a.input_gap = false
@@ -111,6 +133,7 @@ priv fn credential(prefs: Settings) -> Option<str> needs { Desktop } {
     (try std.text.from_utf8_slice(data.view_of()[..size.to_u64()])).ok()
 }
 
+// Only for the short model check in the settings.
 priv fn pump(mut a: App) needs { Desktop } {
     let action = Desktop.poll(60)
     if action == 1 { toggle_menu(a) }
@@ -118,87 +141,27 @@ priv fn pump(mut a: App) needs { Desktop } {
     if action == -1 { a.quit = true }
 }
 
-priv fn pipeline(mut a: App, first: Phase, source: str) needs { Machine } {
-    let spoken = false
-    run_stages(mut a, first, source, mut spoken)
-    if a.quit || (!spoken && a.phase == .Error) { return }
-    finish_meeting(mut a, spoken) catch { e => {
-        a.hint = "Файлы сохранены. ${io_message(e)}"
-        Desktop.set(102, a.hint, false)
-        if a.phase != .Error { set_phase(mut a, .Ready, a.hint.clone()) }
-    } }
-}
-
-priv fn run_stages(mut a: App, first: Phase, source: str, mut spoken: bool) needs { Machine } {
-    let prefs = a.prefs.clone()
-    let steps: [Phase; 3] = [.Encoding, .Recognition, .Summary]
-    let started = false
-    for p in steps {
-        if p == first { started = true }
-        if !started { continue }
-        if p == .Summary && prefs.ai.model.is_empty() {
-            if first == .Summary {
-                failed(mut a, "Укажите модель в разделе «ИИ и речь».")
-                return
-            }
-            break
-        }
-        let total: u64 = if p == .Recognition && (try tape.library.read(a.dir)) is .Ok(m) && m.source != "import" { 2 } else { 1 }
-        let detail = match p {
-            .Encoding => "Проверка дорожек и экспорт MP3"
-            .Recognition => "Обработано дорожек · 0 из $total"
-            _ => "Модель · ${prefs.ai.model}"
-        }
-        set_phase(mut a, p, detail)
-        Desktop.set(102, status(a), false)
-        if a.demo {
-            std.sys.Stdio.eprintln(status(a))
-            let name = if p == .Summary { "summary" } else if p == .Recognition { "recognition" } else { "encoding" }
-            if Desktop.visible(0) { snapshot(a, 0, "menu-$name") catch { e => { failed(mut a, io_message(e)); return } } }
-            snapshot(a, 2, name) catch { e => { failed(mut a, io_message(e)); return } }
-            snapshot(a, 4, "contrast-$name") catch { e => { failed(mut a, io_message(e)); return } }
-        }
-        let key = ""
-        if p == .Summary {
-            let .Some(secret) = credential(prefs) else { failed(mut a, "Ключ в ${key_store()} недоступен."); return }
-            key = secret
-        }
-        let dir = a.dir.clone()
-        let done = Atomic.new<u64>(0)
-        let result = scope {
-            let task = fork { process(p, dir, source, prefs, key, done) }
-            let shown: u64 = 0
-            while !std.tasks.Task.is_finished(task) {
-                pump(mut a)
-                let n = done.load(.Acquire)
-                if n != shown {
-                    shown = n
-                    a.note = "Обработано дорожек · $n из $total"
-                    Desktop.set(103, a.note, false)
-                    Desktop.set(102, a.note, false)
-                    icon(p, 0, "${status(a)} · $n/$total")
-                    Desktop.set(101, status(a), false)
-                }
-            }
-            std.tasks.Task.join_ok(move task)
-        }
-        if !result.error.is_empty() { failed(mut a, result.error); return }
-        if p == .Encoding { a.dir = result.text }
-        if p == .Recognition { spoken = true; a.who = Review {} }
-        if a.quit { return }
+// One stream can stop while the other keeps going, e.g. after a headset
+// switch. Record on, mark that track in the menu and warn once.
+priv fn track_loss(mut a: App, mask: i32) needs { Desktop, std.sys.Clock } {
+    if mask == 0 { a.lost_since = 0 }
+    else if a.lost_since == 0 { a.lost_since = std.sys.Clock.now() }
+    if mask != a.missing { a.missing = mask; render_meters(a) }
+    if mask != 0 && !a.lost_told && std.sys.Clock.now() > a.lost_since + 7_000_000_000 {
+        a.lost_told = true
+        Desktop.alert(track_detail(a))
+        if !a.demo { menu(a) }
     }
 }
 
-priv fn show_ready(mut a: App) needs { Desktop } {
-    let message = if a.prefs.ai.model.is_empty() { "Расшифровка готова. Для итогов укажите модель в настройках." } else { "Расшифровка и итоги сохранены." }
-    set_phase(mut a, .Ready, message)
-    a.hint = message
-    Desktop.set(102, a.hint, false)
-    if a.prefs.notifications { Desktop.alert(a.hint) }
-}
-
 priv fn recording_action(mut a: App, action: i32) needs { Machine } fails { std.sys.IoError } {
-    tick(mut a, action == -1 || action == 4 || action == 5)?
+    // Drain the native queue before a pause or stop.
+    let before = a.frames
+    tick(mut a)?
+    while a.live && a.frames > before && action is -1 | 4 | 5 {
+        before = a.frames
+        tick(mut a)?
+    }
     if a.phase == .Error { return }
     if action == 4 && active(a.phase) {
         let pause = a.phase == .Recording
@@ -219,8 +182,8 @@ priv fn recording_action(mut a: App, action: i32) needs { Machine } fails { std.
 
 priv fn handle(mut a: App, action: i32) needs { Machine } fails { std.sys.IoError } {
     if a.web.recording { browser_action(mut a, action)?; return }
-    let running = active(a.phase) || a.phase == .Starting
-    if running { recording_action(mut a, action)? }
+    let recording = running(a)
+    if recording { recording_action(mut a, action)? }
     if action == 1 { toggle_menu(a); return }
     if action == 6 {
         std.sys.Fs.make_dir_all(a.prefs.root)?
@@ -228,16 +191,23 @@ priv fn handle(mut a: App, action: i32) needs { Machine } fails { std.sys.IoErro
         Desktop.show(-1)
         return
     }
-    if running || action == 0 { return }
+    if action == 14 { a.stop_job = a.step != .Idle; return }
+    if recording || action == 0 { return }
     match action {
         -1 | 12 => a.quit = true
         11 => {
             if Desktop.visible(1) { Desktop.show(1) }
-            else { a.hint = ""; settings_page(mut a, 20)? }
+            else { a.hint = ""; settings_page(mut a, if a.update.is_empty() { 20 } else { 27 })? }
         }
         2 => start_capture(mut a, true)?
         3 => start_capture(mut a, false)?
         7 => settings_page(mut a, 24)?
+        13 => {
+            Desktop.show(-1)
+            // The folder may have been renamed or deleted since.
+            if !std.sys.Fs.exists(a.result)? { a.result = outcome(tape.library.latest(a.prefs.root, false)?) }
+            if a.result.is_empty() { settings_page(mut a, 24)? } else { Desktop.open(a.result) }
+        }
         8 => {
             Desktop.show(-1)
             let path = field(-1)
@@ -252,6 +222,9 @@ priv fn handle(mut a: App, action: i32) needs { Machine } fails { std.sys.IoErro
 }
 
 priv fn reset_meeting(mut a: App) {
+    a.missing = 0
+    a.lost_since = 0
+    a.lost_told = false
     a.who = Review {}
     a.compare_this_call = false
     a.dir = ""
@@ -292,8 +265,10 @@ priv fn launch() -> u8 needs { Machine } fails { std.sys.IoError } {
         return if demo { 3 } else { 0 }
     }
     defer std.sys.Fs.Lock.release(move instance)
+    let damaged = ""
+    let documents = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), base, "Documents"), "Tape")
     let prefs = if demo { Settings { root: std.path.join_in(std.path.host_flavor(), home, "meetings"), sources: presets() } }
-        else { settings(std.path.join_in(std.path.host_flavor(), home, "settings.json"), std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), base, "Documents"), "Tape"))? }
+        else { load_settings(std.path.join_in(std.path.host_flavor(), home, "settings.json"), documents, mut damaged)? }
     if mode == "--smoke-llm" {
         let port = std.num.parse_u64(args.get_cloned(3) ?? "19371") ?? 0
         if port < 1 || port > 65535 { return 2 }
@@ -308,36 +283,51 @@ priv fn launch() -> u8 needs { Machine } fails { std.sys.IoError } {
     if Desktop.start() != 1 { return 1 }
     let a = App { prefs, home, demo }
     if mode == "--sources" { a.page = 21 }
+    if !damaged.is_empty() {
+        a.hint = "Файл настроек повреждён. Tape начал с настроек по умолчанию, прежний файл сохранён как $damaged."
+    }
     let exe = std.sys.Process.self_path() ?? ""
     let bundled = tape.speech.bundle_runtime(exe)
     let fixtures = if bundled is .Some(path) { std.path.join_in(std.path.host_flavor(), std.path.parent_in(std.path.host_flavor(), path) ?? "", "fixtures") } else { "build/fixtures" }
     let runtime = bundled ?? (std.sys.Env.var("TAPE_SPEECH_DIR") ?? ".speech")
     let system = std.sys.Env.var("SystemRoot") ?? r"C:\Windows"
-    let vars = std.sys.EnvMap.from([("TAPE_SPEECH_DIR", runtime), ("TAPE_FIXTURES_DIR", fixtures), ("SystemRoot", system)]) ?? std.sys.EnvMap.empty()
+    let vars = std.sys.EnvMap.from([("TAPE_SPEECH_DIR", runtime), ("TAPE_FIXTURES_DIR", fixtures), ("SystemRoot", system), ("HOME", base)]) ?? std.sys.EnvMap.empty()
     provide { std.sys.Env.Fixed(move vars) } { run_ui(mut a)? }
+}
+
+priv fn ui_step(mut a: App) needs { Machine } {
+    login_tick(mut a)
+    privacy_tick(mut a)
+    browser_tick(mut a) catch { e => fault(mut a, io_message(e)) }
+    if !a.input_gap && (a.live || a.web.recording) && a.phase is .Starting | .Recording {
+        let last = if a.live { a.at / 1000000 } else { a.web.audio_at }
+        if std.sys.Clock.now() / 1000000 >= last + 2500 {
+            a.input_gap = true
+            a.meters = Meters {}
+            render_meters(a)
+        }
+    }
+    let delay: i32 = if a.phase is .Starting | .Recording { 65 }
+        else if a.page == 23 && Desktop.visible(1) { 100 }
+        else { 350 }
+    let action = Desktop.poll(delay)
+    handle(mut a, action) catch { e => fault(mut a, io_message(e)) }
 }
 
 priv fn run_ui(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
     icon(.Idle, 0, status(a))
     if a.demo { return smoke(mut a)? }
-    if a.page == 21 { settings_page(mut a, 21)? }
+    a.result = outcome(tape.library.latest(a.prefs.root, false) ?? "")
+    resume(mut a)
+    if !a.hint.is_empty() || a.page == 21 {
+        let hint = a.hint.clone()
+        settings_page(mut a, a.page) catch { e => failed(mut a, io_message(e)) }
+        if !hint.is_empty() { Desktop.set(102, hint, false) }
+    }
     while !a.quit {
-        login_tick(mut a)
-        privacy_tick(mut a)
-        browser_tick(mut a) catch { e => failed(mut a, io_message(e)) }
-        if !a.input_gap && (a.live || a.web.recording) && a.phase is .Starting | .Recording {
-            let last = if a.live { a.at / 1000000 } else { a.web.audio_at }
-            if std.sys.Clock.now() / 1000000 >= last + 2500 {
-                a.input_gap = true
-                a.meters = Meters {}
-                render_meters(a)
-            }
-        }
-        let delay: i32 = if a.phase is .Starting | .Recording { 65 }
-            else if a.page == 23 && Desktop.visible(1) { 100 }
-            else { 350 }
-        let action = Desktop.poll(delay)
-        handle(mut a, action) catch { e => failed(mut a, io_message(e)) }
+        if !a.jobs.is_empty() { work(mut a) }
+        else if updates_due(a) { check_updates(mut a, false) }
+        else { ui_step(mut a) }
     }
     browser_abort(mut a)
     0
@@ -345,6 +335,14 @@ priv fn run_ui(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
 
 pub fn main() -> u8 {
     provide { Desktop, std.sys.Host, std.tasks.PoolTasks } {
-        launch() catch { e => { std.sys.Stdio.eprintln(io_message(e)); 1 } }
+        launch() catch { e => {
+            let text = io_message(e)
+            std.sys.Stdio.eprintln(text)
+            // A Finder launch has no terminal. Do not fail without a word.
+            if std.os.args().is_empty() && Desktop.start() == 1 {
+                let _ = Desktop.confirm("Tape не запустился", "$text\n\n${e.path}", "Закрыть")
+            }
+            1
+        } }
     }
 }

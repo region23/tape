@@ -17,6 +17,76 @@ test "saved settings round-trip without credentials or URL query" {
     assert read.sources[0].path == "/call"
 }
 
+test "a damaged settings file is set aside and never blocks the launch" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-settings")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("settings.json")?
+        std.sys.write_text(path, "{\"root\": \"broken")?
+        let damaged = ""
+        let cfg = load_settings(path, "/default", mut damaged)?
+        assert cfg.root == "/default" && cfg.sources.len() == 2
+        assert std.sys.Fs.read_text(t.join(damaged)?)? == "{\"root\": \"broken"
+        assert !std.sys.Fs.exists(path)?
+        damaged = ""
+        std.sys.write_text(path, std.json.encode(Settings { root: "/mine" }))?
+        assert load_settings(path, "/default", mut damaged)?.root == "/mine" && damaged.is_empty()
+    }
+}
+
+test "only interrupted captures resume, oldest first, and never one being written" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-resume")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dirs: Vec<str> = []
+        for i in 0..4 {
+            let dir = tape.library.begin(t.path(), "Встреча $i")?
+            tape.library.append_tones(dir, 0, 1600)?
+            dirs.push(dir)
+        }
+        tape.library.stop(dirs[1])?
+        tape.library.status(dirs[2], "encoded")?
+        tape.library.status(dirs[3], "cancelled")?
+        // dirs[0] still has fresh samples: another Mac may own it.
+        assert tape.library.unfinished(t.path())? == [dirs[1].clone(), dirs[2].clone()]
+        let a = App { prefs: Settings { root: t.path().clone() }, home: t.path().clone() }
+        resume(mut a)
+        assert a.jobs.len() == 2 && a.jobs[0].first == .Encoding && a.jobs[1].first == .Recognition
+        assert locked(a, dirs[1]) && !locked(a, dirs[3]) && !locked(a, "")
+    }
+}
+
+@target(os: "macos")
+test "a failure in the middle of a recording seals and queues the captured part" {
+    provide { Desktop, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("tape-interrupted")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = tape.library.begin(t.path(), "")?
+        tape.library.append_tones(dir, 0, 1600)?
+        let a = App { prefs: Settings { root: t.path().clone() }, home: t.path().clone(), demo: true, phase: .Recording, dir, frames: 1600 }
+        interrupted(mut a, "Захват звука прервался.")
+        assert a.phase == .Error && a.note.contains("сохранена") && a.jobs.len() == 1
+        assert a.jobs[0].dir == a.dir && tape.library.read(a.dir)?.status == "stopped"
+        // Nothing captured yet: an ordinary error, no empty meeting is queued.
+        let b = App { prefs: Settings { root: t.path().clone() }, home: t.path().clone(), demo: true, phase: .Starting }
+        interrupted(mut b, "Захват звука прервался.")
+        assert b.phase == .Error && b.jobs.is_empty()
+    }
+}
+
+@target(os: "macos")
+test "a deleted meeting folder is forgotten" {
+    provide { Desktop, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("tape-gone")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        assert Desktop.start() == 1
+        let a = App { prefs: Settings { root: t.path().clone() }, home: t.path().clone(), demo: true, dir: t.join("gone")? }
+        settings_page(mut a, 26)?
+        assert a.dir.is_empty() && a.page == 24 && a.hint.contains("удалена")
+        Desktop.show(-2)
+    }
+}
+
 test "loopback OpenAI fixture retries after an LLM failure without changing the transcript" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("tape-retry")?
