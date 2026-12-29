@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru" class="soon">
+<html lang="ru">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -41,7 +41,6 @@ p { margin:0 0 16px } .soft { color:var(--soft) }
 .install code { flex:1; padding:15px 18px; overflow-x:auto; white-space:nowrap; font:15px/1.6 ui-monospace,Menlo,monospace }
 .install button { border:0; background:var(--red); color:#fff; font:600 15px/1 inherit; font-family:inherit; padding:0 20px; cursor:pointer }
 .install button:focus-visible, a:focus-visible { outline:3px solid var(--link); outline-offset:2px }
-.soon .install, .soon .brew { display:none } html:not(.soon) .coming { display:none }
 .hero .small { font-size:15px }
 section { padding:56px 0; border-top:1px solid var(--line) }
 .split { display:grid; grid-template-columns:352px 1fr; gap:56px; align-items:center }
@@ -60,10 +59,8 @@ footer { padding-top:28px; padding-bottom:56px; border-top:1px solid var(--line)
     <div>
       <h1>Встреча записана. Расшифровка у вас.</h1>
       <p class="soft">Tape живёт в строке меню Mac, пишет звонок и микрофон двумя дорожками и превращает их в текст с именами и временем. Всё это без аккаунта и отправки аудио в облако.</p>
-      <!-- release: remove the "soon" class from <html> when the cask is published -->
       <div class="install"><code id="cmd">brew install --cask region23/tap/tape</code><button type="button" id="copy">Копировать</button></div>
-      <p class="coming"><strong>Первая версия скоро.</strong> О выходе сообщу в <a href="https://t.me/pavlenkodev">телеграм-канале</a>, а исходники уже <a href="https://github.com/region23/tape">на GitHub</a>.</p>
-      <p class="soft small">macOS 26 и новее, Apple Silicon.<span class="brew"> Нужен <a href="https://brew.sh/ru/">Homebrew</a>.</span></p>
+      <p class="soft small">macOS 26 и новее, Apple Silicon. Нужен <a href="https://brew.sh/ru/">Homebrew</a>.</p>
     </div>
     <div>
       <div id="tape" class="stage">
