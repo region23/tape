@@ -65,6 +65,7 @@ tar -xjf "$cache/$sherpa.tar.bz2" "$sherpa/include" "$sherpa/lib/sherpa-onnx-c-a
 # settings as its pinned Cargo.toml, with a private target sysroot.
 "$rustc" --edition 2024 --sysroot "$work/$rust/rust-std-$target" --target "$target" \
     --crate-name tinyasr --crate-type staticlib --cfg 'feature="std"' --cfg 'feature="c-api"' \
+    --remap-path-prefix "$cache=tinyasr" --remap-path-prefix "$work=build" \
     -C opt-level=3 -C codegen-units=1 -C panic=abort -C lto=thin \
     "$cache/src/lib.rs" -o libtinyasr.a
 

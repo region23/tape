@@ -9,6 +9,10 @@ for file in Tape.exe fixtures/mic.pcm fixtures/remote.pcm .speech/tape-asr.exe .
     .speech/segment.onnx .speech/speaker.onnx; do
     test -s "build/windows/$file" || { echo "Missing build/windows/$file, see docs/windows.md" >&2; exit 1; }
 done
+# Compilers may embed the paths of this computer.
+if grep -rlaF "$HOME" build/windows/Tape.exe build/windows/.speech; then
+    echo "These files contain the path of your home folder" >&2; exit 1
+fi
 out="$PWD/build/release/$version"
 zip="$out/Tape-$version-windows-x64.zip"
 mkdir -p "$out"
