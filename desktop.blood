@@ -81,12 +81,13 @@ priv fn active(p: Phase) -> bool { p is .Recording | .Paused }
 priv const SHELL: i32 = 0xffffff
 priv const OUTLINE: i32 = 0x151821
 
-// The accent lives inside a white shell. Only the neutral window lets the
+// The accent lives inside a white shell. Only the idle window lets the
 // background show through, so even a blue menu bar can't erase a blue stage.
 priv fn icon_color(p: Phase) -> i32 {
     match p {
         .Recording | .Paused => 0xee1428
         .Encoding | .Recognition | .Summary => 0x075be6
+        .Ready => 0x1b7a3d
         .Error => 0xda6300
         _ => SHELL
     }

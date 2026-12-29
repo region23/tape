@@ -267,7 +267,7 @@ priv fn launch() -> u8 needs { Machine } fails { std.sys.IoError } {
     defer std.sys.Fs.Lock.release(move instance)
     let damaged = ""
     let documents = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), base, "Documents"), "Tape")
-    let prefs = if demo { Settings { root: std.path.join_in(std.path.host_flavor(), home, "meetings"), sources: presets() } }
+    let prefs = if demo { Settings { root: std.path.join_in(std.path.host_flavor(), home, "meetings"), sources: presets(), catalog: 1 } }
         else { load_settings(std.path.join_in(std.path.host_flavor(), home, "settings.json"), documents, mut damaged)? }
     if mode == "--smoke-llm" {
         let port = std.num.parse_u64(args.get_cloned(3) ?? "19371") ?? 0

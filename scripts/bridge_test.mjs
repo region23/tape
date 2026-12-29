@@ -29,6 +29,7 @@ test("only connected PCs with a live audio receiver contribute inbound counts", 
     connectionState = "connecting";
     track = { kind: "audio", readyState: "live" };
     addEventListener(name, fn) { this.changed = fn; }
+    async setRemoteDescription() { return "applied"; }
     getReceivers() { return [{ track: this.track }]; }
     async getStats() {
       return [
@@ -39,9 +40,12 @@ test("only connected PCs with a live audio receiver contribute inbound counts", 
     }
   }
   global.window = { RTCPeerConnection: Peer, addEventListener() {}, removeEventListener() {} };
+  const original = Peer.prototype.setRemoteDescription;
+  // MTS Link keeps its own reference to the constructor from page load.
+  const kept = window.RTCPeerConnection;
   assert.ok(installProbe("fixture"));
-  const pc = new window.RTCPeerConnection();
-  assert.ok(pc instanceof Peer);
+  const pc = new kept();
+  assert.equal(await pc.setRemoteDescription(), "applied");
   const none = { linked:false, incoming:0 };
   assert.deepEqual(await networkState("fixture"), none);
   pc.connectionState = "connected";
@@ -54,7 +58,7 @@ test("only connected PCs with a live audio receiver contribute inbound counts", 
   pc.connectionState = "closed";
   pc.changed();
   await networkState("fixture", true);
-  assert.equal(window.RTCPeerConnection, Peer);
+  assert.equal(Peer.prototype.setRemoteDescription, original);
   assert.equal("fixture" in window,false);
 });
 
@@ -72,6 +76,19 @@ test("hidden and ambiguous leave controls do not establish a call", () => {
   assert.deepEqual(meetingControls(), { leave:true, control:true });
   controls.push(button("Leave call"));
   assert.deepEqual(meetingControls(), { leave:false, control:true });
+});
+
+test("MTS Link meeting, webinar and English controls are recognized", () => {
+  const button = label => ({
+    checkVisibility: () => true, getAttribute: () => label, closest: () => null,
+    getBoundingClientRect: () => ({ top:10, left:5, width:50, height:50, bottom:60, right:55 })
+  });
+  global.window = { innerWidth:800, innerHeight:600 };
+  for (const [exit, mic] of [["Покинуть встречу","Выключить микрофон"], ["Завершить встречу","Включить микрофон"],
+    ["Покинуть вебинар","Выключить микрофон"], ["Leave meeting","Turn off microphone"], ["Finish webinar","Turn on microphone"]]) {
+    global.document = { querySelectorAll: () => [button(exit), button(mic), button("Выбрать микрофон")] };
+    assert.deepEqual(meetingControls(), { leave:true, control:true });
+  }
 });
 
 test("production audio processor splits two channels, clips, discards across pause", async () => {

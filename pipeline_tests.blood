@@ -25,12 +25,18 @@ test "a damaged settings file is set aside and never blocks the launch" {
         std.sys.write_text(path, "{\"root\": \"broken")?
         let damaged = ""
         let cfg = load_settings(path, "/default", mut damaged)?
-        assert cfg.root == "/default" && cfg.sources.len() == 2
+        assert cfg.root == "/default" && cfg.sources.len() == 3
         assert std.sys.Fs.read_text(t.join(damaged)?)? == "{\"root\": \"broken"
         assert !std.sys.Fs.exists(path)?
         damaged = ""
         std.sys.write_text(path, std.json.encode(Settings { root: "/mine" }))?
-        assert load_settings(path, "/default", mut damaged)?.root == "/mine" && damaged.is_empty()
+        let old = load_settings(path, "/default", mut damaged)?
+        assert old.root == "/mine" && damaged.is_empty()
+        // Settings from 0.1.0 receive the new preset once, switched off.
+        assert old.sources.len() == 1 && old.sources[0].identity == MTS_LINK && !old.sources[0].enabled
+        old.sources = []
+        std.sys.write_text(path, std.json.encode(old))?
+        assert load_settings(path, "/default", mut damaged)?.sources.is_empty()
     }
 }
 

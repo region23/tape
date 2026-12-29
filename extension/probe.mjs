@@ -1,24 +1,25 @@
 // Each function runs via chrome.scripting in the one user-selected document.
 // No URLs, SDP, track IDs, device labels, peer addresses or page text leave it.
 export function installProbe(key) {
-  const Original = window.RTCPeerConnection;
-  if (!Original || key in window) return false;
+  // Sites may keep the constructor from page load, so watch the method that
+  // every call goes through instead of replacing the constructor.
+  const shared = window.RTCPeerConnection?.prototype;
+  const original = shared?.setRemoteDescription;
+  if (!original || key in window) return false;
   const peers = new Set();
   let observing = true;
-  const wrapped = new Proxy(Original, {
-    construct(target, args, subtype) {
-      const pc = Reflect.construct(target, args, subtype);
-      if (!observing) return pc;
-      peers.add(pc);
-      pc.addEventListener("connectionstatechange", () => {
-        if (pc.connectionState === "closed") peers.delete(pc);
+  function wrapped(...args) {
+    if (observing && !peers.has(this)) {
+      peers.add(this);
+      this.addEventListener("connectionstatechange", () => {
+        if (this.connectionState === "closed") peers.delete(this);
       });
-      return pc;
     }
-  });
+    return original.apply(this, args);
+  }
   const restore = () => {
     observing = false;
-    if (window.RTCPeerConnection === wrapped) window.RTCPeerConnection = Original;
+    if (shared.setRemoteDescription === wrapped) shared.setRemoteDescription = original;
     peers.clear();
     delete window[key];
     window.removeEventListener("pagehide", restore);
@@ -42,9 +43,9 @@ export function installProbe(key) {
       return { linked, incoming };
     }
   });
-  window.RTCPeerConnection = wrapped;
+  shared.setRemoteDescription = wrapped;
   window.addEventListener("pagehide", restore, { once:true });
-  if (window.RTCPeerConnection !== wrapped) { restore(); return false; }
+  if (shared.setRemoteDescription !== wrapped) { restore(); return false; }
   return true;
 }
 
@@ -56,9 +57,11 @@ export function meetingControls() {
   let exits = 0, mics = 0;
   const exit = new Set(["выйти из встречи", "покинуть встречу", "завершить встречу",
     "завершить вызов", "отключиться от звонка", "завершить звонок", "выйти из конференции",
-    "leave meeting", "leave call", "hang up", "end call", "leave conference"]);
+    "покинуть вебинар", "завершить вебинар", "покинуть тренинг", "завершить тренинг",
+    "leave meeting", "leave call", "hang up", "end call", "leave conference",
+    "finish meeting", "leave webinar", "finish webinar", "leave training", "finish training"]);
   const mic = new Set(["выключить микрофон", "отключить микрофон", "включить микрофон",
-    "mute microphone", "unmute microphone", "mute", "unmute"]);
+    "mute microphone", "unmute microphone", "turn off microphone", "turn on microphone", "mute", "unmute"]);
   for (const button of document.querySelectorAll("button,[role=button]")) {
     if (button.disabled || button.closest('[aria-disabled="true"],[aria-hidden="true"],[hidden]')) continue;
     if (!button.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;

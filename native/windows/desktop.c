@@ -92,7 +92,7 @@ static void paint_widget(DRAWITEMSTRUCT *d) {
     FillRect(dc,&r,left ? side : bg);
     if (k==25) {
         int mid=r.bottom/2;
-        COLORREF tint=!wcscmp(v->value,L"blue") ? RGB(30,133,244) : RGB(18,161,145);
+        COLORREF tint=!wcscmp(v->value,L"blue") ? RGB(30,133,244) : RGB(158,72,214);
         if (v->silent) {
             SetDCBrushColor(dc,RGB(239,49,56));
             FillRect(dc,&(RECT){0,mid-px(1),r.right,mid+px(1)},GetStockObject(DC_BRUSH));
@@ -164,7 +164,8 @@ static void paint_background(HWND win,HDC dc) {
         }
         if (v->kind==14) {
             COLORREF c = !wcscmp(v->value,L"red") ? 0x2820dc : !wcscmp(v->value,L"blue") ? 0xe65b07 :
-                !wcscmp(v->value,L"orange") ? 0x0063da : !wcscmp(v->value,L"green") ? 0x328c00 : 0x969493;
+                !wcscmp(v->value,L"orange") ? 0x0063da : !wcscmp(v->value,L"green") ? 0x328c00 :
+                !wcscmp(v->value,L"ready") ? 0x3d7a1b : 0x969493;
             rounded(dc,r,r.right-r.left,c,c);
         }
     }

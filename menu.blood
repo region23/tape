@@ -135,11 +135,12 @@ priv fn menu(a: App) needs { Desktop } {
         text_at(182, 13, 77, "Система", 1)
         text_at(182, 42, 77, "Микрофон", 1)
         Desktop.control(25, 104, 264, 14, 68, 22, if a.web.recording { "Звук вкладки Chrome" } else { "Системное аудио выбранного приложения" }, "blue")
-        Desktop.control(25, 105, 264, 43, 68, 22, "Звук микрофона", "teal")
+        Desktop.control(25, 105, 264, 43, 68, 22, "Звук микрофона", "purple")
     }
     let dot = match shown(a) {
         .Recording | .Paused => "red"
         .Encoding | .Recognition | .Summary => "blue"
+        .Ready => "ready"
         .Error => "orange"
         _ => "gray"
     }

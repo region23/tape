@@ -5,13 +5,13 @@ const box = document.getElementById("tape"), canvas = box.querySelector("canvas"
 const label = document.getElementById("state"), dot = document.getElementById("dot");
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 
-const DARK = [.014,.018,.032], RED = [.8,.008,.024], BLUE = [.004,.1,.8], GREEN = [.006,.3,.06];
+const DARK = [.014,.018,.032], RED = [.8,.008,.024], BLUE = [.004,.1,.8], GREEN = [.008,.125,.035];
 const states = {
   idle:       { color: DARK, css: "#8d95a5", wait: 2.5, next: "recording" },
   recording:  { color: RED,  css: "#e5342f", wait: 6,   next: "paused" },
   paused:     { color: RED,  css: "#e5342f", wait: 3,   next: "processing" },
   processing: { color: BLUE, css: "#2f7df0", wait: 6,   next: "ready" },
-  ready:      { color: GREEN, css: "#23a455", wait: 4,   next: "recording" },
+  ready:      { color: GREEN, css: "#1f8a46", wait: 4,   next: "recording" },
 };
 let state = "idle", since = 0, seconds = 0, auto = !calm.matches;
 let color = [...DARK], reels = 0, speed = 0, bars = 0, yaw = -.5, pitch = .16, turn = 0;
@@ -35,13 +35,14 @@ function enter(name) {
 
 const vertex = "attribute vec2 p; void main(){ gl_Position = vec4(p,0.,1.); }";
 const fragment = `precision highp float;
-uniform vec2 size; uniform vec2 pose; uniform vec3 accent; uniform float reel, bars;
+uniform vec2 size; uniform vec2 pose; uniform vec3 accent; uniform float reel, bars, wound;
 mat2 rot(float a){ float c=cos(a), s=sin(a); return mat2(c,-s,s,c); }
 float rect(vec2 p, vec2 b, float r){ vec2 q=abs(p)-b+r; return length(max(q,0.))+min(max(q.x,q.y),0.)-r; }
 float solid(float d, float z, float h, float r){ vec2 q=vec2(d,abs(z)-h)+r; return min(max(q.x,q.y),0.)+length(max(q,0.))-r; }
 float capsule(vec2 p, vec2 b, float r){ return length(p-b*clamp(dot(p,b)/dot(b,b),0.,1.))-r; }
 vec2 near(vec2 a, vec2 b){ return a.x<b.x ? a : b; }
-// x is the distance, y is the material: 0 shell, 1 accent, 2 bright detail.
+// x is the distance, y is the material: 0 shell, 1 accent, 2 bright detail,
+// 3 tape along the open edge, 4 tape wound on a reel.
 vec2 map(vec3 p){
   // Both sides carry the same face, like a real cassette.
   float face=p.z<0. ? -1. : 1.; vec2 f=vec2(p.x*face,p.y); float z=abs(p.z);
@@ -49,13 +50,29 @@ vec2 map(vec3 p){
   float lip=rect(f-vec2(0.,-.66),vec2(.7,.145),.1);
   float shell=solid(rect(p.xy,vec2(1.3,.8),.28),p.z,.2,.055);
   shell=max(shell,-solid(window,z-.2,.075,.02));
+  // The two halves of the shell meet in a thin seam.
+  shell=max(shell,-solid(abs(rect(p.xy,vec2(1.3,.8),.28))-.012,p.z,.004,.001));
+  float x=abs(p.x);
+  if(p.y<-.45){
+    // The edge a tape head reaches into: one wide opening and two narrow ones.
+    float gap=min(rect(vec2(p.x,p.y+.8),vec2(.27,.15),.03),rect(vec2(x-.56,p.y+.8),vec2(.15,.13),.03));
+    gap=min(gap,rect(vec2(x-.86,p.y+.8),vec2(.07,.1),.03));
+    shell=max(shell,-solid(gap,p.z,.118,.01));
+  } else if(p.y>.6) shell=max(shell,-solid(rect(vec2(x-.98,p.y-.8),vec2(.085,.05),.01),p.z-.05,.07,.006));
   vec2 m=vec2(shell,0.);
+  if(p.y<-.45){
+    m=near(m,vec2(solid(rect(vec2(p.x,p.y+.752),vec2(1.,.007),.006),p.z,.098,.004),3.));
+    m=near(m,vec2(solid(length(vec2(x-.56,p.y+.69))-.055,p.z,.108,.01),2.));
+  }
   m=near(m,vec2(solid(window+.004,p.z,.13,.01),1.));
   m=near(m,vec2(solid(max(lip,-p.y-.79),z-.2,.035,.018),1.));
   vec2 holes=vec2(abs(f.x)-.415,f.y+.655);
   m=near(m,vec2(solid(length(holes)-.055,z-.22,.026,.01),2.));
   float side=f.x<0. ? -1. : 1.;
   vec2 c=rot(-reel*(side<0. ? 1. : 1.11)*face)*(f-vec2(.59*side,.06));
+  // Tape leaves the left reel and gathers on the right one.
+  float pack=mix(.335,.5,p.x<0. ? 1.-wound : wound);
+  m=near(m,vec2(solid(max(length(c)-pack,window+.02),z-.13,.045,.01),4.));
   float spokes=min(capsule(c,vec2(0.,.205),.056),min(capsule(c,vec2(.1775,-.1025),.056),capsule(c,vec2(-.1775,-.1025),.056)));
   float disc=max(solid(length(c)-.31,z-.13,.075,.022),-solid(spokes,z-.205,.05,.012));
   m=near(m,vec2(disc,0.));
@@ -87,9 +104,12 @@ void main(){
   float ao=clamp(.35+.65*min(map(p+n*.05).x/.05,1.)*(.5+.5*min(map(p+n*.14).x/.14,1.)),0.,1.);
   float direct=max(dot(n,key),0.)*shade(p+n*.004,key), soft=max(dot(n,fill),0.);
   float rim=pow(1.-max(dot(n,-ray),0.),4.);
-  vec3 base=m.y<.5 ? vec3(.86,.865,.88) : m.y<1.5 ? accent : vec3(.97);
+  vec3 base=m.y<.5 ? vec3(.86,.865,.88) : m.y<1.5 ? accent : m.y<2.5 ? vec3(.97) : vec3(.05,.03,.022);
+  // Faint streaks make the running tape visible.
+  if(m.y>2.5&&m.y<3.5) base+=vec3(.12,.08,.06)*smoothstep(.55,1.,sin((p.x-reel*.31)*26.)*sin((p.x-reel*.31)*9.+1.));
+  if(m.y>3.5){ float side=p.x<0. ? -.59 : .59; base=accent*.3+.012*sin(length(p.xy-vec2(side,.06))*420.)*accent; }
   vec3 light=vec3(1.,.975,.94)*direct*.86+vec3(.72,.82,1.)*soft*.2+vec3(.3,.33,.4)*ao;
-  float gloss=m.y<.5 ? .07 : m.y<1.5 ? .24 : .05;
+  float gloss=m.y<.5 ? .07 : m.y<1.5 ? .11 : m.y<2.5 ? .05 : m.y<3.5 ? .5 : .06;
   vec3 c=base*light*mix(.72,1.,ao)+studio(world)*gloss*ao+rim*.16*ao;
   if(m.y>.5&&m.y<1.5) c+=accent*.28;
   c=c/(1.+max(max(c.r,max(c.g,c.b))-.92,0.));
@@ -111,7 +131,7 @@ function build() {
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,3,-1,-1,3]), gl.STATIC_DRAW);
   gl.enableVertexAttribArray(gl.getAttribLocation(program, "p"));
   gl.vertexAttribPointer(gl.getAttribLocation(program, "p"), 2, gl.FLOAT, false, 0, 0);
-  uniforms = Object.fromEntries(["size","pose","accent","reel","bars"].map(n => [n, gl.getUniformLocation(program, n)]));
+  uniforms = Object.fromEntries(["size","pose","accent","reel","bars","wound"].map(n => [n, gl.getUniformLocation(program, n)]));
   return true;
 }
 const solid = Boolean(gl) && build();
@@ -125,6 +145,7 @@ function draw() {
   gl.viewport(0, 0, w, h);
   gl.uniform2f(uniforms.size, w, h); gl.uniform2f(uniforms.pose, yaw + dragX, pitch + dragY);
   gl.uniform3fv(uniforms.accent, color); gl.uniform1f(uniforms.reel, reels); gl.uniform1f(uniforms.bars, bars);
+  gl.uniform1f(uniforms.wound, .5 - .4 * Math.cos(reels * .035));
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 
@@ -145,7 +166,9 @@ function step(now) {
   if (state === "processing" && !still) turn += dt * 2.1;
   const sway = still ? -.42 : state === "paused" ? -.16 : state === "processing" ? 0 : -.18 + Math.sin(clock * .55) * .42;
   yaw += (turn + sway - yaw) * ease(state === "processing" ? 6 : 3);
-  pitch += ((still ? .16 : .15 + Math.sin(clock * .4) * .07) - pitch) * ease(3);
+  // Tilt back while recording: the tape runs along the open lower edge.
+  const tilt = still ? .5 : state === "recording" ? .55 + Math.sin(clock * .7) * .2 : state === "processing" ? .3 : .22 + Math.sin(clock * .4) * .08;
+  pitch += (tilt - pitch) * ease(2.5);
   if (!held) { dragX *= 1 - ease(3.5); dragY *= 1 - ease(3.5); }
   if (solid) draw();
   else for (const g of box.querySelectorAll(".reel")) g.style.transform = `rotate(${-reels}rad)`;
@@ -155,7 +178,7 @@ function step(now) {
 function wake() { if (visible && !document.hidden && !frame) frame = requestAnimationFrame(step); }
 
 canvas.addEventListener("pointerdown", e => { held = [e.clientX - dragX * 160, e.clientY - dragY * 160]; canvas.setPointerCapture(e.pointerId); });
-canvas.addEventListener("pointermove", e => { if (held) { dragX = (e.clientX - held[0]) / 160; dragY = Math.max(-.7, Math.min(.7, (e.clientY - held[1]) / 160)); } });
+canvas.addEventListener("pointermove", e => { if (held) { dragX = (e.clientX - held[0]) / 160; dragY = Math.max(-1.3, Math.min(1.3, (e.clientY - held[1]) / 160)); } });
 for (const name of ["pointerup", "pointercancel"]) canvas.addEventListener(name, () => { held = null; dragX %= 2 * Math.PI; });
 canvas.addEventListener("webglcontextlost", e => { e.preventDefault(); box.classList.remove("solid"); visible = false; });
 canvas.addEventListener("webglcontextrestored", () => { if (build()) { box.classList.add("solid"); visible = true; wake(); } });

@@ -13,7 +13,7 @@ Tape is an experimental, local-first macOS and Windows meeting recorder and AI n
 ## Approved design
 
 - `design/Tape-UI-concept.png`: menu and settings visual direction.
-- `design/Tape-icon-animation.gif` and `.mp4`: cassette shape and independently rotating reels. Use the updated [status icons](docs/screens/cassettes.png) for colors. Keep the white shell, white reels and thin dark outline in every state. The inner window is dark in idle and ready, red during recording and pause, blue while processing, and orange on error. Motion must correspond to real capture, stop on pause/stop, and not affect audio responsiveness.
+- `design/Tape-icon-animation.gif` and `.mp4`: cassette shape and independently rotating reels. Use the updated [status icons](docs/screens/cassettes.png) for colors. Keep the white shell, white reels and thin dark outline in every state. The inner window is dark in idle, dark green when a meeting is ready, red during recording and pause, blue while processing, and orange on error. Motion must correspond to real capture, stop on pause/stop, and not affect audio responsiveness.
 - Match the visual references when implementing, but use native controls, accessible labels, localized text, and correct OS state.
 
 ## Scope

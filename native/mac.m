@@ -480,14 +480,15 @@ void tape_control(int type, int tag, int x, int y, int w, int h, TEXT(label), TE
         } else if (type == 25) {
             TapeWave *wave = [TapeWave new];
             wave.tag = tag;
-            wave.tint = [v isEqualToString:@"blue"] ? NSColor.systemBlueColor : NSColor.systemTealColor;
+            wave.tint = [v isEqualToString:@"blue"] ? NSColor.systemBlueColor : NSColor.systemPurpleColor;
             wave.accessibilityElement = YES;
             wave.accessibilityRole = NSAccessibilityImageRole;
             wave.toolTip = s;
             view = wave;
         } else if (type == 14) {
             NSColor *color = @{@"red":NSColor.systemRedColor, @"blue":NSColor.systemBlueColor,
-                @"gray":NSColor.systemGrayColor, @"orange":NSColor.systemOrangeColor, @"green":NSColor.systemGreenColor}[v];
+                @"gray":NSColor.systemGrayColor, @"orange":NSColor.systemOrangeColor, @"green":NSColor.systemGreenColor,
+                @"ready":[NSColor colorWithSRGBRed:27/255. green:122/255. blue:61/255. alpha:1]}[v];
             view = [NSView new];
             view.wantsLayer = YES;
             view.layer.backgroundColor = color.CGColor;

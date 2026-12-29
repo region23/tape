@@ -79,6 +79,19 @@ test "Calendar candidates must overlap actual start, possible ties preserved" {
     assert overlaps(events, 9, "").is_empty()
 }
 
+test "the MTS Link preset covers its meeting pages only" {
+    let all = presets()
+    for s in mut all {
+        if s.identity != MTS_LINK { continue }
+        s.enabled = true
+        assert matches(s, false, "https://my.mts-link.ru/j/123/456")
+        assert !matches(s, false, "https://my.mts-link.ru.evil/j/123/456")
+        assert !matches(s, false, "https://mts-link.ru/j/123")
+        return
+    }
+    assert false
+}
+
 test "cancel pending start, stop on revoked isolation or exclusion, debounce reconnection" {
     let s = Source { label: "Телемост", identity: "https://telemost.yandex.ru", enabled: true }
     let g = Gate {}

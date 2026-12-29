@@ -6,9 +6,9 @@ test "The timer counts captured 16 kHz frames only" {
     assert timer(3661 * 16000) == "1:01:01"
 }
 
-test "The idle and finished cassette stays white while recording and processing have distinct colors" {
+test "The idle cassette stays white while recording, processing and a finished meeting have distinct colors" {
     assert icon_color(.Idle) == 0xffffff
-    assert icon_color(.Ready) == 0xffffff
+    assert icon_color(.Ready) == 0x1b7a3d
     assert icon_color(.Starting) == 0xffffff
     assert icon_color(.Recording) == 0xee1428
     assert icon_color(.Paused) == icon_color(.Recording)

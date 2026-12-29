@@ -13,6 +13,7 @@ priv fn presets() -> Vec<Source> {
     [
         Source { label: "Телемост", identity: "https://telemost.yandex.ru" }
         Source { label: "eXpress", app: true, identity: if std.os.target() is .Windows { "" } else { EXPRESS } }
+        Source { label: "МТС Линк", identity: MTS_LINK }
     ]
 }
 
@@ -123,6 +124,7 @@ priv fn overlaps(events: Vec<Event>, start: i64, origin: str) -> Vec<Event> {
 
 priv const EXPRESS: str = "ru.unlimitedtech.express.desktop"
 priv const TELEMOST: str = "ru.yandex.desktop.telemost"
+priv const MTS_LINK: str = "https://my.mts-link.ru"
 
 priv fn is_verified_app(bundle: str) -> bool {
     !(std.os.target() is .Windows) && (bundle == EXPRESS || bundle == TELEMOST)
