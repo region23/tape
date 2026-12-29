@@ -1,0 +1,154 @@
+namespace tape
+
+// The platform boundary is deliberately imperative. Only the native host touches
+// controls. All coordinates, content, event IDs and state are specified in Blood.
+priv extern service Desktop {
+    fn start() -> i32 = "tape_start"
+    fn edit_command(submit: bool) -> bool = "tape_edit_command"
+    fn click(id: i32) -> bool = "tape_click"
+    fn poll(ms: i32) -> i32 = "tape_poll"
+    fn view(window: i32, w: i32, h: i32, title: [u8]) = "tape_view"
+    fn group(tag: i32, hidden: bool) = "tape_group"
+    fn hide(tag: i32, hidden: bool) = "tape_hide"
+    fn enable(tag: i32, enabled: bool, reason: [u8]) = "tape_enable"
+    fn choices(tag: i32, first: i32, one: [u8], two: [u8], test_first: bool) = "tape_choices"
+    fn focus(tag: i32, submit: i32, cancel: i32) = "tape_focus"
+    fn appearance(dark: bool) = "tape_appearance"
+    fn show(window: i32) = "tape_show"
+    fn visible(window: i32) -> bool = "tape_visible"
+    fn control(kind: i32, tag: i32, x: i32, y: i32, w: i32, h: i32, label: [u8], value: [u8]) = "tape_control"
+    fn set(tag: i32, value: [u8], add: bool) = "tape_set"
+    fn get(tag: i32, mut out: [u8]) -> u64 = "tape_get"
+    fn app_name(bundle_id: [u8], mut out: [u8]) -> u64 = "tape_app_name"
+    fn open(path: [u8]) = "tape_open"
+    fn confirm(title: [u8], detail: [u8], yes: [u8]) -> bool = "tape_confirm"
+    fn reduce() -> bool = "tape_reduce"
+    fn permission(kind: i32, ask: bool) -> i32 = "tape_permission"
+    fn alert(text: [u8]) = "tape_alert"
+    fn events(start: i64, mut out: [u8]) -> u64 = "tape_events"
+    fn secret(mode: i32, base: [u8], key: [u8], mut out: [u8]) -> i32 = "tape_secret"
+    fn bridge_read(mut out: [u8]) -> i32 = "tape_bridge_read"
+    fn bridge_send(command: [u8]) -> bool = "tape_bridge_send"
+    fn bridge_close() = "tape_bridge_close"
+    fn call_state(bundle_id: [u8]) -> i32 = "tape_call_state"
+    fn capture_start(bundle_id: [u8]) -> i32 = "tape_capture_start"
+    fn capture_read(mut mic: [u8], mut remote: [u8]) -> i32 = "tape_capture_read"
+    fn capture_pause(paused: bool) = "tape_capture_pause"
+    fn capture_stop() = "tape_capture_stop"
+    fn preview(path: [u8], start_ms: u64, end_ms: u64) -> bool = "tape_preview"
+    fn snapshot(window: i32, mut out: [u8]) -> u64 = "tape_snapshot"
+    fn canvas(w: f64, h: f64, color: i32) = "tape_canvas"
+    fn ink(color: i32, alpha: f64) = "tape_ink"
+    fn draw(op: i32, x: f64, y: f64, w: f64, h: f64, r: f64) = "tape_draw"
+    fn present(timer: [u8], tip: [u8]) = "tape_present"
+}
+
+priv fn app_name(bundle_id: str) -> str needs { Desktop } {
+    if bundle_id.is_empty() { return "" }
+    let buf = Vec.filled<u8>(1024, 0)
+    let n = Desktop.app_name(bundle_id, mut buf.items.slice_mut(0, 1024))
+    if n == 0 { return bundle_id.clone() }
+    std.text.from_utf8_slice(buf.view_of()[0..n]) ?? bundle_id.clone()
+}
+
+priv fn field(tag: i32) -> str needs { Desktop } {
+    let buf = Vec.filled<u8>(32768, 0)
+    let n = Desktop.get(tag, mut buf.items.slice_mut(0, 32768))
+    std.text.from_utf8_slice(buf.view_of()[0..n]) ?? ""
+}
+
+@derive(Copy, Eq)
+priv enum Phase { Idle, Starting, Recording, Paused, Encoding, Recognition, Summary, Ready, Error }
+
+priv fn pair(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn timer(frames: u64) -> str {
+    let secs = frames / 16000
+    let minutes = pair((secs / 60) % 60)
+    let seconds = pair(secs % 60)
+    if secs < 3600 { "$minutes:$seconds" } else { "${secs / 3600}:$minutes:$seconds" }
+}
+
+priv fn active(p: Phase) -> bool { p is .Recording | .Paused }
+
+priv const SHELL: i32 = 0xffffff
+priv const OUTLINE: i32 = 0x151821
+
+// The accent lives inside a white shell. Only the neutral window lets the
+// background show through, so even a blue menu bar can't erase a blue stage.
+priv fn icon_color(p: Phase) -> i32 {
+    match p {
+        .Recording | .Paused => 0xee1428
+        .Encoding | .Recognition | .Summary => 0x075be6
+        .Error => 0xda6300
+        _ => SHELL
+    }
+}
+
+priv fn reel(cx: f64, angle: f64, accent: i32) needs { Desktop } {
+    Desktop.ink(SHELL, 1.0)
+    Desktop.draw(0, cx - 3.1, 6.5, 6.2, 6.2, 3.1)
+    if accent == SHELL { Desktop.ink(OUTLINE, 0.72) }
+    else { Desktop.ink(accent, 1.0) }
+    for i in 0..3 {
+        let a = angle + i.to_f64() * 2.0943951
+        Desktop.draw(2, cx, 9.6, cx + std.f64.cos(a) * 2.05, 9.6 + std.f64.sin(a) * 2.05, 1.1)
+    }
+}
+
+priv fn stage_mark(p: Phase, accent: i32) needs { Desktop } {
+    Desktop.ink(OUTLINE, 0.62)
+    Desktop.draw(0, 28.5, 0.5, 16.0, 17.0, 3.3)
+    Desktop.ink(SHELL, 1.0)
+    Desktop.draw(0, 29.0, 1.0, 15.0, 16.0, 2.8)
+    Desktop.ink(accent, 1.0)
+    if p == .Encoding {
+        Desktop.draw(2, 36.5, 14.0, 36.5, 7.5, 2.0)
+        Desktop.draw(2, 33.5, 10.0, 36.5, 7.0, 2.0)
+        Desktop.draw(2, 39.5, 10.0, 36.5, 7.0, 2.0)
+        Desktop.draw(0, 31.5, 3.0, 10.0, 2.0, 1.0)
+    } else if p == .Recognition {
+        for i in 0..4 {
+            let h = [5.0f64, 11.0, 8.0, 4.0][i]
+            Desktop.draw(0, 31.0 + i.to_f64() * 3.0, 9.0 - h / 2.0, 2.0, h, 1.0)
+        }
+    } else {
+        for i in 0..3 {
+            Desktop.draw(0, 31.5, 12.0 - i.to_f64() * 4.0, if i == 2 { 6.5 } else { 10.0 }, 2.0, 1.0)
+        }
+    }
+}
+
+priv fn icon(p: Phase, frames: u64, status: str) needs { Desktop } {
+    let accent = icon_color(p)
+    let stage = p is .Recognition | .Summary | .Encoding
+    Desktop.canvas(if stage { 45.0 } else { 27.0 }, 18.0, SHELL)
+    Desktop.ink(OUTLINE, 0.62)
+    Desktop.draw(0, 0.0, 0.5, 27.0, 17.0, 3.3)
+    Desktop.ink(SHELL, 1.0)
+    Desktop.draw(0, 0.5, 1.0, 26.0, 16.0, 2.8)
+    if accent == SHELL {
+        Desktop.draw(1, 3.0, 4.7, 21.0, 9.8, 3.3)
+        Desktop.draw(1, 6.6, 0.8, 13.8, 2.8, 1.1)
+        Desktop.ink(OUTLINE, 0.65)
+    } else { Desktop.ink(accent, 1.0) }
+    Desktop.draw(0, 3.0, 4.7, 21.0, 9.8, 3.3)
+    Desktop.draw(0, 6.6, 0.8, 13.8, 2.8, 1.1)
+    Desktop.ink(SHELL, 1.0)
+    Desktop.draw(0, 8.8, 1.7, 1.1, 1.1, 0.55)
+    Desktop.draw(0, 17.1, 1.7, 1.1, 1.1, 0.55)
+    if p == .Paused {
+        Desktop.draw(0, 11.5, 7.0, 1.5, 5.5, 0.4)
+        Desktop.draw(0, 14.0, 7.0, 1.5, 5.5, 0.4)
+    } else if p == .Error {
+        Desktop.draw(0, 12.6, 9.0, 1.8, 4.0, 0.9)
+        Desktop.draw(0, 12.6, 6.2, 1.8, 1.8, 0.9)
+    }
+    let angle = if active(p) && !Desktop.reduce() { frames.to_f64() / 6400.0 } else { 0.0 }
+    reel(7.6, angle + 1.57, accent)
+    reel(19.4, angle * 1.11 + 1.57, accent)
+    if stage { stage_mark(p, accent) }
+    let title = if active(p) { " ${timer(frames)}" } else { "" }
+    Desktop.present(title, "Tape · $status")
+    Desktop.set(101, status, false)
+}

@@ -1,0 +1,251 @@
+namespace tape
+
+// Drafts are local to a single transcript revision. A profile match and an
+// invitation are both candidates. Neither is a confirmed entry in rows.
+priv struct Review {
+    revision: str = ""
+    rows: Vec<tape.library.Speaker> = []
+    hints: Vec<str> = []
+    samples: Vec<Vec<tape.speech.Clip>> = []
+    offset: u64 = 0
+    current: Option<u64> = .None
+    next: u64 = 0
+}
+
+priv fn line_time(line: str) -> Option<u64> {
+    if !line.starts_with("[") || (line.find("] **") ?? 0) != 13 { return .None }
+    for i in 1..13 {
+        let c = line.byte(i)
+        if i == 3 || i == 6 { if c != 58 { return .None } }
+        else if i == 9 { if c != 46 { return .None } }
+        else if !std.text.is_ascii_digit(c) { return .None }
+    }
+    let h = (try std.num.parse_u64(line[1..3])).ok()?
+    let m = (try std.num.parse_u64(line[4..6])).ok()?
+    let s = (try std.num.parse_u64(line[7..9])).ok()?
+    let ms = (try std.num.parse_u64(line[10..13])).ok()?
+    if m > 59 || s > 59 { return .None }
+    .Some(h*3600000 + m*60000 + s*1000 + ms)
+}
+
+// Timestamp fallback is for listening only. Never feed an uncertain
+// fragment, a microphone, or an edited timestamp to profile extraction.
+priv fn sample_times(rows: Vec<tape.library.Speaker>, text: str, duration: u64) -> Vec<Vec<tape.speech.Clip>> {
+    let indexes: Map<str,u64> = Map.new()
+    let samples: Vec<Vec<tape.speech.Clip>> = []
+    for i in 0..rows.len() {
+        let s = rows[i]
+        indexes.insert(if s.caption.is_empty() { s.label.clone() } else { s.caption.clone() }, i)
+        samples.push([])
+    }
+    for line in text.lines() {
+        let .Some(ms) = line_time(line) else { continue }
+        let .Ok(end) = try line.find_from("**:", 17) else { continue }
+        let .Some(i) = indexes.lookup(line[17..end]) else { continue }
+        if ms >= duration || samples[i].len() >= 3 { continue }
+        if samples[i].len() > 0 && samples[i][samples[i].len()-1].end_ms > ms { continue }
+        samples[i].push(tape.speech.Clip { start_ms: ms, end_ms: std.num.min(ms+6000, duration) })
+    }
+    samples
+}
+
+priv fn new_review(dir: str, m: tape.library.Meeting) -> Review needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(std.path.join_in(std.path.host_flavor(), dir,m.transcript_file), 32_000_000)?
+    // Keep distinct voices within easy reach on long calls, even if early
+    // overlapping words produce hundreds of individual fragments.
+    let rows: Vec<tape.library.Speaker> = []
+    for s in m.speakers { if !s.label.starts_with("Фрагмент ") { rows.push(s.clone()) } }
+    for s in m.speakers { if s.label.starts_with("Фрагмент ") { rows.push(s.clone()) } }
+    let samples = sample_times(rows, bytes.to_str() ?? "", m.frames/16)
+    Review { revision: m.transcript_file.clone(), rows,
+        samples, hints: Vec.filled<str>(m.speakers.len(), "") }
+}
+
+priv fn match_profiles(dir: str, home: str, rows: Vec<tape.library.Speaker>, consent: bool) -> Vec<str> needs { Files } {
+    let hints = Vec.filled<str>(rows.len(), "")
+    if !consent || (tape.profiles.list(home) ?? []).is_empty() { return hints }
+    let wav = std.path.join_in(std.path.host_flavor(), dir, "remote.wav")
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if row.confirmed || !row.label.starts_with("Speaker ") || row.label == "Speaker ?" { continue }
+        let clips = tape.speech.clips(wav, row.label)
+        for j in 0..std.num.min(2,clips.len()) {
+            let c = clips[j]
+            let vector = tape.speech.embedding(wav, c.start_ms, c.end_ms, consent)
+            let candidate = tape.profiles.suggest(home, vector, consent) ?? ""
+            if candidate.is_empty() || (j > 0 && candidate != hints[i]) { hints[i] = ""; break }
+            hints[i] = candidate
+        }
+    }
+    hints
+}
+
+priv fn remember_draft(mut a: App) needs { Desktop } {
+    if a.page != 26 || !Desktop.visible(1) { return }
+    for i in a.who.offset..std.num.min(a.who.offset+5,a.who.rows.len()) {
+        if a.who.rows[i].label == "Speaker ?" { continue }
+        a.who.rows[i].name = field(3000 + (i-a.who.offset).to_i32()).trim()
+    }
+}
+
+priv fn identification_page(a: App) needs { Desktop } {
+    sidebar(a, "Кто говорил?")
+    let n = a.who.rows.len()
+    let first = a.who.offset
+    let end = std.num.min(first+5,n)
+    text_at(238, 65, 500, "Послушайте реплики и укажите имена. Если не уверены, оставьте поле пустым. К нему можно вернуться позже.", 1, 45)
+    if n > 0 { group_box(238, 122, 500, (end-first).to_i32()*60) }
+    for i in first..end {
+        let k = (i-first).to_i32()
+        let y = 122+k*60
+        let s = a.who.rows[i]
+        let clips = a.who.samples[i]
+        let uncertain = s.label.starts_with("Фрагмент ")
+        let label = if uncertain { "Фрагмент" } else { s.label.replace("Speaker ", "Спикер ") }
+        if k > 0 { line(252, y, 472) }
+        icon_button(3100+k, 249, y+14, "Послушать · $label", "play.fill")
+        Desktop.enable(3100+k, !clips.is_empty(), "Нет реплик с таймкодами")
+        text_at(290, y+8, 151, label)
+        let hint = a.who.hints[i]
+        let detail = if !hint.is_empty() { "Похож на $hint" }
+            else if s.label == "Микрофон" { "Ваш голос" }
+            else if !clips.is_empty() { timer(clips[0].start_ms*16) }
+            else { "Нет фрагментов" }
+        text_at(290, y+29, 151, detail, 1)
+        if s.label == "Speaker ?" {
+            text_at(449, y+19, 268, "Повторите распознавание", 1)
+        } else {
+            let combo = !a.people.is_empty() || !hint.is_empty()
+            input(3000+k, 450, y+15, 235, if combo { "Выберите или введите имя" } else { "Введите имя" }, s.name, if combo { 12 } else { 10 })
+            if !hint.is_empty() { Desktop.set(3000+k, hint, true) }
+            for name in a.people { if !name.is_empty() && name != hint { Desktop.set(3000+k, name, true) } }
+            if !uncertain && s.label != "Микрофон" { icon_button(3200+k, 694, y+14, "Открыть профиль · $label", "person.crop.circle") }
+        }
+    }
+    if n > 5 {
+        icon_button(82, 238, 443, "Предыдущие голоса", "chevron.left")
+        icon_button(83, 278, 443, "Следующие голоса", "chevron.right")
+        Desktop.enable(82, first > 0, "")
+        Desktop.enable(83, end < n, "")
+    }
+    if n > 0 { text_at(if n > 5 { 318 } else { 238 }, 449, 150, "${first+1}–$end из $n", 1) }
+    button(84, 477, 443, 105, "Позже")
+    button(85, 594, 443, 144, "Подтвердить", 6)
+}
+
+priv fn update_names(mut a: App, names: Vec<tape.library.Speaker>) needs { Machine } fails { std.sys.IoError } {
+    if !tape.library.apply_names(a.dir, names)? { a.hint = "Имена не изменились."; return }
+    a.who = Review {}
+    a.hint = "Имена сохранены в новой версии расшифровки."
+    if a.prefs.ai.model.is_empty() { return }
+    if a.prefs.ai.remote && !Desktop.confirm("Обновить итоги на внешнем сервере?",
+        "В расшифровке теперь есть подтверждённые имена. Сервер · ${a.prefs.ai.base}", "Обновить") { return }
+    pipeline(mut a, .Summary, "")
+}
+
+priv fn listen(mut a: App, i: u64) needs { Machine } fails { std.sys.IoError } {
+    if i >= a.who.rows.len() { return }
+    let s = a.who.rows[i]
+    tape.library.ensure_tracks(a.dir)?
+    let wav = std.path.join_in(std.path.host_flavor(), a.dir, if s.label == "Микрофон" { "mic.wav" } else { "remote.wav" })
+    let clips = tape.speech.clips(wav,s.label)
+    if clips.is_empty() { clips = a.who.samples[i].clone() }
+    if clips.is_empty() { a.hint = "Нет реплик с таймкодами."; return }
+    if a.who.current != .Some(i) { a.who.next = 0; a.who.current = .Some(i) }
+    let k = a.who.next % clips.len()
+    let clip = clips[k]
+    if Desktop.preview(wav,clip.start_ms,clip.end_ms) {
+        a.hint = "Реплика ${k+1} из ${clips.len()}   ·   ${timer(clip.start_ms*16)}"
+        if clips.len() > 1 { a.hint.push("   ·   Нажмите ещё раз для следующей.") }
+        a.who.next += 1
+    } else { a.hint = "Не удалось воспроизвести реплику." }
+}
+
+priv fn identify(mut a: App, id: i32) needs { Machine } fails { std.sys.IoError } {
+    remember_draft(mut a)
+    if id >= 3100 && id < 3105 {
+        listen(mut a, a.who.offset+(id-3100).to_u64())?
+        Desktop.set(102, a.hint, false)
+        return
+    }
+    let _ = Desktop.preview("",0,0)
+    if id == 82 && a.who.offset >= 5 { a.who.offset -= 5 }
+    if id == 83 && a.who.offset+5 < a.who.rows.len() { a.who.offset += 5 }
+    if id == 84 { Desktop.show(-2); return }
+    if id == 85 {
+        let m = tape.library.read(a.dir)?
+        if a.who.revision != m.transcript_file { a.hint = "Расшифровка изменилась. Проверьте имена ещё раз." }
+        else {
+            let rows = a.who.rows.clone()
+            for s in mut rows { s.confirmed = !s.name.is_empty() }
+            update_names(mut a, rows)?
+            if a.phase != .Error { a.page = 24 }
+        }
+    }
+    if id >= 3200 && id < 3205 {
+        let i = a.who.offset+(id-3200).to_u64()
+        if i >= a.who.rows.len() { return }
+        let m = tape.library.read(a.dir)?
+        for k in 0..m.speakers.len() {
+            if m.speakers[k].label == a.who.rows[i].label { a.speaker = k; break }
+        }
+        a.excerpt = 0
+        a.page = 25
+    }
+    let page = a.page
+    settings_page(mut a, page)?
+}
+
+priv fn finish_meeting(mut a: App, spoken: bool) needs { Machine } fails { std.sys.IoError } {
+    let warning = ""
+    if a.phase != .Error {
+        a.dir = tape.library.rename_meeting(a.dir) catch { e => {
+            warning = "Папка осталась под прежним именем. ${io_message(e)}"
+            a.dir.clone()
+        } }
+    }
+    let m = tape.library.read(a.dir)?
+    if spoken && !m.speakers.is_empty() {
+        a.who = new_review(a.dir, m)?
+        let distinct = false
+        let unassigned = false
+        for row in m.speakers {
+            if row.label.starts_with("Фрагмент ") { unassigned = true }
+            if row.label.starts_with("Speaker ") && row.label != "Speaker ?" { distinct = true }
+        }
+        if !distinct && unassigned && a.phase != .Error {
+            warning = "Не удалось разделить голоса. Проверьте фрагменты вручную и установку локальных моделей."
+        }
+        if a.compare_this_call && a.prefs.voice_match && !a.demo && m.source == "capture" {
+            if a.phase != .Error { set_phase(mut a,.Recognition,"Сравнение с локальными профилями") }
+            let dir = a.dir.clone()
+            let home = a.home.clone()
+            let rows = a.who.rows.clone()
+            let consent = a.prefs.voice_match
+            let hints = scope {
+                let task = fork { match_profiles(dir,home,rows,consent) }
+                while !std.tasks.Task.is_finished(task) { pump(mut a) }
+                std.tasks.Task.join_ok(move task)
+            }
+            a.who.hints = hints
+        }
+    }
+    if a.prefs.cleanup && a.phase != .Error {
+        let dir = a.dir.clone()
+        let required = !a.prefs.ai.model.is_empty()
+        Desktop.set(103,"Проверка MP3 перед очисткой",false)
+        let ok = scope {
+            let task = fork { (try tape.library.cleanup_audio(dir, required)).is_ok() }
+            while !std.tasks.Task.is_finished(task) { pump(mut a) }
+            std.tasks.Task.join_ok(move task)
+        }
+        if !ok { warning = "Не удалось удалить временные дорожки. Проверьте файлы встречи." }
+    }
+    if a.quit { return }
+    if a.phase != .Error { show_ready(mut a) }
+    if spoken && !a.demo && a.prefs.calendar_match && m.source == "capture" &&
+        m.calendar_event.is_empty() && Desktop.permission(3,false) == 1 { find_events(mut a)? }
+    if !warning.is_empty() { a.hint = warning; Desktop.set(102, a.hint, false) }
+    if spoken && !a.events.is_empty() && m.calendar_event.is_empty() { settings_page(mut a,24)? }
+    else if spoken && a.prefs.review && !m.speakers.is_empty() { settings_page(mut a,26)? }
+}

@@ -1,0 +1,225 @@
+namespace tape
+
+priv fn snapshot(a: App, window: i32, name: str) needs { Desktop, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let png = Vec.filled<u8>(4194304, 0)
+    let n = Desktop.snapshot(window, mut png.items.slice_mut(0,4194304))
+    if n == 0 { std.sys.Stdio.eprintln("snapshot $name failed"); fail std.sys.IoError { path: name.clone(), kind: .Invalid } }
+    std.sys.Fs.write(std.path.join_in(std.path.host_flavor(), a.home, "$name.png"), png.slice(0,n))?
+}
+
+priv fn same_image(a: App, first: str, second: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let png = std.sys.Fs.read(std.path.join_in(std.path.host_flavor(), a.home, "$first.png"))?
+    png == std.sys.Fs.read(std.path.join_in(std.path.host_flavor(), a.home, "$second.png"))?
+}
+
+priv fn click(mut a: App, id: i32) needs { Machine } fails { std.sys.IoError } {
+    if !Desktop.click(id) || Desktop.poll(400) != id {
+        std.sys.Stdio.eprintln("No native action $id")
+        fail std.sys.IoError { path: "UI", kind: .Invalid }
+    }
+    handle(mut a, id)?
+}
+
+// Runs through the same actions as the status item. No TCC prompts, calendar,
+// real devices, user settings or stored credentials. Only the fixture port.
+priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(a.home)?
+    Desktop.appearance(false)
+    click(mut a, 1)?
+    let _ = Desktop.poll(150)
+    snapshot(a, 0, "menu")?
+    Desktop.appearance(true)
+    menu(a)
+    snapshot(a, 0, "menu-dark")?
+    Desktop.appearance(false)
+    menu(a)
+    snapshot(a, 2, "idle")?
+    snapshot(a, 4, "contrast")?
+    click(mut a, 11)?
+    snapshot(a, 1, "general")?
+    click(mut a, 23)?
+    snapshot(a, 1, "privacy")?
+    click(mut a, 22)?
+    if !a.prefs.ai.model.is_empty() {
+        click(mut a, 31)?
+        click(mut a, 33)?
+        click(mut a, 32)?
+        if field(151).is_empty() { std.sys.Stdio.eprintln(a.hint); return 1 }
+        if !a.models.contains(a.prefs.ai.model) { std.sys.Stdio.eprintln(a.hint); return 1 }
+        std.sys.Stdio.eprintln("model catalog · ${a.prefs.ai.model} · ${a.prefs.ai.context}")
+    }
+    let _ = Desktop.poll(150)
+    snapshot(a, 1, "settings")?
+    snapshot(a, 3, "window")?
+    let saved = field(112)
+    Desktop.set(112, "draft", false)
+    click(mut a, 34)?
+    snapshot(a, 1, "prompt")?
+    Desktop.set(116, "Акцент", false)
+    click(mut a, 36)?
+    if field(112) != "draft" || field(116) != "Акцент" { return 1 }
+    Desktop.appearance(true)
+    click(mut a, 20)?
+    click(mut a, 22)?
+    let _ = Desktop.poll(100)
+    if field(112) != saved { return 1 }
+    snapshot(a, 1, "settings-dark")?
+    click(mut a, 21)?
+    snapshot(a, 1, "sources-dark")?
+    Desktop.appearance(false)
+    click(mut a, 23)?
+    click(mut a, 21)?
+    let _ = Desktop.poll(80)
+    snapshot(a, 1, "sources")?
+    click(mut a, 1001)?
+    if field(120) != "https://telemost.yandex.ru/" { return 1 }
+    snapshot(a, 1, "edit")?
+    if !Desktop.edit_command(false) || Desktop.poll(300) != 47 { return 1 }
+    handle(mut a, 47)?
+    click(mut a, 45)?
+    if Desktop.poll(300) != 41 { return 1 }
+    handle(mut a, 41)?
+    Desktop.set(120, "http://corp.example", false)
+    click(mut a, 46)?
+    if field(120) != "http://corp.example" || a.prefs.sources.len() != 2 { return 1 }
+    snapshot(a, 1, "invalid")?
+    Desktop.set(120, "CORP.example/calls/*?token=redact", false)
+    if !Desktop.edit_command(true) || Desktop.poll(300) != 46 { return 1 }
+    handle(mut a, 46)?
+    if a.prefs.sources.len() != 3 || a.prefs.sources[2].path != "/calls" { return 1 }
+    click(mut a, 1007)?
+    if field(120) != "https://corp.example/calls" { return 1 }
+    Desktop.set(120, "corp.example/new", false)
+    click(mut a, 46)?
+    if a.prefs.sources[2].path != "/new" { return 1 }
+    click(mut a, 1008)?
+    if a.prefs.sources.len() != 2 { return 1 }
+    for domain in ["a.long.subdomain.example/meetings/weekly-planning/participants", "team.example", "calls.example"] {
+        click(mut a, 45)?
+        if Desktop.poll(300) != 41 { return 1 }
+        handle(mut a, 41)?
+        Desktop.set(120, domain, false)
+        click(mut a, 46)?
+    }
+    if a.offset != 4 || a.prefs.sources.len() != 5 { return 1 }
+    click(mut a, 43)?
+    snapshot(a, 1, "sources-full")?
+    click(mut a, 44)?
+    click(mut a, 1002)?
+    if a.offset != 0 { return 1 }
+    click(mut a, 1011)?
+    click(mut a, 1008)?
+    click(mut a, 1)?
+    click(mut a, 3)?
+    let started = std.sys.Clock.now()
+    let paused = false
+    while a.frames < 224000 {
+        let _ = Desktop.poll(65)
+        handle(mut a, 0)?
+        if a.phase == .Error || std.sys.Clock.now() - started > 25_000_000_000 { return 1 }
+        if a.frames >= 16000 && !paused {
+            snapshot(a, 0, "recording")?
+            snapshot(a, 2, "reels-a")?
+            snapshot(a, 4, "contrast-recording")?
+            let _ = Desktop.poll(200)
+            handle(mut a, 0)?
+            snapshot(a, 2, "reels-b")?
+            if same_image(a, "reels-a", "reels-b")? != Desktop.reduce() {
+                std.sys.Stdio.eprintln("Unexpected reel motion during recording")
+                return 1
+            }
+            click(mut a, 4)?
+            if a.phase != .Paused { return 1 }
+            snapshot(a, 2, "pause-a")?
+            snapshot(a, 4, "contrast-paused")?
+            snapshot(a, 0, "paused")?
+            let frozen = a.frames
+            let _ = Desktop.poll(300)
+            handle(mut a, 0)?
+            snapshot(a, 2, "pause-b")?
+            if a.frames != frozen || !same_image(a, "pause-a", "pause-b")? { return 1 }
+            click(mut a, 4)?
+            // Same frame count and reel angles, only the pause mark should change.
+            snapshot(a, 2, "resumed")?
+            if a.phase != .Recording || a.frames != frozen || same_image(a, "pause-b", "resumed")? { return 1 }
+            paused = true
+        }
+    }
+    click(mut a, 5)?
+    std.sys.Stdio.eprintln("${a.dir}\n${a.note}")
+    if a.phase != .Ready {
+        if a.page == 26 { snapshot(a,1,"review-after-error")? }
+        return 1
+    }
+    snapshot(a, 2, "ready")?
+    if !same_image(a, "idle", "ready")? { return 1 }
+    if a.page != 26 || !Desktop.visible(1) { std.sys.Stdio.eprintln("No speaker review after STT"); return 1 }
+    snapshot(a, 1, "review")?
+    if !(std.os.target() is .Windows) {
+        click(mut a, 3100)?
+        let _ = Desktop.preview("",0,0)
+        if a.who.next != 1 { std.sys.Stdio.eprintln("Preview failed"); return 1 }
+        // Exercise paging and draft preservation without changing the saved meeting.
+        let original = a.who.clone()
+        for i in 1..=6 {
+            a.who.rows.push(tape.library.Speaker { label: "Фрагмент 00:00:0$i.000" })
+            a.who.hints.push("")
+            a.who.samples.push([tape.speech.Clip { start_ms: i*1000, end_ms: i*1000+1000 }])
+        }
+        settings_page(mut a,26)?
+        snapshot(a,1,"review-many")?
+        Desktop.set(3000,"Черновик",false)
+        click(mut a,83)?
+        if a.who.offset != 5 { return 1 }
+        click(mut a,82)?
+        if field(3000) != "Черновик" { return 1 }
+        a.who = original
+        settings_page(mut a,26)?
+    }
+    click(mut a, 84)?
+    click(mut a, 1)?
+    snapshot(a, 0, "menu-ready")?
+    let m = tape.library.read(a.dir)?
+    if m.source != "synthetic" || m.frames != a.frames || m.transcript_file.is_empty() { return 1 }
+    let isolated = for row in m.speakers {
+        if row.label.starts_with("Speaker ") && row.label != "Speaker ?" { break true }
+    } else { false }
+    if !isolated {
+        std.sys.Stdio.eprintln("No diarized speaker in synthetic remote track")
+        return 1
+    }
+    if !a.prefs.ai.model.is_empty() && m.summary_file.is_empty() { return 1 }
+    click(mut a, 7)?
+    let _ = Desktop.poll(100)
+    snapshot(a, 1, "result")?
+    let now = m.start_unix
+    a.events = overlaps([
+        Event { id: "one", title: "Тест продукта", start: now-600, end: now+300, origin: "", participants: ["Алексей", "Нина"] }
+        Event { id: "two", title: "Проверка звука", start: now, end: now+1800, origin: "", participants: ["Николай"] }
+    ],now,"")
+    settings_page(mut a,24)?
+    snapshot(a, 1, "calendar")?
+    click(mut a, 2000)?
+    if a.page != 26 || a.people.len() != 2 || !field(3000).is_empty() { return 1 }
+    snapshot(a, 1, "invited")?
+    Desktop.set(3000, "Алексей", false)
+    click(mut a, 85)?
+    if a.phase != .Ready { std.sys.Stdio.eprintln(a.hint); return 1 }
+    let revised = tape.library.read(a.dir)?
+    if revised.calendar_event != "one" || revised.transcript_file == m.transcript_file ||
+        !(std.sys.Fs.read_text(std.path.join_in(std.path.host_flavor(), a.dir, revised.transcript_file)) ?? "").contains("**Алексей**:") ||
+        !std.sys.Fs.exists(std.path.join_in(std.path.host_flavor(), a.dir,m.transcript_file))? { return 1 }
+    if !a.prefs.ai.model.is_empty() && (revised.summary_file.is_empty() || revised.summary_file == m.summary_file) { return 1 }
+    if !revised.summary_file.is_empty() {
+        let path = std.path.join_in(std.path.host_flavor(),a.dir,revised.summary_file)
+        if !(std.sys.Fs.read_text(path) ?? "").contains("**Подтверждённые спикеры** · Алексей") { return 1 }
+    }
+    click(mut a, 68)?
+    if field(3000) != "Алексей" { return 1 }
+    click(mut a, 25)?
+    click(mut a, 70)?
+    let _ = Desktop.poll(100)
+    snapshot(a, 1, "speakers")?
+    std.sys.write_text(std.path.join_in(std.path.host_flavor(), a.home, "verified.txt"), "${a.dir}\n${m.status}\n")?
+    0
+}

@@ -1,0 +1,111 @@
+namespace tape.llm
+
+test "loopback and explicit HTTPS only" {
+    assert endpoint(Config {}).url == "http://127.0.0.1:8000/v1"
+    assert endpoint(Config { base: "http://localhost:9000" }).local
+    assert endpoint(Config { base: "http://[::1]:8000" }).local
+    assert endpoint(Config { base: "http://127.0.0.1.example.org" }).url.is_empty()
+    assert endpoint(Config { base: "https://127.0.0.1@example.org", remote: true }).url.is_empty()
+    assert endpoint(Config { base: "https://example.org/v1?token=something", remote: true }).url.is_empty()
+    assert endpoint(Config { base: "https://example.org" }).url.is_empty()
+    assert endpoint(Config { base: "http://example.org", remote: true }).url.is_empty()
+    assert endpoint(Config { base: "https://example.org/api/v1/", remote: true }).url == "https://example.org/api/v1"
+}
+
+test "model list with selected context" {
+    let reply = catalog(r#"{"data":[{"id":"a"},{"id":"b","max_model_len":65536}]}"#, "b")?
+    assert reply.models.len() == 2 && reply.models[1] == "b"
+    assert reply.context == 65536
+}
+
+test "reject header injection and accidental remote transmission before spawning" {
+    provide { std.sys.Host } {
+        let cfg = Config { model: "test" }
+        assert models(cfg, "a\r\nX-Secret: b").error.contains("ключе")
+        assert summarize(Config { model: "a", base: "https://example.invalid" }, "", "demo").error.contains("Подтвердите")
+        assert !probe(Config {}, "").error.is_empty()
+        assert !summarize(Config { context: 100, model: "a" }, "", "demo").error.is_empty()
+    }
+}
+
+test "limit includes instructions, focus, template, output and reasoning" {
+    let a = Config { prompt: "Summary", focus: "финансы" }
+    let prompt = system_prompt(a)
+    assert prompt.contains("Summary") && prompt.contains("финансы")
+    assert budget(prompt, 2048, 1024) < budget("", 2048, 1024)
+    assert budget(prompt, 2048, 1024) == budget(prompt, 4096, 3072)
+    assert budget(prompt, 2048, 2048) == 0
+    assert budget(prompt, 1024, std.u64.MAX) == 0
+}
+
+test "turns overlap without losing UTF-8 bytes" {
+    let line = "[00:15] Speaker 2 — Согласовано с отделом.\n"
+    let text = line.repeat(20)
+    let parts = split_turns(text, line.len() * 9)
+    assert parts.len() == 3
+    for part in parts {
+        assert part.starts_with("[00:15]") && part.ends_with("отделом.\n")
+        assert part.len() <= line.len() * 9
+    }
+    let long = "Кириллица 🎤 слово ".repeat(120)
+    let many = split_turns(long, 101)
+    assert many.len() > 5
+    let at: u64 = 0
+    for p in many {
+        assert p.len() <= 101
+        let start = long.find_from(p, at)?
+        assert start == 0 || start < at + 101
+        at = start + p.len() - 15
+    }
+    assert at + 15 == long.len()
+}
+
+test "only input overflows qualify for splitting" {
+    assert context_error(Response { code: 400, body: "context_length_exceeded" })
+    assert context_error(Response { code: 413 })
+    assert !context_error(Response { code: 401, body: "maximum context length" })
+    assert !context_error(Response { code: 400, body: "invalid model" })
+    assert !context_error(Response { code: 503 })
+    let clipped = read_choice(r#"{"choices":[{"finish_reason":"length","message":{"content":"half"}}]}"#)?
+    assert !clipped.error.is_empty() && clipped.text.is_empty() && !clipped.too_long && clipped.truncated
+    let blank = read_choice(r#"{"choices":[{"message":{"content":"    "}}]}"#)?
+    assert !blank.error.is_empty()
+    assert (try read_choice("{}")).is_err()
+}
+
+// scripts/llm_fixture.py opts in to loopback integration. No network by default.
+test "loopback OpenAI fixture" {
+    assert std.json.decode<Config>(std.json.encode(Config {}))?.base == "http://127.0.0.1:8000/v1"
+    provide { std.sys.Host } {
+        let .Some(port) = std.sys.Env.var("TAPE_LLM_TEST_PORT") else { return }
+        let number = std.num.parse_u64(port)?
+        assert number > 0 && number <= 65535
+        let base = "http://127.0.0.1:$number/v1"
+        let cfg = Config { base, model: "tape-fixture", prompt: "Сформируй итоги.", focus: "тест" }
+        let list = models(cfg, "")
+        assert list.error == ""
+        assert list.models.len() == 1 && list.models[0] == "tape-fixture"
+        assert list.context == 16384
+        assert models(cfg, "fixture-wrong").error.contains("401")
+        assert probe(cfg, "fixture-right").error == ""
+        let budget_probe = cfg.clone()
+        budget_probe.model = "short-probe"
+        let available = probe(budget_probe, "fixture-right")
+        assert available.error.is_empty() && available.text.contains("ответ обрезан")
+        let full = "[00:15] Speaker 1 — A \"test\" at C:\\demo\n[00:30] Я — новая строка\n"
+        assert summarize(cfg, "", full).text == "# Готово"
+        let long = "[00:15] Speaker 1 — Тест планирования.\n".repeat(90)
+        cfg.model = "overflow"
+        assert summarize(cfg, "", long).text == "merged"
+        cfg.model = "tokenize"
+        cfg.context = 1536
+        cfg.reserve = 512
+        assert summarize(cfg, "", long).text == "whole"
+        cfg.model = "estimated"
+        assert summarize(cfg, "", long).text == "whole"
+        cfg.model = "counted"
+        assert summarize(cfg, "", long).text == "merged"
+        cfg.model = "deny"
+        assert summarize(cfg, "", long).error.contains("401")
+    }
+}

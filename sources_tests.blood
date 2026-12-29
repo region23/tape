@@ -1,0 +1,226 @@
+namespace tape
+test "Exact origins and path segments, no query history" {
+    let .Some(s) = website("CoRp.Example:443/calls/*?token=q#s") else { assert false; return }
+    s.enabled = true
+    assert s.identity == "https://corp.example"
+    assert s.path == "/calls"
+    assert matches(s, false, "https://corp.example/calls/1?t=secret")
+    assert !matches(s, false, "https://corp.example.evil/calls")
+    assert !matches(s, false, "https://corp.example/calls-other")
+    assert !matches(s, false, "https://corp.example/calls/../x")
+    assert !matches(s, false, "https://corp.example@evil/calls")
+    assert !matches(s, false, "http://corp.example/calls")
+    assert !matches(s, false, "https://corp.example:444/calls")
+}
+test "No window, music, microphone or calendar can establish a call" {
+    let s = Source { label: "eXpress", app: true, identity: "test.bundle", enabled: true }
+    let g = Gate {}
+    let e = Observation { identity: "test.bundle", app: true, session: "main", ms: 10 }
+    assert observe(mut g, s, e, true) == .Wait
+    e.signal = .Joined
+    e.isolated = true
+    assert observe(mut g, s, e, true) == .Wait
+    e.verified = true
+    assert observe(mut g, s, e, true) == .Wait
+    e.ms = 1500
+    assert observe(mut g, s, e, true) == .Begin
+    e.signal = .Muted
+    assert observe(mut g, s, e, true) == .Wait
+    e.session = "another"
+    e.signal = .Closed
+    assert observe(mut g, s, e, true) == .Wait
+    e.session = "main"
+    e.signal = .Reconnecting
+    assert observe(mut g, s, e, true) == .Wait
+    e.ms = 3000
+    e.signal = .Joined
+    assert observe(mut g, s, e, true) == .Wait
+    e.signal = .Closed
+    assert observe(mut g, s, e, true) == .Stop
+}
+test "Calendar candidates must overlap actual start, possible ties preserved" {
+    let e = Event { id: "1", title: "Test", start: 5, end: 9, origin: "", participants: ["Test"] }
+    let events: Vec<Event> = [e.clone(), Event { id: "2", origin: "https://other.example", ..e }]
+    assert overlaps(events, 5, "").len() == 2
+    assert overlaps(events, 8, "https://example.org").len() == 1
+    assert overlaps(events, 9, "").is_empty()
+}
+
+test "cancel pending start, stop on revoked isolation or exclusion, debounce reconnection" {
+    let s = Source { label: "Телемост", identity: "https://telemost.yandex.ru", enabled: true }
+    let g = Gate {}
+    let e = Observation { identity: "https://telemost.yandex.ru/j/123?token=x", session: "one", ms: 10, verified: true, signal: .Joined }
+    assert observe(mut g, s, e, true) == .Wait
+    e.ms = 1300
+    e.isolated = true
+    assert observe(mut g, s, e, true) == .Wait
+    e.ms = 2600
+    assert observe(mut g, s, e, true) == .Begin
+    assert observe(mut g, s, e, true) == .Wait
+    e.isolated = false
+    assert observe(mut g, s, e, true) == .Stop
+    e.isolated = true
+    assert observe(mut g, s, e, true) == .Wait
+    e.ms = 4200
+    assert observe(mut g, s, e, true) == .Begin
+    s.enabled = false
+    assert observe(mut g, s, e, true) == .Stop
+    s.enabled = true
+    assert observe(mut g, s, e, true) == .Wait
+    e.ms = 5800
+    assert observe(mut g, s, e, true) == .Begin
+    e.signal = .Reconnecting
+    assert observe(mut g, s, e, true) == .Wait
+    e.ms = 20800
+    assert observe(mut g, s, e, true) == .Stop
+}
+
+test "automatic capture checks native controls, identity and simultaneous audio" {
+    assert native_signal(-1) == .Closed
+    assert native_signal(0) == .Closed
+    assert native_signal(1) == .Ended
+    assert native_signal(1 + 8 + 16) == .Ended
+    assert native_signal(1 + 2 + 8 + 16) == .Ended
+    assert native_signal(1 + 2 + 4 + 8) == .Reconnecting
+    assert native_signal(1 + 2 + 4 + 16) == .Reconnecting
+    assert native_signal(31) == .Joined
+    assert native_signal(1 + 2 + 4 + 16 + 32) == .Muted
+    assert !is_verified_app("ru.yandex.desktop.telemost.example")
+    assert !is_verified_app("ru.unlimitedtech.express.desktop.backup")
+    if !(std.os.target() is .Windows) {
+        assert is_verified_app(EXPRESS) && is_verified_app(TELEMOST)
+    }
+}
+
+test "automatic capture requires fresh verified session after invalid observation" {
+    let source = Source { label: "test", app: true, identity: EXPRESS, enabled: true }
+    let gate = Gate {}
+    let event = Observation { identity: EXPRESS, app: true, session: "one", ms: 1, verified: true, isolated: true, signal: .Joined }
+    assert observe(mut gate, source, event, true) == .Wait
+    event.verified = false
+    event.ms = 1000
+    assert observe(mut gate, source, event, true) == .Wait
+    event.verified = true
+    event.ms = 2000
+    assert observe(mut gate, source, event, true) == .Wait
+    event.ms = 7500
+    assert observe(mut gate, source, event, true) == .Wait
+    event.ms = 9000
+    assert observe(mut gate, source, event, true) == .Begin
+    assert observe(mut gate, source, event, false) == .Stop
+}
+
+test "automatic capture browser requires connected audio packets, controls and tab isolation" {
+    let src = Source { label: "test", identity: "https://example.test", path: "/call", enabled: true }
+    let web = BrowserSession { site: "https://example.test/call/123" }
+    let probe = WebMessage { op: "probe" }
+    assert browser_evidence(mut web, src, probe, 0) == .Wait
+    probe.linked = true
+    probe.incoming = 100
+    assert browser_evidence(mut web, src, probe, 750) == .Wait
+    probe.leave = true
+    probe.control = true
+    assert browser_evidence(mut web, src, probe, 1500) == .Wait
+    assert browser_evidence(mut web, src, probe, 2250) == .Wait
+    probe.incoming = 200
+    assert browser_evidence(mut web, src, probe, 3000) == .Prepare
+    probe.incoming = 300
+    assert browser_evidence(mut web, src, probe, 3750) == .Wait
+    probe.incoming = 400
+    assert browser_evidence(mut web, src, probe, 5250) == .Wait
+    assert browser_evidence(mut web, src, WebMessage { op: "available" }, 5300) == .Wait
+    probe.incoming = 500
+    assert browser_evidence(mut web, src, probe, 6000) == .Wait
+    probe.incoming = 600
+    assert browser_evidence(mut web, src, probe, 6750) == .Wait
+    probe.incoming = 700
+    assert browser_evidence(mut web, src, probe, 7500) == .Begin
+    web.recording = true
+    assert browser_evidence(mut web, src, probe, 12000) == .Wait
+    probe.linked = false
+    assert browser_evidence(mut web, src, probe, 12750) == .Wait
+    probe.linked = true
+    assert browser_evidence(mut web, src, probe, 13500) == .Wait
+    probe.leave = false
+    assert browser_evidence(mut web, src, probe, 14250) == .Stop
+    assert browser_evidence(mut web, src, WebMessage { op: "stop" }, 15000) == .Stop
+}
+
+test "automatic capture rejects wrong paths, switched-off sources and invalid messages" {
+    let .Some(s) = website("https://corp.example/calls/*") else { assert false; return }
+    s.enabled = true
+    assert !matches(s, false, "https://corp.example/calls/%2e%2e/other")
+    assert !matches(s, false, "https://corp.example/calls%5cother")
+    assert source_for([s.clone()], false, "https://corp.example/calls/1").is_some()
+    let web = BrowserSession { site: "https://corp.example/calls/1" }
+    assert browser_evidence(mut web, s, WebMessage { op: "available" }, 1) == .Stop
+    web.prepared = true
+    let probe = WebMessage { op: "probe", leave: true, control: true, linked: true, incoming: 1 }
+    assert browser_evidence(mut web, s, probe, 46000) == .Stop
+    s.enabled = false
+    assert browser_evidence(mut web, s, probe, 1) == .Stop
+    assert source_for([s.clone()], false, web.site).is_none()
+}
+
+test "automatic capture writes exact browser channels, skips paused and rejects replayed chunks" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-browser")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let x = Vec.filled<u8>(3200, 65)
+        let y = Vec.filled<u8>(3200, 66)
+        let mic = std.enc.base64_str(x.view_of(), .Standard)
+        let remote = std.enc.base64_str(y.view_of(), .Standard)
+        let msg = std.json.decode<WebMessage>("{\"op\":\"pcm\",\"epoch\":1,\"sequence\":0,\"mic\":\"$mic\",\"remote\":\"$remote\"}")?
+        let a = App { prefs: Settings { root: t.path().clone() }, home: t.path().clone(), phase: .Starting }
+        assert !append_packet(mut a, msg, 0)?
+        a.web.recording = true
+        a.web.epoch = 1
+        assert append_packet(mut a, msg, 100)?
+        assert !append_packet(mut a, msg, 150)?
+        assert a.frames == 1600
+        assert a.web.audio_at == 100
+        assert a.web.sequence == 1
+        msg.sequence = 1
+        a.phase = .Paused
+        assert !append_packet(mut a, msg, 200)?
+        a.phase = .Recording
+        a.web.epoch = 3
+        a.web.sequence = 0
+        assert !append_packet(mut a, msg, 250)?
+        msg.epoch = 3
+        msg.sequence = 0
+        assert append_packet(mut a, msg, 300)?
+        msg.sequence = 1
+        msg.mic = "!${mic[1..]}"
+        assert !append_packet(mut a, msg, 400)?
+        tape.library.stop(a.dir)?
+        assert tape.library.read(a.dir)?.frames == 3200
+        let stored = std.sys.Fs.read_text(std.path.join(a.dir, "capture.pcm"))?
+        assert stored.len() == 12800
+        assert stored.starts_with("AABBAABB") && stored.ends_with("AABBAABB")
+    }
+}
+
+
+@target(os: "macos")
+test "automatic capture entry point seals on quit without using real devices" {
+    provide { Desktop, std.sys.Host, std.tasks.PoolTasks } {
+        let vars = std.sys.EnvMap.empty()
+        provide { std.sys.Env.Fixed(move vars) } {
+            let t = std.r#test.TempDir.with_prefix("tape-browser-handle")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let a = App { prefs: Settings { root: t.path().clone() }, home: t.path().clone(), phase: .Recording }
+            a.web.recording = true
+            a.web.epoch = 1
+            let pcm = Vec.filled<u8>(3200, 0)
+            let channel = std.enc.base64_str(pcm.view_of(), .Standard)
+            let msg = WebMessage { op: "pcm", epoch: 1, mic: channel.clone(), remote: channel.clone() }
+            assert append_packet(mut a, msg, 100)?
+            handle(mut a, 0)?
+            assert a.frames == 1600
+            handle(mut a, -1)?
+            assert a.quit && !a.web.recording
+            assert tape.library.read(a.dir)?.frames == 1600
+        }
+    }
+}

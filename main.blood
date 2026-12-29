@@ -1,0 +1,329 @@
+namespace tape
+
+priv bundle Machine = { Files, Desktop, std.sys.Stdio, std.tasks.Tasks }
+
+priv fn set_phase(mut a: App, p: Phase, message: str) needs { Desktop } {
+    a.phase = p
+    a.note = message.clone()
+    icon(a.phase, a.frames, status(a))
+    if Desktop.visible(0) { menu(a) }
+}
+
+priv fn failed(mut a: App, message: str) needs { Desktop } {
+    browser_abort(mut a)
+    if a.live { Desktop.capture_stop(); a.live = false }
+    set_phase(mut a, .Error, message)
+    a.hint = message.clone()
+    Desktop.set(102, message, false)
+}
+
+priv fn voice_consent(prefs: Settings) -> str {
+    if !prefs.voice_match { return "" }
+    "\n\nВключено сравнение с локальными голосовыми профилями. Подтвердите, что все участники отдельно согласились на сравнение голосов."
+}
+
+priv fn start_capture(mut a: App, live: bool, bundle: str = "") needs { Machine } fails { std.sys.IoError } {
+    let bundle_id = if bundle.is_empty() { a.prefs.selected_app.clone() } else { bundle.clone() }
+    if live {
+        if a.demo { return }
+        if bundle_id.is_empty() {
+            a.hint = "Сначала выберите приложение, звук которого нужно записать."
+            settings_page(mut a, 21)?
+            return
+        }
+        if Desktop.permission(1, false) != 1 || Desktop.permission(2, false) != 1 {
+            a.hint = "Нужны разрешения на микрофон и аудио приложения. После выдачи повторите запуск."
+            settings_page(mut a, 23)?
+            return
+        }
+        Desktop.show(-1)
+        if !Desktop.confirm("Записать микрофон и весь звук приложения?",
+            "$bundle_id\n\nБудут слышны все звонки, вкладки и уведомления этого приложения. Закройте лишнее. Подтвердите, что участники предупреждены и согласны.${voice_consent(a.prefs)}", "Согласен, записать") { return }
+        if !bundle.is_empty() && !native_revalidate(bundle) { a.hint = "Звонок завершён или изменился."; return }
+        if Desktop.capture_start(bundle_id) != 1 {
+            failed(mut a, "Запустите один экземпляр выбранного приложения и проверьте микрофон.")
+            return
+        }
+    }
+    Desktop.show(-2)
+    let _ = Desktop.preview("", 0, 0)
+    a.live = live
+    a.frames = 0
+    a.at = std.sys.Clock.now()
+    reset_meeting(mut a)
+    a.compare_this_call = live && a.prefs.voice_match
+    if live && bundle_id == TELEMOST { a.origin = "https://telemost.yandex.ru" }
+    set_phase(mut a, .Starting, "")
+}
+
+priv fn tick(mut a: App, drain: bool) needs { Files, Desktop } fails { std.sys.IoError } {
+    if !a.live && a.phase == .Paused { return }
+    let count: u64 = 0
+    if a.live {
+        // Drain the entire native queue before a pause or stop.
+        let size: u64 = if drain { 128000 } else { 32768 }
+        let mic = Vec.filled<u8>(size, 0)
+        let remote = Vec.filled<u8>(size, 0)
+        let n = Desktop.capture_read(mut mic.items.slice_mut(0, size), mut remote.items.slice_mut(0, size))
+        if n < 0 {
+            failed(mut a, "Захват прерван. Проверьте устройство и приложение. Запись можно восстановить в настройках.")
+            return
+        }
+        if n == 0 { return }
+        count = n.to_u64()
+        if a.frames == 0 { a.dir = tape.library.begin(a.prefs.root, "")? }
+        tape.library.append(a.dir, mic.view_of()[..2*count], remote.view_of()[..2*count], .Some(a.frames))?
+    } else {
+        count = std.num.min((std.sys.Clock.now() - a.at) / 62500, 16000)
+        if count == 0 { return }
+        if a.frames == 0 { a.dir = tape.library.begin_synthetic(a.prefs.root)? }
+        let fixtures = std.sys.Env.var("TAPE_FIXTURES_DIR") ?? "build/fixtures"
+        let mic = std.path.join_in(std.path.host_flavor(), fixtures, "mic.pcm")
+        let remote = std.path.join_in(std.path.host_flavor(), fixtures, "remote.pcm")
+        if std.sys.Fs.exists(mic)? && std.sys.Fs.exists(remote)? {
+            tape.library.append_fixture(a.dir, a.frames, count, mic, remote)?
+        } else {
+            if a.demo { fail std.sys.IoError { path: mic, kind: .NotFound } }
+            tape.library.append_tones(a.dir, a.frames, count)?
+        }
+        a.at += count * 62500
+    }
+    let redraw = !Desktop.reduce() || a.frames / 16000 != (a.frames + count) / 16000
+    a.frames += count
+    if a.phase == .Starting { set_phase(mut a, .Recording, "") }
+    else if redraw { icon(a.phase, a.frames, status(a)) }
+}
+
+priv fn credential(prefs: Settings) -> Option<str> needs { Desktop } {
+    if !prefs.keyed { return .Some("") }
+    let data = Vec.filled<u8>(16384, 0)
+    let size = Desktop.secret(0, prefs.ai.base, "", mut data.items.slice_mut(0, 16384))
+    if size <= 0 { return .None }
+    (try std.text.from_utf8_slice(data.view_of()[..size.to_u64()])).ok()
+}
+
+priv fn pump(mut a: App) needs { Desktop } {
+    let action = Desktop.poll(60)
+    if action == 1 { menu(a) }
+    if action == 6 { Desktop.open(a.prefs.root) }
+    if action == -1 { a.quit = true }
+}
+
+priv fn pipeline(mut a: App, first: Phase, source: str) needs { Machine } {
+    let spoken = false
+    run_stages(mut a, first, source, mut spoken)
+    if a.quit || (!spoken && a.phase == .Error) { return }
+    finish_meeting(mut a, spoken) catch { e => {
+        a.hint = "Файлы сохранены. ${io_message(e)}"
+        Desktop.set(102, a.hint, false)
+        if a.phase != .Error { set_phase(mut a, .Ready, a.hint.clone()) }
+    } }
+}
+
+priv fn run_stages(mut a: App, first: Phase, source: str, mut spoken: bool) needs { Machine } {
+    let prefs = a.prefs.clone()
+    let steps: [Phase; 3] = [.Encoding, .Recognition, .Summary]
+    let started = false
+    for p in steps {
+        if p == first { started = true }
+        if !started { continue }
+        if p == .Summary && prefs.ai.model.is_empty() {
+            if first == .Summary {
+                failed(mut a, "Укажите модель в разделе «ИИ и речь».")
+                return
+            }
+            break
+        }
+        let total: u64 = if p == .Recognition && (try tape.library.read(a.dir)) is .Ok(m) && m.source != "import" { 2 } else { 1 }
+        let detail = match p {
+            .Encoding => "Проверка дорожек и экспорт MP3"
+            .Recognition => "Обработано дорожек · 0 из $total"
+            _ => "Модель · ${prefs.ai.model}"
+        }
+        set_phase(mut a, p, detail)
+        Desktop.set(102, status(a), false)
+        if a.demo {
+            std.sys.Stdio.eprintln(status(a))
+            let name = if p == .Summary { "summary" } else if p == .Recognition { "recognition" } else { "encoding" }
+            if Desktop.visible(0) { snapshot(a, 0, "menu-$name") catch { e => { failed(mut a, io_message(e)); return } } }
+            snapshot(a, 2, name) catch { e => { failed(mut a, io_message(e)); return } }
+            snapshot(a, 4, "contrast-$name") catch { e => { failed(mut a, io_message(e)); return } }
+        }
+        let key = ""
+        if p == .Summary {
+            let .Some(secret) = credential(prefs) else { failed(mut a, "Ключ в ${key_store()} недоступен."); return }
+            key = secret
+        }
+        let dir = a.dir.clone()
+        let done = Atomic.new<u64>(0)
+        let result = scope {
+            let task = fork { process(p, dir, source, prefs, key, done) }
+            let shown: u64 = 0
+            while !std.tasks.Task.is_finished(task) {
+                pump(mut a)
+                let n = done.load(.Acquire)
+                if n != shown {
+                    shown = n
+                    a.note = "Обработано дорожек · $n из $total"
+                    Desktop.set(103, a.note, false)
+                    Desktop.set(102, a.note, false)
+                    icon(p, 0, "${status(a)} · $n/$total")
+                    Desktop.set(101, status(a), false)
+                }
+            }
+            std.tasks.Task.join_ok(move task)
+        }
+        if !result.error.is_empty() { failed(mut a, result.error); return }
+        if p == .Encoding { a.dir = result.text }
+        if p == .Recognition { spoken = true; a.who = Review {} }
+        if a.quit { return }
+    }
+}
+
+priv fn show_ready(mut a: App) needs { Desktop } {
+    let message = if a.prefs.ai.model.is_empty() { "Расшифровка готова. Для итогов укажите модель в настройках." } else { "Расшифровка и итоги сохранены." }
+    set_phase(mut a, .Ready, message)
+    a.hint = message
+    Desktop.set(102, a.hint, false)
+    if a.prefs.notifications { Desktop.alert(a.hint) }
+}
+
+priv fn recording_action(mut a: App, action: i32) needs { Machine } fails { std.sys.IoError } {
+    tick(mut a, action == -1 || action == 4 || action == 5)?
+    if a.phase == .Error { return }
+    if action == 4 && active(a.phase) {
+        let pause = a.phase == .Recording
+        if a.live { Desktop.capture_pause(pause) }
+        a.at = std.sys.Clock.now()
+        set_phase(mut a, if pause { .Paused } else { .Recording }, "")
+    }
+    if action == 5 || action == -1 {
+        if a.live { Desktop.capture_stop(); a.live = false }
+        if a.frames == 0 { set_phase(mut a, .Idle, "") }
+        else {
+            tape.library.stop(a.dir)?
+            if action != -1 { pipeline(mut a, .Encoding, "") }
+        }
+        if action == -1 { a.quit = true }
+    }
+}
+
+priv fn handle(mut a: App, action: i32) needs { Machine } fails { std.sys.IoError } {
+    if a.web.recording { browser_action(mut a, action)?; return }
+    let running = active(a.phase) || a.phase == .Starting
+    if running { recording_action(mut a, action)? }
+    if action == 1 { menu(a); return }
+    if action == 6 {
+        std.sys.Fs.make_dir_all(a.prefs.root)?
+        Desktop.open(a.prefs.root)
+        Desktop.show(-1)
+        return
+    }
+    if running || action == 0 { return }
+    match action {
+        -1 | 12 => a.quit = true
+        11 => {
+            if Desktop.visible(1) { Desktop.show(1) }
+            else { a.hint = ""; settings_page(mut a, 20)? }
+        }
+        2 => start_capture(mut a, true)?
+        3 => start_capture(mut a, false)?
+        7 => settings_page(mut a, 24)?
+        8 => {
+            Desktop.show(-1)
+            let path = field(-1)
+            if !path.is_empty() {
+                Desktop.show(-2)
+                reset_meeting(mut a)
+                pipeline(mut a, .Encoding, path)
+            }
+        }
+        _ => preferences_action(mut a, action)?
+    }
+}
+
+priv fn reset_meeting(mut a: App) {
+    a.who = Review {}
+    a.compare_this_call = false
+    a.dir = ""
+    a.origin = ""
+    a.hint = ""
+    a.offset = 0
+    a.events.clear()
+    a.people.clear()
+    a.profile_edit = ""
+    a.speaker = 0
+    a.excerpt = 0
+}
+
+// All entry points share one OS lock per user. Do not remove the sentinel:
+// unlinking it would let another process lock a different file during shutdown.
+priv fn claim_instance(root: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(root)?
+    std.sys.Fs.try_lock_path(std.path.join_in(std.path.host_flavor(), root, "instance"))?
+}
+
+priv fn launch() -> u8 needs { Machine } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let mode = args.get_cloned(0) ?? ""
+    let demo = mode == "--smoke" || mode == "--smoke-llm"
+    if !demo && !mode.is_empty() && mode != "--sources" {
+        std.sys.Stdio.eprintln("Tape [--sources | --smoke DIR | --smoke-llm DIR [MODEL PORT [RESERVE]]]")
+        return 2
+    }
+    let windows = std.os.target() is .Windows
+    let base = std.sys.Env.var(if windows { "USERPROFILE" } else { "HOME" }) ?? ""
+    if base.is_empty() { return 1 }
+    let support = if windows { std.path.join_in(std.path.host_flavor(), std.sys.Env.var("LOCALAPPDATA") ?? base.clone(), "Tape") }
+        else { std.path.join_in(std.path.host_flavor(), base, "Library/Application Support/Tape") }
+    let home = if demo { args.get_cloned(1) ?? "" } else { support.clone() }
+    if home.is_empty() { return 2 }
+    let .Some(instance) = claim_instance(support)? else {
+        std.sys.Stdio.eprintln("Tape уже запущен. Нажмите кассету в строке меню.")
+        return if demo { 3 } else { 0 }
+    }
+    defer std.sys.Fs.Lock.release(move instance)
+    let prefs = if demo { Settings { root: std.path.join_in(std.path.host_flavor(), home, "meetings"), sources: presets() } }
+        else { settings(std.path.join_in(std.path.host_flavor(), home, "settings.json"), std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), base, "Documents"), "Tape"))? }
+    if mode == "--smoke-llm" {
+        let port = std.num.parse_u64(args.get_cloned(3) ?? "19371") ?? 0
+        if port < 1 || port > 65535 { return 2 }
+        prefs.ai.base = "http://127.0.0.1:$port/v1"
+        prefs.ai.model = args.get_cloned(2) ?? "tape-fixture"
+        if args.get_cloned(4) is .Some(tokens) {
+            let reserve = std.num.parse_u64(tokens) ?? 0
+            if reserve == 0 || reserve >= prefs.ai.context { return 2 }
+            prefs.ai.reserve = reserve
+        }
+    }
+    if Desktop.start() != 1 { return 1 }
+    let a = App { prefs, home, demo }
+    if mode == "--sources" { a.page = 21 }
+    let exe = std.sys.Process.self_path() ?? ""
+    let bundled = tape.speech.bundle_runtime(exe)
+    let fixtures = if bundled is .Some(path) { std.path.join_in(std.path.host_flavor(), std.path.parent_in(std.path.host_flavor(), path) ?? "", "fixtures") } else { "build/fixtures" }
+    let runtime = bundled ?? (std.sys.Env.var("TAPE_SPEECH_DIR") ?? ".speech")
+    let system = std.sys.Env.var("SystemRoot") ?? r"C:\Windows"
+    let vars = std.sys.EnvMap.from([("TAPE_SPEECH_DIR", runtime), ("TAPE_FIXTURES_DIR", fixtures), ("SystemRoot", system)]) ?? std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(move vars) } { run_ui(mut a)? }
+}
+
+priv fn run_ui(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
+    icon(.Idle, 0, status(a))
+    if a.demo { return smoke(mut a)? }
+    if a.page == 21 { settings_page(mut a, 21)? }
+    while !a.quit {
+        browser_tick(mut a) catch { e => failed(mut a, io_message(e)) }
+        let delay: i32 = if a.phase is .Starting | .Recording { 65 } else { 350 }
+        let action = Desktop.poll(delay)
+        handle(mut a, action) catch { e => failed(mut a, io_message(e)) }
+    }
+    browser_abort(mut a)
+    0
+}
+
+pub fn main() -> u8 {
+    provide { Desktop, std.sys.Host, std.tasks.PoolTasks } {
+        launch() catch { e => { std.sys.Stdio.eprintln(io_message(e)); 1 } }
+    }
+}

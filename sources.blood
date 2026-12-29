@@ -1,0 +1,172 @@
+namespace tape
+
+@derive(std.Json)
+priv struct Source {
+    label: str
+    app: bool = false
+    identity: str
+    path: str = "/"
+    enabled: bool = false
+}
+
+priv fn presets() -> Vec<Source> {
+    [
+        Source { label: "Телемост", identity: "https://telemost.yandex.ru" }
+        Source { label: "eXpress", app: true, identity: if std.os.target() is .Windows { "" } else { EXPRESS } }
+    ]
+}
+
+// Only store the canonical origin and a path prefix. A path segment must match
+// completely. An asterisk is accepted only as the final /*.
+priv fn website(input: str) -> Option<Source> {
+    let raw = input.trim()
+    if raw.is_empty() || raw.contains("\\") || raw.contains("@") || raw.contains("\n") { return .None }
+    let full = if raw.contains("://") { raw.clone() } else { "https://$raw" }
+    let .Ok(url) = try std.url.parse(full) else { return .None }
+    if url.host.is_empty() || url.scheme != "https" || !url.userinfo.is_empty() { return .None }
+    let path = if url.path.ends_with("/*") { url.path[..url.path.len()-1].clone() } else { url.path.clone() }
+    if path.contains("*") || path.contains("%2F") || path.contains("%2f")
+        || path.contains("%2e") || path.contains("%2E") || path.contains("%5C") || path.contains("%5c") { return .None }
+    while path.len() > 1 && path.ends_with("/") { path = path[..path.len()-1].clone() }
+    .Some(Source { label: url.host.clone(), identity: url.origin(), path: move path })
+}
+
+priv fn matches(src: Source, app: bool, input: str) -> bool {
+    if !src.enabled || src.identity.is_empty() || src.app != app { return false }
+    if app { return src.identity == input }
+    let .Some(site) = website(input) else { return false }
+    src.identity == site.identity && (src.path == "/" || src.path == site.path || site.path.starts_with("${src.path}/"))
+}
+
+// Events are accepted only from a trusted platform adapter with an isolated
+// audio session. There is deliberately no "meeting started" CLI or URL scheme.
+@derive(Copy, Eq)
+priv enum Signal { Unknown, Joined, Muted, Reconnecting, Ended, Closed }
+
+priv struct Observation {
+    session: str
+    app: bool = false
+    identity: str
+    verified: bool = false
+    isolated: bool = false
+    signal: Signal = .Unknown
+    ms: u64
+}
+@derive(Copy, Eq)
+priv enum Decision { Wait, Begin, Stop }
+priv struct Gate {
+    pending: str = ""
+    since: u64 = 0
+    session: str = ""
+    lost: Option<u64> = .None
+}
+
+priv fn observe(mut g: Gate, src: Source, event: Observation, opt_in: bool) -> Decision {
+    if !opt_in || !src.enabled {
+        let running = !g.session.is_empty()
+        g = Gate {}
+        return if running { .Stop } else { .Wait }
+    }
+    if event.session.is_empty() || !event.verified || !matches(src, event.app, event.identity) {
+        if g.session.is_empty() { g = Gate {} }
+        return .Wait
+    }
+    if !g.session.is_empty() {
+        if event.session != g.session { return .Wait }
+        if event.signal is .Ended | .Closed || !event.isolated {
+            g = Gate {}
+            return .Stop
+        }
+        if event.signal == .Reconnecting {
+            if g.lost is .None { g.lost = .Some(event.ms) }
+            if event.ms >= (g.lost ?? event.ms) + 15000 { g = Gate {}; return .Stop }
+        } else if event.signal is .Joined | .Muted { g.lost = .None }
+        return .Wait
+    }
+    if !event.isolated || event.signal != .Joined {
+        if g.pending == event.session { g = Gate {} }
+        return .Wait
+    }
+    if g.pending != event.session || event.ms < g.since || event.ms > g.since + 5000 {
+        g.pending = event.session.clone()
+        g.since = event.ms
+    } else if event.ms >= g.since + 1200 {
+        g.session = event.session.clone()
+        return .Begin
+    }
+    .Wait
+}
+
+@derive(std.Json)
+priv struct Event {
+    id: str
+    title: str
+    start: i64
+    end: i64
+    origin: str
+    participants: Vec<str>
+}
+
+priv fn overlaps(events: Vec<Event>, start: i64, origin: str) -> Vec<Event> {
+    let found: Vec<Event> = []
+    for e in events {
+        if e.start <= start && start < e.end && (origin.is_empty() || e.origin.is_empty() || origin == e.origin) {
+            found.push(e.clone())
+        }
+    }
+    found
+}
+
+priv const EXPRESS: str = "ru.unlimitedtech.express.desktop"
+priv const TELEMOST: str = "ru.yandex.desktop.telemost"
+
+priv fn is_verified_app(bundle: str) -> bool {
+    !(std.os.target() is .Windows) && (bundle == EXPRESS || bundle == TELEMOST)
+}
+
+// Adapter flags in native/call.m. Only same-window controls in an authenticated
+// client plus simultaneous audio input/output can prompt the user to record.
+priv fn native_signal(mask: i32) -> Signal {
+    if mask <= 0 { return .Closed }
+    if (mask & 7) != 7 { return .Ended }
+    if (mask & 16) == 0 { return .Reconnecting }
+    if (mask & 32) != 0 { return .Muted }
+    if (mask & 8) == 0 { return .Reconnecting }
+    .Joined
+}
+
+@derive(std.Json)
+priv struct WebMessage {
+    op: str
+    site: str = ""
+    linked: bool = false
+    leave: bool = false
+    control: bool = false
+    incoming: u64 = 0
+    epoch: u64 = 0
+    sequence: u64 = 0
+    mic: str = ""
+    remote: str = ""
+}
+
+priv fn web_signal(msg: WebMessage, previous: u64) -> Signal {
+    if !msg.leave || !msg.control { return .Ended }
+    if !msg.linked { return .Reconnecting }
+    if previous == 0 || msg.incoming <= previous { return .Muted }
+    .Joined
+}
+
+priv fn web_samples(raw: str) -> Option<Vec<u8>> {
+    // Exactly 100 ms of mono PCM16LE at 16 kHz, strict padded Base64.
+    if raw.len() != 4268 { return .None }
+    let bytes = (try std.enc.base64_decode_vec_with(raw, .Standard, .Strict)).ok()?
+    if bytes.len() != 3200 { return .None }
+    .Some(bytes)
+}
+
+priv fn source_for(sources: Vec<Source>, app: bool, identity: str) -> Option<Source> {
+    for s in sources {
+        if matches(s, app, identity) { return .Some(s.clone()) }
+    }
+    .None
+}

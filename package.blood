@@ -1,0 +1,18 @@
+Package {
+    name: "tape"
+    toolchain: "0.0.26"
+    entry: "tape.main"
+    ffi: Ffi {
+        symbols: ["tape_*"]
+        windows: Link {
+            c_sources: ["native/windows/desktop.c", "native/windows/status.c", "native/windows/shell.c", "native/windows/audio.c"]
+            libs: ["user32", "gdi32", "shell32", "advapi32", "comctl32", "comdlg32", "ole32", "uuid", "winmm", "windowscodecs", "mmdevapi"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+        macos: Link {
+            c_sources: ["native/mac.m", "native/privacy.m", "native/capture.m", "native/bridge.m", "native/call.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AppKit", "ApplicationServices", "AVFoundation", "EventKit", "Security", "CoreGraphics", "UniformTypeIdentifiers", "QuartzCore", "UserNotifications", "ScreenCaptureKit", "CoreMedia", "AudioToolbox", "CoreAudio"]
+        }
+    }
+}

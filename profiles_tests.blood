@@ -1,0 +1,94 @@
+namespace tape.profiles
+
+test "consent is required for every enrollment and suggestion" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-consent")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let v: Vec<f64> = [2.0, 3.0]
+        assert list(t.path())?.is_empty()
+        assert (try save(t.path(), "A", v, false)).is_err()
+        assert suggest(t.path(), v, false)? == ""
+        assert std.sys.Fs.list(t.path())?.is_empty()
+        save(t.path(), " A ", v, true)?
+        let path = t.join("profiles.json")?
+        if !(std.os.target() is .Windows) {
+            assert (std.sys.Fs.stat(path)?.mode & 63) == 0
+        }
+        let original = std.sys.Fs.read(path)?
+        assert (try save(t.path(), "A", [1.0, 0.0], false)).is_err()
+        assert suggest(t.path(), v, false)? == ""
+        assert std.sys.Fs.read(path)? == original
+        assert list(t.path())?.len() == 1
+        assert list(t.path())?[0] == "A"
+        assert suggest(t.path(), [4.0, 6.0], true)? == "A"
+    }
+}
+
+test "ambiguous and weak similarities do not suggest names" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-ambiguity")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        save(t.path(), "A", [1.0, 0.0], true)?
+        assert suggest(t.path(), [0.8, 0.6], true)? == ""
+        assert suggest(t.path(), [1.0, 0.0, 1.0], true)? == ""
+        save(t.path(), "B", [1.0, 0.1], true)?
+        assert suggest(t.path(), [1.0, 0.0], true)? == ""
+        save(t.path(), "B", [0.0, 1.0], true)?
+        assert suggest(t.path(), [1.0, 0.0], true)? == "A"
+        assert suggest(t.path(), [0.0, 1.0], true)? == "B"
+        assert list(t.path())?.len() == 2
+        remove(t.path(), "A")?
+        assert suggest(t.path(), [1.0, 0.0], true)? == ""
+        remove(t.path(), "B")?
+        assert list(t.path())?.is_empty()
+        assert !std.sys.Fs.exists(t.join("profiles.json")?)?
+    }
+}
+
+test "invalid input and corrupted profiles cannot replace existing data" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-invalid")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        assert (try save(t.path(), "A", [0.0, 0.0], true)).is_err()
+        assert (try save(t.path(), "A", [1.0, std.f64.NAN], true)).is_err()
+        assert (try save(t.path(), "A\nB", [1.0, 0.0], true)).is_err()
+        let path = t.join("profiles.json")?
+        std.sys.write_text(path, "{broken")?
+        assert (try save(t.path(), "A", [1.0, 2.0], true)).is_err()
+        assert (try suggest(t.path(), [1.0, 2.0], true)).is_err()
+        assert suggest(t.path(), [1.0, 2.0], false)? == ""
+        assert std.sys.Fs.read_text(path)? == "{broken"
+    }
+}
+
+@target(os: "macos")
+test "profile storage does not follow redirected files" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-links")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("profiles.json")?
+        let target = t.join("other")?
+        std.sys.write_text(target, "unchanged")?
+        std.sys.Fs.symlink(target, path)?
+        assert (try list(t.path())).is_err()
+        assert (try save(t.path(), "A", [1.0, 0.0], true)).is_err()
+        assert (try remove(t.path(), "A")).is_err()
+        assert std.sys.Fs.read_text(target)? == "unchanged"
+        assert std.sys.Fs.lstat(path)?.kind == .Symlink
+    }
+}
+
+test "renaming a local profile preserves its vector and rejects collisions" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-names")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        save(t.path(), "A", [1.0,0.0], true)?
+        save(t.path(), "B", [0.0,1.0], true)?
+        assert (try rename(t.path(),"A","B")).is_err()
+        assert (try rename(t.path(),"A"," ")).is_err()
+        assert suggest(t.path(), [1.0,0.0], true)? == "A"
+        rename(t.path(),"A","  C  ")?
+        assert suggest(t.path(), [1.0,0.0], true)? == "C"
+        assert suggest(t.path(), [0.0,1.0], true)? == "B"
+    }
+}

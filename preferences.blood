@@ -1,0 +1,306 @@
+namespace tape
+
+priv fn persist_settings(a: App) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if a.demo { return }
+    std.sys.Fs.make_dir_all(a.home)?
+    std.sys.write_text(std.path.join_in(std.path.host_flavor(), a.home, "settings.json"), std.json.encode(a.prefs))?
+}
+
+priv fn settings_page(mut a: App, page: i32) needs { Machine } fails { std.sys.IoError } {
+    if a.page != page { a.offset = 0; a.site_edit = .None; a.advanced = false; a.profile_edit = "" }
+    a.page = page
+    if (page == 24 || page == 25) && a.dir.is_empty() { a.dir = tape.library.latest(a.prefs.root, false)? }
+    match page {
+        21 => recording_page(a)
+        22 => ai_page(a)
+        23 => privacy_page(a)
+        24 => meeting_page(a)?
+        25 => speakers_page(a)?
+        26 => {
+            let m = tape.library.read(a.dir)?
+            if m.speakers.is_empty() { a.page = 24; meeting_page(a)? }
+            else {
+                if a.who.revision != m.transcript_file { a.who = new_review(a.dir, m)? }
+                identification_page(a)
+            }
+        }
+        _ => general_page(a)
+    }
+    Desktop.show(1)
+    if page == 21 && a.site_edit.is_some() { Desktop.focus(120, 46, 47) }
+}
+
+priv fn save_ai(mut a: App, action: i32) -> bool needs { Machine } fails { std.sys.IoError } {
+    let cfg = a.prefs.ai.clone()
+    cfg.base = field(110).trim()
+    cfg.model = field(112).trim()
+    cfg.prompt = field(115)
+    cfg.focus = field(116)
+    cfg.context = std.num.parse_u64(field(113).trim()) ?? 0
+    cfg.reserve = std.num.parse_u64(field(114).trim()) ?? 0
+    let changed = cfg.base != a.prefs.ai.base
+    if a.demo && changed { return false }
+    let .Ok(url) = try std.url.parse(cfg.base) else { a.hint = "Проверьте URL."; return false }
+    if !url.userinfo.is_empty() || url.query.is_some() || url.fragment.is_some() || url.host.is_empty()
+        || cfg.base.contains("@") || cfg.base.contains("\\") || url.port == .Some(0) {
+        a.hint = "Укажите адрес API без логина, ключа или параметров."
+        return false
+    }
+    if cfg.reserve == 0 || cfg.context <= cfg.reserve {
+        a.hint = "Резерв должен быть больше нуля и меньше контекста."
+        return false
+    }
+    let local = url.host == "localhost" || url.host == "[::1]" || url.host == "127.0.0.1"
+    if url.scheme != "https" && !(local && url.scheme == "http") { a.hint = "Для удалённого сервера нужен HTTPS."; return false }
+    if !local && (changed || !cfg.remote) {
+        if !Desktop.confirm("Разрешить передачу текста на ${url.host}?",
+            "Сервер будет получать расшифровки с таймкодами, инструкцию и акцент для следующих встреч. Аудио и голосовые профили останутся на этом устройстве.", "Разрешить") {
+            a.hint = "Сервер не изменён."
+            return false
+        }
+    }
+    cfg.remote = !local
+    let key = if a.demo { "" } else { field(111) }
+    let keyed = a.prefs.keyed && !changed
+    if action == 33 {
+        if !key.is_empty() {
+            let scratch = Vec.filled<u8>(1,0)
+            if key.len() > 16384 || Desktop.secret(1, cfg.base, key, mut scratch.items.slice_mut(0,1)) != 0 {
+                a.hint = "Не удалось сохранить ключ в ${key_store()}."
+                return false
+            }
+            keyed = true
+        }
+        if changed && a.catalog_base != cfg.base { a.models.clear() }
+        let language = field(30)
+        a.prefs.language = if language == "0" { "ru" } else if language == "1" { "en" } else { "ru+en" }
+        a.prefs.keyed = keyed
+        a.prefs.ai = cfg
+        persist_settings(a)?
+        a.hint = "Настройки сохранены."
+        return true
+    }
+    // Refresh and probe do not overwrite a working endpoint or a previous key.
+    let secret = key
+    if secret.is_empty() && keyed {
+        let .Some(saved) = credential(a.prefs) else { a.hint = "Нет доступа к ключу в ${key_store()}."; return false }
+        secret = saved
+    }
+    Desktop.set(102, "Подключение…", false)
+    let response = scope {
+        let task = fork { if action == 31 { tape.llm.models(cfg, secret) } else { tape.llm.probe(cfg, secret) } }
+        while !std.tasks.Task.is_finished(task) {
+            if Desktop.poll(60) == -1 { a.quit = true }
+        }
+        std.tasks.Task.join_ok(move task)
+    }
+    if action == 31 {
+        a.models.clear()
+        Desktop.set(112, "", true)
+        Desktop.set(112, cfg.model, false)
+    }
+    if !response.error.is_empty() { a.hint = response.error; return false }
+    if action == 31 {
+        a.catalog_base = cfg.base.clone()
+        a.models = response.models
+        for model in a.models { Desktop.set(112, model, true) }
+        a.hint = "Доступно моделей · ${a.models.len()}. Выберите модель и сохраните настройки."
+        if response.context > 0 {
+            Desktop.set(113, "${response.context}", false)
+            a.hint = "Контекст выбранной модели · ${response.context}. Проверьте резерв и сохраните настройки."
+        }
+    } else {
+        Desktop.set(151, "✓  ${response.text}", false)
+        a.hint = ""
+    }
+    false
+}
+
+priv fn permitted() -> bool needs { Desktop } {
+    Desktop.permission(1, false) == 1 && Desktop.permission(2, false) == 1
+}
+
+priv fn edit_sources(mut a: App, id: i32) needs { Desktop } {
+    if id == 9 || id == 10 {
+        if std.os.target() is .Windows && !a.prefs.automatic { a.hint = "В Windows доступен ручной запуск записи."; return }
+        a.prefs.automatic = !a.prefs.automatic
+        return
+    }
+    let count = a.prefs.sources.len()
+    if id == 43 { if a.offset >= 4 { a.offset -= 4 }; return }
+    if id == 44 { if a.offset+4 < count { a.offset += 4 }; return }
+    if id == 47 {
+        a.site_edit = .None
+        if a.offset > 0 && a.offset >= count { a.offset -= 4 }
+        return
+    }
+    if id == 41 {
+        a.site_edit = .Some(count)
+        a.offset = count / 4 * 4
+        return
+    }
+    let slot = if id >= 1000 { a.offset + ((id - 1000) / 3).to_u64() } else { a.site_edit ?? count }
+    if id >= 1000 && slot >= count { return }
+    let update = slot < count
+    if update && id >= 1000 {
+        let part = (id - 1000) % 3
+        let src = a.prefs.sources[slot].clone()
+        if part == 2 {
+            if !a.demo && !Desktop.confirm("Удалить источник «${src.label}»?", "Существующие записи останутся в папке встреч.", "Удалить") { return }
+            let _ = a.prefs.sources.try_remove(slot)
+            if a.offset > 0 && a.offset >= a.prefs.sources.len() { a.offset -= 4 }
+            a.hint = "Источник удалён."
+            return
+        }
+        if part == 0 {
+            if !src.enabled && src.identity.is_empty() { a.hint = "Нажмите на карандаш и выберите приложение."; return }
+            if !src.enabled && (std.os.target() is .Windows || (src.app && !is_verified_app(src.identity))) {
+                a.hint = "Для этого источника доступен ручной запуск. Детектор требует проверки."
+                return
+            }
+            if !src.enabled && src.app && (a.demo || !permitted() || Desktop.permission(5, false) != 1) {
+                a.hint = "В разделе «Приватность» разрешите микрофон, звук приложения и детектор звонка."
+                return
+            }
+            a.prefs.sources[slot].enabled = !src.enabled
+            return
+        }
+        if !src.app { a.site_edit = .Some(slot); return }
+    }
+    let src = if id == 46 {
+        let .Some(site) = website(field(120)) else {
+            a.hint = "Укажите домен или HTTPS-адрес. Знак * допустим только в конце после косой черты."
+            return
+        }
+        site
+    } else {
+        let bundle_id = field(-3)
+        if bundle_id.is_empty() { return }
+        Source { label: bundle_id.clone(), app: true, identity: bundle_id }
+    }
+    for i in 0..count {
+        let other = a.prefs.sources[i]
+        if i != slot && src.identity == other.identity && src.path == other.path { a.hint = "Источник уже есть в списке."; return }
+    }
+    if update {
+        let old = a.prefs.sources[slot].clone()
+        if src.identity == old.identity || old.label == "eXpress" { src.label = old.label.clone() }
+        if src.identity == old.identity && src.path == old.path { src.enabled = old.enabled }
+        a.prefs.sources[slot] = src
+        a.hint = "Изменения сохранены."
+    } else {
+        a.prefs.sources.push(src)
+        a.offset = slot / 4 * 4
+        a.hint = "Источник добавлен."
+    }
+    a.site_edit = .None
+}
+
+priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sys.IoError } {
+    a.hint = ""
+    if a.page == 26 {
+        if (id >= 82 && id <= 85) || (id >= 3100 && id < 3205) { identify(mut a, id)?; return }
+        remember_draft(mut a)
+    }
+    if id >= 20 && id <= 25 {
+        if id != a.page { settings_page(mut a, id)? }
+        return
+    }
+    if id == 30 {
+        Desktop.set(102, "Нажмите «Сохранить», чтобы применить изменения.", false)
+        return
+    } else if id == 34 || id == 36 {
+        a.advanced = id == 34
+        Desktop.hide(if a.advanced { 150 } else { 152 }, true)
+        Desktop.hide(if a.advanced { 152 } else { 150 }, false)
+        Desktop.set(102, "", false)
+        return
+    } else if id >= 31 && id <= 33 {
+        Desktop.set(151, "", false)
+        if !save_ai(mut a, id)? {
+            Desktop.set(102, a.hint, false)
+            return
+        }
+    } else if id == 35 {
+        if !a.demo && Desktop.confirm("Удалить сохранённый ключ?", a.prefs.ai.base, "Удалить") {
+            let scratch = Vec.filled<u8>(1,0)
+            if Desktop.secret(2, a.prefs.ai.base, "", mut scratch.items.slice_mut(0,1)) == 0 {
+                a.prefs.keyed = false
+                persist_settings(a)?
+                a.hint = "Ключ удалён."
+            } else { a.hint = "Не удалось удалить ключ." }
+        } else { return }
+    } else if id == 40 {
+        let app = field(-3)
+        if !app.is_empty() { a.prefs.selected_app = app; persist_settings(a)? }
+    } else if id == 45 {
+        Desktop.choices(45, 41, "Добавить сайт…", "Добавить приложение…", a.demo)
+        return
+    } else if id == 9 || id == 10 || (id >= 41 && id <= 47) || (id >= 1000 && id < 1012) {
+        let before = std.json.encode(a.prefs)
+        edit_sources(mut a, id)
+        if id == 46 && a.site_edit.is_some() {
+            Desktop.set(102, a.hint, false)
+            return
+        }
+        if before != std.json.encode(a.prefs) { persist_settings(a)? }
+        settings_page(mut a, 21)?
+        return
+    } else if (id >= 50 && id <= 52) || id == 57 {
+        if !a.demo { let _ = Desktop.permission(if id == 57 { 5 } else { id-49 }, true) }
+        a.hint = "После ответа системы обновите статус. При необходимости перезапустите Tape."
+    } else if id == 58 {
+        if !a.prefs.calendar_match && (a.demo || Desktop.permission(3,false) != 1) {
+            a.hint = "Сначала разрешите Tape чтение календаря."
+        } else {
+            a.prefs.calendar_match = !a.prefs.calendar_match
+            if !a.prefs.calendar_match { a.events.clear(); a.people.clear() }
+            persist_settings(a)?
+        }
+    } else if id == 59 {
+        if a.prefs.voice_match {
+            a.prefs.voice_match = false
+            a.compare_this_call = false
+            a.web.compare = false
+            a.who.hints = Vec.filled<str>(a.who.rows.len(), "")
+        } else if !a.demo && Desktop.confirm("Предлагать имена по голосу?",
+            "Только для встреч с явным согласием всех участников на сравнение голосов. Перед каждой встречей убедитесь в согласии. Tape сравнит реплики локально. Новые профили не создаются.", "Включить") { a.prefs.voice_match = true }
+        persist_settings(a)?
+    } else if id == 80 {
+        if a.prefs.cleanup || (!a.demo && Desktop.confirm("Удалять временные дорожки?",
+            "После проверки MP3 и текстов исходные дорожки следующих записей будут удаляться. Для повторной обработки останется MP3.", "Включить")) {
+            a.prefs.cleanup = !a.prefs.cleanup
+            persist_settings(a)?
+        }
+    } else if id == 81 {
+        a.prefs.review = !a.prefs.review
+        persist_settings(a)?
+    } else if id == 53 {
+        a.prefs.notifications = !a.prefs.notifications
+        if a.prefs.notifications { let _ = Desktop.permission(4, true) }
+        persist_settings(a)?
+    } else if id == 54 {
+        settings_page(mut a, 23)?
+        return
+    } else if id == 55 {
+        let dir = field(-2)
+        if !dir.is_empty() { a.prefs.root = dir; reset_meeting(mut a); persist_settings(a)? }
+    } else if id == 56 {
+        let dir = tape.library.latest(a.prefs.root, true)?
+        if dir.is_empty() { a.hint = "Незавершённых записей нет." }
+        else if Desktop.confirm("Восстановить запись?", "$dir\n\nУбедитесь, что запись уже не идёт.", "Восстановить") {
+            reset_meeting(mut a)
+            a.dir = dir
+            a.page = 24
+            pipeline(mut a, .Encoding, "")
+        }
+    } else {
+        review_action(mut a, id)?
+        if id == 60 || id == 72 || id == 73 {
+            Desktop.set(102, a.hint, false)
+            return
+        }
+    }
+    let page = a.page
+    settings_page(mut a, page)?
+}

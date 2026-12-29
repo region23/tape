@@ -1,0 +1,131 @@
+namespace tape
+
+test "saved settings round-trip without credentials or URL query" {
+    let .Some(site) = website("intra.example/call/*?token=drop") else { assert false; return }
+    let cfg = Settings {
+        root: "/private/test"
+        ai: tape.llm.Config { model: "test", focus: "Риски" }
+        keyed: true
+        sources: [site]
+    }
+    let text = std.json.encode(cfg)
+    assert !text.contains("drop")
+    assert !text.contains("api_key")
+    let read = std.json.decode<Settings>(text)?
+    assert read.keyed && read.ai.focus == "Риски"
+    assert read.sources[0].identity == "https://intra.example"
+    assert read.sources[0].path == "/call"
+}
+
+test "loopback OpenAI fixture retries after an LLM failure without changing the transcript" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-retry")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = tape.library.begin_synthetic(t.path())?
+        tape.library.append_tones(dir, 0, 3200)?
+        tape.library.stop(dir)?
+        let words = "[00:15] Speaker 1 — A \"test\" at C:\\demo\n[00:30] Я — новая строка\n"
+        tape.library.save_transcript(dir, words, "fixture")?
+        let cfg = tape.llm.Config { base: "http://example.invalid", model: "retry", prompt: "Сформируй итоги.", focus: "тест" }
+        let failure = summarize_audio(dir, cfg, "")?
+        assert !failure.error.is_empty()
+        let m = tape.library.read(dir)?
+        assert m.status == "summary_failed" && m.source == "synthetic"
+        assert std.sys.Fs.read_text(std.path.join(dir, m.transcript_file))? == words
+        assert std.sys.Fs.stat(std.path.join(dir, "capture.pcm"))?.len == 12800
+        assert !std.sys.Fs.exists(std.path.join(dir, "summary.md"))?
+        let .Some(port) = std.sys.Env.var("TAPE_LLM_TEST_PORT") else { return }
+        let number = std.num.parse_u64(port)?
+        assert number > 0 && number <= 65535
+        cfg.base = "http://127.0.0.1:$number/v1"
+        assert summarize_audio(dir, cfg, "")?.error.is_empty()
+        assert tape.library.read(dir)?.status == "ready"
+        assert std.sys.Fs.read_text(std.path.join(dir, "summary.md"))? == "# Готово\n"
+        assert std.sys.Fs.read_text(std.path.join(dir, m.transcript_file))? == words
+    }
+}
+
+test "previous settings load with conservative opt ins and automatic review" {
+    let cfg = std.json.decode<Settings>(r#"{"root":"test","keyed":false,"language":"en","automatic":false,"notifications":true,"selected_app":"","sources":[]}"#)?
+    assert !cfg.cleanup && !cfg.voice_match && !cfg.calendar_match && cfg.review
+    assert cfg.language == "en" && cfg.notifications
+}
+
+test "unclustered phrases stay separately editable and clips follow renamed speakers" {
+    let raw = "[00:00:02.321] **Speaker ?**: один\n\n[01:00:04.007] **Speaker ?**: два\n\n[01:00:09.020] **Ирина**: три"
+    let text = separate_unknown(raw)
+    assert !text.contains("**Speaker ?**")
+    assert text.contains("**Фрагмент 00:00:02.321**: один")
+    assert text.contains("**Фрагмент 01:00:04.007**: два")
+    let samples = sample_times([
+        tape.library.Speaker { label: "Фрагмент 00:00:02.321" }
+        tape.library.Speaker { label: "Фрагмент 01:00:04.007" }
+        tape.library.Speaker { label: "Speaker 2", caption: "Ирина" }
+    ], text, 3610000)
+    assert samples[0][0].start_ms == 2321
+    assert samples[1][0].start_ms == 3604007
+    assert samples[2][0].start_ms == 3609020 && samples[2][0].end_ms == 3610000
+    assert line_time("[13:99:98.123] **Не время**: ").is_none()
+    assert line_time("[текст] **Имя**: ").is_none()
+}
+
+test "automatic suggestions require consent and never mutate confirmed identities" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-match")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let rows: Vec<tape.library.Speaker> = [
+            tape.library.Speaker { label: "Speaker 1" }
+            tape.library.Speaker { label: "Микрофон" }
+            tape.library.Speaker { label: "Speaker 2", name: "Анна", confirmed: true }
+            tape.library.Speaker { label: "Фрагмент 00:00:02.321" }
+        ]
+        let absent = match_profiles(t.path(), t.path(), rows, false)
+        assert absent.len() == 4 && absent[0].is_empty()
+        assert std.sys.Fs.list(t.path())?.is_empty()
+        assert rows[2].name == "Анна"
+    }
+}
+
+test "separate hypotheses that start at the same instant remain individually addressable" {
+    let line = "[00:19:00.900] **Speaker ?**: "
+    let raw = "${line}[RU] один\n\n${line}[EN] one"
+    let labels = separate_unknown(raw)
+    assert labels.contains("**Фрагмент 00:19:00.900**: [RU]")
+    assert labels.contains("**Фрагмент 00:19:00.900 · 2**: [EN]")
+}
+
+test "synthetic profile comparison suggests a label without changing the meeting" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-profile-fixture")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let candidate: Vec<tape.library.Speaker> = [tape.library.Speaker { label: "Speaker 1" }]
+        assert match_profiles(t.path(), t.path(), candidate, true)[0].is_empty()
+        let .Some(dir) = std.sys.Env.var("TAPE_SYNTHETIC_PROFILES") else { return }
+        let wav = t.join("remote.wav")?
+        std.sys.Fs.write(wav,std.sys.Fs.read(std.path.join_in(std.path.host_flavor(),dir,"meeting.wav"))?)?
+        let .Some(text) = tape.speech.recognize_with_clips(wav, "en") else { assert false; return }
+        assert text.contains("Speaker 1") && text.contains("Speaker 2")
+        let rows: Vec<tape.library.Speaker> = [
+            tape.library.Speaker { label: "Speaker 1" }
+            tape.library.Speaker { label: "Микрофон" }
+            tape.library.Speaker { label: "Speaker 2", confirmed: true, name: "Подтверждён" }
+        ]
+        let sample = tape.speech.clips(wav, "Speaker 1")[0]
+        let vector = tape.speech.embedding(wav,sample.start_ms,sample.end_ms,true)
+        tape.profiles.save(t.path(), "Синтез", vector, true)?
+        let names = match_profiles(t.path(),t.path(),rows,true)
+        assert names[0] == "Синтез"
+        assert names[1].is_empty() && names[2].is_empty()
+        assert rows[0].name.is_empty() && !rows[0].confirmed
+    }
+}
+
+test "the summary lists only distinct confirmed speakers independently of model output" {
+    let rows: Vec<tape.library.Speaker> = [
+        tape.library.Speaker { label: "Speaker 1", name: "А_Б", confirmed: true }
+        tape.library.Speaker { label: "Speaker 2", name: "Кандидат" }
+        tape.library.Speaker { label: "Speaker 3", name: "А_Б", confirmed: true }
+    ]
+    assert with_speakers("# План",rows) == "# План\n\n**Подтверждённые спикеры** · А\\_Б"
+    assert with_speakers("# План",[]) == "# План"
+}

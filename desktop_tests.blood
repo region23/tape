@@ -1,0 +1,40 @@
+namespace tape
+test "The timer counts captured 16 kHz frames only" {
+    assert timer(15999) == "00:00"
+    assert timer(16000) == "00:01"
+    assert timer(3599 * 16000) == "59:59"
+    assert timer(3661 * 16000) == "1:01:01"
+}
+
+test "The idle and finished cassette stays white while recording and processing have distinct colors" {
+    assert icon_color(.Idle) == 0xffffff
+    assert icon_color(.Ready) == 0xffffff
+    assert icon_color(.Starting) == 0xffffff
+    assert icon_color(.Recording) == 0xee1428
+    assert icon_color(.Paused) == icon_color(.Recording)
+    assert icon_color(.Recognition) == 0x075be6
+    assert icon_color(.Summary) == icon_color(.Recognition)
+    assert icon_color(.Encoding) == icon_color(.Recognition)
+    assert icon_color(.Error) == 0xda6300
+}
+
+test "Instance lock excludes another owner and allows restart with a leftover sentinel" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tape-instance")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let busy = {
+            let .Some(first) = claim_instance(dir.path())? else { assert false; return }
+            defer std.sys.Fs.Lock.release(move first)
+            claim_instance(dir.path())?
+        }
+        match move busy {
+            .Some(second) => {
+                std.sys.Fs.Lock.release(move second)
+                assert false
+            }
+            .None => {}
+        }
+        let .Some(restart) = claim_instance(dir.path())? else { assert false; return }
+        std.sys.Fs.Lock.release(move restart)
+    }
+}

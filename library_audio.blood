@@ -1,0 +1,174 @@
+namespace tape.library
+
+@derive(std.Json, Copy)
+pub struct Stamp {
+    pub size: u64 = 0
+    pub modified_ns: i64 = 0
+    pub dev: u64 = 0
+    pub inode: u64 = 0
+    pub inode_hi: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Audio {
+    pub archive: Stamp
+    pub remote: Stamp
+    pub mic: Stamp = Stamp {}
+    pub raw: Stamp = Stamp {}
+}
+
+priv fn stamp(path: str) -> Stamp needs { std.sys.Fs } fails { std.sys.IoError } {
+    let f = regular(path)?
+    Stamp { size: f.len, modified_ns: f.modified.ns, dev: f.dev, inode: f.inode, inode_hi: f.inode_hi }
+}
+
+priv fn leaf_name(dir: str) -> str fails { std.sys.IoError } {
+    std.path.file_name_in(std.path.host_flavor(), dir) catch { NotFound { .. } => fail invalid(dir) }
+}
+
+priv fn archive_path(dir: str) -> str fails { std.sys.IoError } {
+    let leaf = leaf_name(dir)?
+    joined(dir, "$leaf.mp3")
+}
+
+priv fn audio_files(dir: str, capture: bool) -> Audio needs { std.sys.Fs } fails { std.sys.IoError } {
+    let a = Audio {
+        archive: stamp(archive_path(dir)?)?
+        remote: stamp(joined(dir, "remote.wav"))?
+    }
+    if capture {
+        a.raw = stamp(joined(dir, CAPTURE))?
+        a.mic = stamp(joined(dir, "mic.wav"))?
+    }
+    a
+}
+
+priv fn matches_file(path: str, expected: Stamp) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found = stamp(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return false
+        e => fail e
+    }
+    if expected.size == 0 || found.size != expected.size || found.modified_ns != expected.modified_ns ||
+        found.dev != expected.dev || found.inode != expected.inode || found.inode_hi != expected.inode_hi {
+        fail invalid(path)
+    }
+    true
+}
+
+priv fn checked_archive(dir: str, a: Audio) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let archive = archive_path(dir)?
+    if !matches_file(archive, a.archive)? { fail invalid(archive) }
+    std.sys.Fs.resolve(archive)?
+}
+
+priv fn checked_track(path: str, expected: Stamp, frames: u64) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError }
+{
+    if !matches_file(path, expected)? { return false }
+    if wav_frames(path)? != frames { fail invalid(path) }
+    true
+}
+
+priv fn remove_generated(path: str, expected: Stamp) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if matches_file(path, expected)? { std.sys.Fs.remove(path)? }
+}
+
+/// Call only when the user has enabled cleanup. Legacy meetings have no
+/// provenance information, so leave all of their audio in place.
+pub fn cleanup_audio(dir: str, require_summary: bool) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if !(std.sys.Fs.lstat(dir)?.kind is .Dir) { fail invalid(dir) }
+    let m = read(dir)?
+    let .Some(a) = m.audio else { return }
+    if m.frames == 0 || (m.status != "ready" && (require_summary || m.status != "transcribed")) {
+        fail invalid(dir)
+    }
+    let _ = markdown(joined(dir, m.transcript_file))?
+    if require_summary || m.status == "ready" { let _ = markdown(joined(dir, m.summary_file))? }
+
+    // Validate the entire set before removing the first file. Never touch
+    // a user's import source, a replacement file or any other directory.
+    let remote = joined(dir, "remote.wav")
+    let mic = joined(dir, "mic.wav")
+    let raw = joined(dir, CAPTURE)
+    let has_remote = checked_track(remote, a.remote, m.frames)?
+    let capture = m.source != "import"
+    let has_mic = capture && checked_track(mic, a.mic, m.frames)?
+    let has_raw = capture && matches_file(raw, a.raw)?
+    if has_raw && a.raw.size / FRAME_BYTES != m.frames { fail invalid(raw) }
+    if !has_remote && !has_mic && !has_raw { return }
+    let archive = checked_archive(dir, a)?
+    run_codec(["-xerror", "-f", "mp3", "-i", archive, "-f", "null", "-"])?
+    let _ = checked_archive(dir, a)?
+    if has_remote { remove_generated(remote, a.remote)? }
+    if has_mic { remove_generated(mic, a.mic)? }
+    if has_raw { remove_generated(raw, a.raw)? }
+}
+
+priv fn link_file(source: str, target: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.link_os(std.path.OsPath.from_str(source), std.path.OsPath.from_str(target))?
+}
+
+priv fn decode_track(mut args: Vec<str>, output: str, channel: str, frames: u64) {
+    // At most a couple of samples differ when a user import has a sample
+    // rate other than 16/32 kHz. Keep the ASR timeline and clip offsets.
+    let filter = "${channel}aresample=16000,apad=pad_len=2,atrim=end_sample=$frames"
+    for arg in ["-map", "0:a:0", "-map_metadata", "-1", "-af", filter, "-ac", "1",
+        "-c:a", "pcm_s16le", "-bitexact", output.clone()] { args.push(arg.clone()) }
+}
+
+/// Recreate missing analysis tracks from the exported MP3. Never replace
+/// a pre-existing WAV. A fresh capture keeps left=mic and right=remote.
+pub fn ensure_tracks(dir: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if !(std.sys.Fs.lstat(dir)?.kind is .Dir) { fail invalid(dir) }
+    let m = read(dir)?
+    let capture = m.source != "import"
+    let remote = joined(dir, "remote.wav")
+    let mic = joined(dir, "mic.wav")
+    let .Some(a) = m.audio else {
+        if wav_frames(remote)? != m.frames || (capture && wav_frames(mic)? != m.frames) { fail invalid(dir) }
+        return
+    }
+    let need_remote = !checked_track(remote, a.remote, m.frames)?
+    let need_mic = capture && !checked_track(mic, a.mic, m.frames)?
+    if !need_remote && !need_mic { return }
+    let archive = checked_archive(dir, a)?
+    let (pid, nonce) = std.sys.Fs.temp_seed("decode")
+    let stage = joined(std.sys.Fs.resolve(dir)?, ".decode-$pid-$nonce")
+    std.sys.Fs.create_dir_mode(stage, 448)?
+    defer std.sys.Fs.remove_tree(stage)?
+    let left = joined(stage, "mic.wav")
+    let right = joined(stage, "remote.wav")
+    let args: Vec<str> = ["-xerror", "-f", "mp3", "-i", archive]
+    if need_mic { decode_track(mut args, left, "pan=mono|c0=c0,", m.frames) }
+    if need_remote {
+        decode_track(mut args, right, if capture { "pan=mono|c0=c1," } else { "" }, m.frames)
+    }
+    run_codec(move args)?
+    if (need_mic && wav_frames(left)? != m.frames) || (need_remote && wav_frames(right)? != m.frames) {
+        fail invalid(dir)
+    }
+    let _ = checked_archive(dir, a)?
+    let original_ns = a.remote.modified_ns
+    if need_mic {
+        a.mic = stamp(left)?
+        link_file(left, mic)?
+    }
+    if need_remote {
+        a.remote = stamp(right)?
+        link_file(right, remote) catch {
+            e => {
+                if need_mic { remove_generated(mic, a.mic)? }
+                fail e
+            }
+        }
+    }
+    m.audio = .Some(a.clone())
+    persist(dir, m) catch {
+        e => {
+            if need_remote { remove_generated(remote, a.remote)? }
+            if need_mic { remove_generated(mic, a.mic)? }
+            fail e
+        }
+    }
+    if need_remote { tape.speech.rebind_clips(remote, original_ns) }
+}

@@ -1,0 +1,226 @@
+namespace tape.library
+
+priv fn markdown(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 32_000_000)?
+    let text = bytes.to_str() catch { std.Malformed { .. } => fail invalid(path) }
+    if text.trim().is_empty() { fail invalid(path) }
+    text
+}
+
+// A user may quote another transcript in a fenced Markdown block.
+priv fn fenced(line: str, mut fence: str) -> bool {
+    if !fence.is_empty() {
+        if line.trim().starts_with(fence) { fence = "" }
+        return true
+    }
+    if !line.starts_with("[") {
+        let trimmed = line.trim()
+        if trimmed.starts_with("```") { fence = "```" }
+        else if trimmed.starts_with("~~~") { fence = "~~~" }
+    }
+    !fence.is_empty()
+}
+
+// Only the bold heading following a timestamp belongs to Tape. Text after
+// the colon, including quoted names and Markdown, is always left intact.
+priv fn heading(line: str) -> Option<(u64, u64)> {
+    if !line.starts_with("[") { return .None }
+    let left = (try line.find("] **")).ok()?
+    if left < 5 || left > 20 || !line[1..left].contains(":") { return .None }
+    for i in 1..left {
+        let c = line.byte(i)
+        if !std.text.is_ascii_digit(c) && c != 58 && c != 46 { return .None }
+    }
+    let start = left + 4
+    let end = (try line.find_from("**:", start)).ok()?
+    if line[start..end].contains("*") { return .None }
+    .Some((start, end))
+}
+
+priv fn display(s: Speaker) -> str {
+    if s.caption.is_empty() { return s.label.clone() }
+    s.caption.clone()
+}
+
+priv fn valid_name(name: str) -> bool {
+    if name.len() > 200 || name.contains("*") || name.contains("\\") ||
+        name.contains("[") || name.contains("]") || name.contains("<") || name.contains(">") { return false }
+    for i in 0..name.len() {
+        if name.byte(i) < 32 || name.byte(i) == 127 { return false }
+    }
+    true
+}
+
+priv fn substitute(text: str, changes: Map<str, str>) -> str {
+    let out = ""
+    let first = true
+    let fence = ""
+    for line in text.split("\n") {
+        if !first { out.push("\n") }
+        first = false
+        if !fenced(line, mut fence) && heading(line) is .Some((start, end)) && changes.lookup(line[start..end]) is .Some(name) {
+            out.push(line[0..start])
+            out.push(name)
+            out.push(line[end..line.len()])
+        } else {
+            out.push(line)
+        }
+    }
+    out
+}
+
+/// Apply one review as one revision, keyed by stable ASR labels. A blank
+/// name removes an assignment. A non-empty suggestion needs confirmation.
+pub fn apply_names(dir: str, names: Vec<Speaker>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let m = read(dir)?
+    if m.transcript_file.is_empty() { fail invalid(dir) }
+    if names.is_empty() { return false }
+    let pending: Map<str, str> = Map.new()
+    for s in names {
+        let name = s.name.trim()
+        if pending.contains(s.label) || !valid_name(name) ||
+            (!name.is_empty() && (!s.confirmed || s.label == "Speaker ?")) { fail invalid(dir) }
+        pending.insert(s.label.clone(), name)
+    }
+    let text = markdown(joined(dir, m.transcript_file))?
+    let used: Set<str> = []
+    let previous: Set<str> = []
+    for s in m.speakers {
+        if !used.insert(s.label.clone()) || !previous.insert(display(s)) { fail invalid(dir) }
+    }
+    // Reserve manually added speaker headings too. If two fragments belong
+    // to the same person they must remain individually editable next time.
+    for s in speaker_labels(text) {
+        if !previous.contains(s.label) { let _ = used.insert(s.label.clone()) }
+    }
+    let changes: Map<str, str> = Map.new()
+    let changed = false
+    for s in mut m.speakers {
+        let before = display(s)
+        if pending.remove(s.label) is .Some(name) {
+            if s.name != name || s.confirmed != !name.is_empty() { changed = true }
+            s.confirmed = !name.is_empty()
+            s.name = name
+        }
+        s.caption = ""
+        if s.confirmed && !s.name.is_empty() && s.label != "Speaker ?" && s.name != s.label {
+            if !valid_name(s.name) { fail invalid(dir) }
+            let caption = s.name.clone()
+            if used.contains(caption) {
+                let base = "${s.name} · ${s.label}"
+                caption = base.clone()
+                let n: u64 = 2
+                while used.contains(caption) {
+                    caption = "$base ($n)"
+                    n += 1
+                }
+            }
+            let _ = used.insert(caption.clone())
+            s.caption = caption
+        }
+        let after = display(s)
+        if before != after { changes.insert(before, after) }
+    }
+    if pending.len() != 0 { fail invalid(dir) }
+    if !changed && changes.len() == 0 { return false }
+    let revised = substitute(text, changes)
+    if revised != text {
+        m.transcript_file = publish(dir, "transcript", revised)?
+        m.summary_file = ""
+        m.summary_model = ""
+        m.status = "transcribed"
+    }
+    persist(dir, m)?
+    revised != text
+}
+
+priv fn meeting_title(dir: str, m: Meeting) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !m.title.trim().is_empty() { return m.title.trim() }
+    if m.summary_file.is_empty() || m.status != "ready" { return "" }
+    let text = markdown(joined(dir, m.summary_file))?
+    for line in text.lines() {
+        let first = line.trim()
+        if first.is_empty() { continue }
+        if first.starts_with("# ") { return first[2..first.len()].trim() }
+        if first.starts_with("## ") { return first[3..first.len()].trim() }
+        break
+    }
+    ""
+}
+
+priv fn occupied(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return false
+        e => fail e
+    }
+    true
+}
+
+// Prepare the new archive *inside* the current directory first. If the
+// process stops on either side of the directory rename, a matching MP3
+// always remains available. A leftover hard link costs no extra audio.
+priv fn move_meeting(dir: str, target: str, leaf: str, archive: Stamp) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError }
+{
+    let next = joined(dir, "$leaf.mp3")
+    if occupied(target)? || occupied(next)? { return false }
+    let old = archive_path(dir)?
+    let previous = joined(target, "${leaf_name(dir)?}.mp3")
+    link_file(old, next)?
+    // POSIX rename can replace an empty directory, so reserve the target
+    // exclusively first. Windows refuses to replace an existing directory.
+    let reserve = !(std.os.target() is .Windows)
+    if reserve {
+        std.sys.Fs.create_dir_mode(target, 448) catch {
+            e => {
+                remove_generated(next, archive)?
+                if e.kind is .Exists { return false }
+                fail e
+            }
+        }
+    }
+    std.sys.Fs.rename(dir, target) catch {
+        e => {
+            remove_generated(next, archive)?
+            if reserve { std.sys.Fs.remove(target)? }
+            fail e
+        }
+    }
+    // A failure to remove a redundant link must not return the obsolete path.
+    remove_generated(previous, archive) catch { std.sys.IoError { .. } => return true }
+    true
+}
+
+/// Return the path that must be used for all further processing. Explicit
+/// titles take precedence over a Markdown heading in the current summary.
+pub fn rename_meeting(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !(std.sys.Fs.lstat(dir)?.kind is .Dir) { fail invalid(dir) }
+    let m = read(dir)?
+    let label = slug(meeting_title(dir, m)?)
+    if label.is_empty() { return dir.clone() }
+    if m.frames == 0 || m.status == "recording" || m.status == "stopped" ||
+        m.status == "encoding" || m.status == "importing" || m.status == "import_failed" ||
+        m.offset_seconds < -86400 || m.offset_seconds > 86400 { fail invalid(dir) }
+    let start = std.time.parse_rfc3339(m.start) catch { std.Malformed { .. } => fail invalid(dir) }
+    let local = std.time.format_civil(std.time.at_offset(start, m.offset_seconds), "%F_%H-%M")
+    let base = "${local}_$label"
+    let root = std.path.parent_in(std.path.host_flavor(), dir) catch { NotFound { .. } => fail invalid(dir) }
+    let current = leaf_name(dir)?
+    if current == base { return dir.clone() }
+    if current.starts_with("$base-") {
+        let number = current[base.len()+1..current.len()]
+        let n = std.num.parse_u64(number) ?? 0
+        if n >= 2 && n <= 9999 && number == "$n" { return dir.clone() }
+    }
+    let path = archive_path(dir)?
+    let archive = stamp(path)?
+    if m.audio is .Some(a) { let _ = checked_archive(dir, a)? }
+    for i in 1..=9999 {
+        let suffix = if i == 1 { "" } else { "-$i" }
+        let leaf = "$base$suffix"
+        let target = joined(root, leaf)
+        if std.os.target() is .Windows && target.len() + leaf.len() + 6 >= 260 { fail invalid(dir) }
+        if move_meeting(dir, target, leaf, archive)? { return target }
+    }
+    fail std.sys.IoError { kind: .Exists, path: dir.clone() }
+}

@@ -1,0 +1,577 @@
+// AppKit bindings. Blood owns all layouts, labels, actions, transitions and pixels of the icon.
+#import <AppKit/AppKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
+static NSStatusItem *item;
+static NSPopover *popup;
+static NSWindow *panel;
+static NSView *canvas;
+static NSMutableArray<NSNumber *> *events;
+static NSImage *image;
+
+@interface TapeTarget : NSObject <NSApplicationDelegate, NSTextFieldDelegate>
+@property (weak) NSButton *submit;
+@property (weak) NSButton *cancel;
+@end
+@implementation TapeTarget
+- (void)action:(NSControl *)control { [events addObject:@(control.tag)]; }
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)view doCommandBySelector:(SEL)command {
+    if (command == @selector(insertNewline:) && self.submit) { [self.submit performClick:nil]; return YES; }
+    if (command == @selector(cancelOperation:) && self.cancel) { [self.cancel performClick:nil]; return YES; }
+    return NO;
+}
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
+    if (panel.visible) [panel makeKeyAndOrderFront:nil];
+    else if (!popup.shown) [events addObject:@(1)];
+    return NO;
+}
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    [events addObject:@(-1)];
+    return NSTerminateCancel;
+}
+@end
+static TapeTarget *target;
+
+@interface TapeCanvas : NSView
+@end
+@implementation TapeCanvas
+- (BOOL)isFlipped { return YES; }
+@end
+
+// A shared cell layout keeps the leading symbol and text on the same baseline
+// when the native button changes selection. NSButton handles focus and actions.
+@interface TapeButton : NSButton
+@property NSInteger style;
+@property BOOL hovered;
+@property NSTrackingArea *tracking;
+@end
+@implementation TapeButton
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (self.tracking) [self removeTrackingArea:self.tracking];
+    self.tracking = [[NSTrackingArea alloc] initWithRect:self.bounds
+        options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+        owner:self userInfo:nil];
+    [self addTrackingArea:self.tracking];
+}
+- (void)mouseEntered:(NSEvent *)event { self.hovered = YES; self.needsDisplay = YES; }
+- (void)mouseExited:(NSEvent *)event { self.hovered = NO; self.needsDisplay = YES; }
+- (void)drawRect:(NSRect)dirty {
+    BOOL row = self.style == 7 || self.style == 8;
+    BOOL icon = self.style == 15 || self.style == 24;
+    BOOL accent = self.style == 5 || self.style == 6 || self.style == 8;
+    BOOL over = self.enabled && self.hovered;
+    NSRect rect = self.bounds;
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(rect,.5,.5) xRadius:8 yRadius:8];
+    if (accent) {
+        [(self.style == 5 ? [NSColor colorWithSRGBRed:.94 green:.13 blue:.18 alpha:1] : NSColor.systemBlueColor) setFill];
+        [path fill];
+    } else if (!row && !icon) {
+        [[NSColor.whiteColor colorWithAlphaComponent:.1] setFill];
+        [path fill];
+        [NSColor.separatorColor setStroke];
+        [path stroke];
+    }
+    if (over || self.highlighted) {
+        [[(accent ? NSColor.blackColor : NSColor.labelColor)
+            colorWithAlphaComponent:self.highlighted ? .16 : .07] setFill];
+        [path fill];
+    }
+    NSColor *ink = accent ? NSColor.whiteColor : NSColor.labelColor;
+    if (self.style == 24) {
+        ink = NSColor.whiteColor;
+        [(self.enabled ? NSColor.systemBlueColor : NSColor.disabledControlTextColor) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(rect,5,5)] fill];
+    }
+    if (!self.enabled && self.style != 24) ink = [NSColor.labelColor colorWithAlphaComponent:.42];
+    NSFont *font = [NSFont systemFontOfSize:14 weight:row ? NSFontWeightRegular : NSFontWeightMedium];
+    NSMutableParagraphStyle *format = [NSMutableParagraphStyle new];
+    format.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSDictionary *attrs = @{NSFontAttributeName:font, NSForegroundColorAttributeName:ink,
+        NSParagraphStyleAttributeName:format};
+    NSSize size = [self.title sizeWithAttributes:attrs];
+    CGFloat gap = self.image ? 24 : 0;
+    CGFloat start = row ? 8 : MAX(5,round((rect.size.width - size.width - gap)/2));
+    if (self.image) {
+        NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:row ? 16 : self.style == 15 ? 15 : 12
+            weight:row || self.style == 15 ? NSFontWeightRegular : NSFontWeightSemibold];
+        cfg = [cfg configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithPaletteColors:@[ink]]];
+        NSImage *img = [self.image imageWithSymbolConfiguration:cfg];
+        CGFloat cx = icon ? NSMidX(rect) : start + (row ? 11 : 7);
+        [img drawInRect:NSMakeRect(round(cx-img.size.width/2),round(NSMidY(rect)-img.size.height/2),
+             img.size.width,img.size.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+             fraction:1 respectFlipped:YES hints:nil];
+    }
+    if (!icon) {
+        CGFloat x = row ? 39 : start + gap;
+        [self.title drawInRect:NSMakeRect(x,round(NSMidY(rect)-size.height/2),rect.size.width-x-5,size.height)
+            withAttributes:attrs];
+    }
+}
+@end
+
+@interface TapeGroup : TapeCanvas
+@property NSInteger tag;
+@end
+@implementation TapeGroup
+@synthesize tag;
+- (NSView *)hitTest:(NSPoint)point {
+    NSView *hit = [super hitTest:point];
+    return hit == self ? nil : hit;
+}
+@end
+
+#define TEXT(x) const char *x, size_t x##N
+#define STR(x) [[NSString alloc] initWithBytes:x length:x##N encoding:NSUTF8StringEncoding]
+
+int tape_start(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        events = [NSMutableArray new];
+        target = [TapeTarget new];
+        NSApp.delegate = target;
+        item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+        item.button.target = target;
+        item.button.action = @selector(action:);
+        item.button.tag = 1;
+        item.button.imagePosition = NSImageLeft;
+        item.button.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
+        popup = [NSPopover new];
+        popup.behavior = NSPopoverBehaviorTransient;
+        popup.contentViewController = [NSViewController new];
+        popup.contentViewController.view = [TapeCanvas new];
+        panel = [[NSWindow alloc] initWithContentRect:NSZeroRect styleMask:
+            NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
+            backing:NSBackingStoreBuffered defer:NO];
+        panel.releasedWhenClosed = NO;
+        panel.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;
+        panel.toolbar = [[NSToolbar alloc] initWithIdentifier:@"Tape"];
+        panel.contentView = [TapeCanvas new];
+        NSMenu *bar = [NSMenu new];
+        NSMenuItem *app = [NSMenuItem new], *edit = [NSMenuItem new];
+        [bar addItem:app]; [bar addItem:edit];
+        app.submenu = [[NSMenu alloc] initWithTitle:@"Tape"];
+        [app.submenu addItemWithTitle:@"Выйти из Tape" action:@selector(terminate:) keyEquivalent:@"q"];
+        edit.submenu = [[NSMenu alloc] initWithTitle:@"Правка"];
+        [edit.submenu addItemWithTitle:@"Вырезать" action:@selector(cut:) keyEquivalent:@"x"];
+        [edit.submenu addItemWithTitle:@"Скопировать" action:@selector(copy:) keyEquivalent:@"c"];
+        [edit.submenu addItemWithTitle:@"Вставить" action:@selector(paste:) keyEquivalent:@"v"];
+        [edit.submenu addItemWithTitle:@"Выбрать всё" action:@selector(selectAll:) keyEquivalent:@"a"];
+        NSApp.mainMenu = bar;
+        [NSApp finishLaunching];
+        return item.button.window != nil;
+    }
+}
+
+int tape_poll(int ms) {
+    @autoreleasepool {
+        NSDate *end = [NSDate dateWithTimeIntervalSinceNow:ms/1000.];
+        while (!events.count && end.timeIntervalSinceNow > 0) {
+            NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:end
+                inMode:NSDefaultRunLoopMode dequeue:YES];
+            if (event) [NSApp sendEvent:event];
+            [NSApp updateWindows];
+        }
+        if (!events.count) return 0;
+        int result = events.firstObject.intValue;
+        [events removeObjectAtIndex:0];
+        return result;
+    }
+}
+
+void tape_view(int window, int w, int h, TEXT(title)) {
+    @autoreleasepool {
+        canvas = window ? panel.contentView : popup.contentViewController.view;
+        if (window) [panel makeFirstResponder:nil];
+        canvas.subviews = @[];
+        BOOL resize = !NSEqualSizes(canvas.bounds.size, NSMakeSize(w,h));
+        if (window) {
+            if (resize) [panel setContentSize:NSMakeSize(w,h)];
+            panel.title = STR(title);
+            if (resize) [panel center];
+        } else if (resize) { canvas.frame = NSMakeRect(0,0,w,h); popup.contentSize = NSMakeSize(w,h); }
+    }
+}
+void tape_show(int window) {
+    @autoreleasepool {
+        if (window == -2) { [panel orderOut:nil]; return; }
+        if (window != 0) [popup close];
+        if (window == 1) {
+            [NSApp activateIgnoringOtherApps:YES];
+            [panel makeKeyAndOrderFront:nil];
+            [panel makeFirstResponder:nil];
+        } else if (window == 0 && !popup.isShown) {
+            [NSApp activateIgnoringOtherApps:YES];
+            [popup showRelativeToRect:item.button.bounds ofView:item.button preferredEdge:NSRectEdgeMinY];
+        }
+    }
+}
+bool tape_visible(int window) { return window ? panel.isVisible : popup.isShown; }
+static NSView *find(int tag) {
+    return [panel.contentView viewWithTag:tag] ?: [popup.contentViewController.view viewWithTag:tag];
+}
+// Optional subviews let Blood switch forms without discarding edited fields.
+void tape_group(int tag, bool hidden) {
+    @autoreleasepool {
+        canvas = panel.contentView;
+        if (!tag) return;
+        TapeGroup *g = [[TapeGroup alloc] initWithFrame:canvas.bounds];
+        g.tag = tag;
+        g.hidden = hidden;
+        [canvas addSubview:g];
+        canvas = g;
+    }
+}
+void tape_hide(int tag, bool hidden) {
+    @autoreleasepool {
+        if (hidden) [panel makeFirstResponder:nil];
+        find(tag).hidden = hidden;
+    }
+}
+void tape_enable(int tag, bool enabled, TEXT(reason)) {
+    @autoreleasepool {
+        NSControl *c = (NSControl *)find(tag);
+        c.enabled = enabled;
+        if (reasonN) c.toolTip = STR(reason);
+    }
+}
+void tape_focus(int tag, int submit, int cancel) {
+    @autoreleasepool {
+        target.submit = (NSButton *)find(submit);
+        target.cancel = (NSButton *)find(cancel);
+        [(NSTextField *)find(tag) setDelegate:target];
+        [panel makeFirstResponder:find(tag)];
+    }
+}
+void tape_choices(int tag, int first, TEXT(one), TEXT(two), bool testFirst) {
+    @autoreleasepool {
+        NSMenu *menu = [NSMenu new];
+        NSArray *names = @[STR(one), STR(two)];
+        for (NSInteger i = 0; i < 2; i++) {
+            NSMenuItem *entry = [menu addItemWithTitle:names[i] action:@selector(action:) keyEquivalent:@""];
+            entry.target = target;
+            entry.tag = first+i;
+        }
+        if (testFirst) [menu performActionForItemAtIndex:0];
+        else {
+            NSView *b = find(tag);
+            [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,b.isFlipped ? b.bounds.size.height : 0) inView:b];
+        }
+    }
+}
+void tape_appearance(bool dark) {
+    @autoreleasepool {
+        NSApp.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+        popup.appearance = NSApp.appearance;
+        popup.contentViewController.view.appearance = NSApp.appearance;
+    }
+}
+void tape_control(int type, int tag, int x, int y, int w, int h, TEXT(label), TEXT(value)) {
+    @autoreleasepool {
+        NSString *s = STR(label), *v = STR(value);
+        NSView *view;
+        NSRect r = NSMakeRect(x,y,w,h);
+        if (type <= 3 || type == 20 || type == 22 || type == 23) {
+            NSTextField *f = [NSTextField labelWithString:s];
+            f.font = type == 20 ? [NSFont monospacedDigitSystemFontOfSize:16 weight:NSFontWeightMedium]
+                : type == 22 ? [NSFont systemFontOfSize:20 weight:NSFontWeightBold]
+                : type == 23 ? [NSFont systemFontOfSize:14 weight:NSFontWeightMedium]
+                : [NSFont systemFontOfSize:((CGFloat[]){14,13,17,25})[type]
+                weight:type == 3 ? NSFontWeightBold : type == 2 ? NSFontWeightSemibold : NSFontWeightRegular];
+            if (type == 1) f.alphaValue = .68;
+            if (type == 23) f.textColor = [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
+                BOOL dark = [[appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
+                return dark ? NSColor.systemGreenColor : [NSColor colorWithSRGBRed:0 green:.45 blue:.2 alpha:1];
+            }];
+            BOOL wrap = h > 34;
+            f.maximumNumberOfLines = wrap ? MAX(2,h/16) : 1;
+            f.lineBreakMode = wrap ? NSLineBreakByWordWrapping : NSLineBreakByTruncatingTail;
+            if (!wrap) {
+                CGFloat height = ceil(f.fittingSize.height);
+                r.origin.y += round((h-height)/2);
+                r.size.height = height;
+                if (f.fittingSize.width > w) f.toolTip = s;
+            }
+            r = NSInsetRect(r,-2,0);
+            view = f;
+        } else if ((type >= 4 && type <= 8) || type == 15 || type == 24) {
+            TapeButton *b = [TapeButton buttonWithTitle:s target:target action:@selector(action:)];
+            b.style = type;
+            b.bordered = NO;
+            b.focusRingType = NSFocusRingTypeExterior;
+            if (v.length) b.image = [NSImage imageWithSystemSymbolName:v accessibilityDescription:nil];
+            if (type == 15 || type == 24 || (type == 7 && [s sizeWithAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:14]}].width + 44 > w)) b.toolTip = s;
+            if (type == 8) b.accessibilitySelected = YES;
+            view = b;
+        } else if (type == 9) {
+            NSSwitch *sw = [NSSwitch new];
+            sw.controlSize = NSControlSizeSmall;
+            sw.state = v.boolValue ? NSControlStateValueOn : NSControlStateValueOff;
+            sw.action = @selector(action:); sw.target = target;
+            NSSize fit = sw.fittingSize;
+            r = NSMakeRect(x+w-fit.width,y+round((h-fit.height)/2),fit.width,fit.height);
+            view = sw;
+        } else if (type >= 10 && type <= 12) {
+            NSTextField *f = type == 11 ? [NSSecureTextField new] : type == 12 ? [NSComboBox new] : [NSTextField new];
+            f.placeholderString = s;
+            f.stringValue = v;
+            f.bezelStyle = NSTextFieldRoundedBezel;
+            f.controlSize = NSControlSizeLarge;
+            f.font = [NSFont systemFontOfSize:14];
+            f.cell.scrollable = YES;
+            f.cell.wraps = NO;
+            view = f;
+        } else if (type == 14) {
+            NSColor *color = @{@"red":NSColor.systemRedColor, @"blue":NSColor.systemBlueColor,
+                @"gray":NSColor.systemGrayColor, @"orange":NSColor.systemOrangeColor, @"green":NSColor.systemGreenColor}[v];
+            view = [NSView new];
+            view.wantsLayer = YES;
+            view.layer.backgroundColor = color.CGColor;
+            view.layer.cornerRadius = w / 2.;
+        } else if (type == 16) {
+            NSImageView *iv = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:v accessibilityDescription:nil]];
+            iv.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:17 weight:NSFontWeightRegular];
+            iv.contentTintColor = NSColor.secondaryLabelColor;
+            iv.accessibilityElement = NO;
+            view = iv;
+        } else if (type == 17 || type == 18) {
+            NSBox *box = [NSBox new];
+            box.boxType = NSBoxCustom;
+            box.titlePosition = NSNoTitle;
+            box.borderWidth = type == 17 ? 0 : 1;
+            box.cornerRadius = type == 17 ? 0 : 10;
+            box.borderColor = NSColor.separatorColor;
+            box.fillColor = type == 17 ? [NSColor.blackColor colorWithAlphaComponent:.045]
+                : [NSColor.whiteColor colorWithAlphaComponent:.06];
+            view = box;
+        } else if (type == 19) {
+            NSPopUpButton *b = [NSPopUpButton new];
+            b.target = target;
+            b.action = @selector(action:);
+            b.controlSize = NSControlSizeLarge;
+            b.font = [NSFont systemFontOfSize:14];
+            view = b;
+        } else if (type == 21) {
+            NSScrollView *scroll = [NSTextView scrollableTextView];
+            scroll.hasVerticalScroller = YES;
+            scroll.borderType = NSNoBorder;
+            scroll.wantsLayer = YES;
+            scroll.layer.cornerRadius = 8;
+            scroll.layer.borderWidth = 1;
+            scroll.layer.borderColor = [NSColor colorWithWhite:.5 alpha:.33].CGColor;
+            NSTextView *t = scroll.documentView;
+            t.richText = NO;
+            t.allowsUndo = YES;
+            t.font = [NSFont systemFontOfSize:14];
+            t.textContainerInset = NSMakeSize(6,7);
+            t.string = v;
+            t.accessibilityLabel = s;
+            TapeGroup *group = [[TapeGroup alloc] initWithFrame:r];
+            group.tag = tag;
+            scroll.frame = group.bounds;
+            [group addSubview:scroll];
+            view = group;
+        } else {
+            NSBox *box = [NSBox new];
+            box.boxType = NSBoxSeparator;
+            view = box;
+        }
+        view.frame = r;
+        if ([view isKindOfClass:NSControl.class]) ((NSControl *)view).tag = tag;
+        if (s.length) view.accessibilityLabel = s;
+        [canvas addSubview:view];
+    }
+}
+static NSTextView *editor(NSView *v) {
+    return [(NSScrollView *)v.subviews.firstObject documentView];
+}
+void tape_set(int tag, TEXT(text), bool add) {
+    @autoreleasepool {
+        NSControl *c = (NSControl *)find(tag);
+        if ([c isKindOfClass:NSPopUpButton.class]) {
+            if (add) [(NSPopUpButton *)c addItemWithTitle:STR(text)];
+            else [(NSPopUpButton *)c selectItemAtIndex:STR(text).integerValue];
+        } else if (add && [c isKindOfClass:NSComboBox.class]) {
+            if (textN) [(NSComboBox *)c addItemWithObjectValue:STR(text)];
+            else [(NSComboBox *)c removeAllItems];
+        } else if ([c isKindOfClass:TapeGroup.class]) editor(c).string = STR(text);
+        else if (!add) {
+            c.stringValue = STR(text);
+            if ([c isKindOfClass:NSTextField.class] && ![(NSTextField *)c isEditable]) {
+                c.accessibilityLabel = STR(text);
+                c.toolTip = STR(text);
+            }
+        }
+    }
+}
+size_t tape_get(int tag, char *out, size_t n) {
+    @autoreleasepool {
+        NSString *s;
+        if (tag < 0) {
+            NSOpenPanel *p = NSOpenPanel.openPanel;
+            p.canChooseDirectories = tag == -2; p.canChooseFiles = !p.canChooseDirectories;
+            if (tag == -3) { p.allowedContentTypes = @[UTTypeApplicationBundle]; p.directoryURL = [NSURL fileURLWithPath:@"/Applications"]; }
+            else if (tag == -1) p.allowedContentTypes = @[UTTypeAudio];
+            [NSApp activateIgnoringOtherApps:YES];
+            if ([p runModal] != NSModalResponseOK) return 0;
+            s = tag == -3 ? [NSBundle bundleWithURL:p.URL].bundleIdentifier : p.URL.path;
+        } else {
+            NSView *c = find(tag);
+            if ([c isKindOfClass:NSPopUpButton.class]) s = @([(NSPopUpButton *)c indexOfSelectedItem]).stringValue;
+            else if ([c isKindOfClass:TapeGroup.class]) s = editor(c).string;
+            else s = [(NSControl *)c stringValue];
+        }
+        if (!s || ![s getCString:out maxLength:n encoding:NSUTF8StringEncoding]) return 0;
+        return [s lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    }
+}
+size_t tape_app_name(TEXT(bundle), char *out, size_t n) {
+    @autoreleasepool {
+        NSURL *url = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:STR(bundle)];
+        if (!url) return 0;
+        NSString *s = [[NSFileManager.defaultManager displayNameAtPath:url.path] stringByDeletingPathExtension];
+        if (![s getCString:out maxLength:n encoding:NSUTF8StringEncoding]) return 0;
+        return [s lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    }
+}
+void tape_open(TEXT(path)) {
+    @autoreleasepool { [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:STR(path)]]; }
+}
+bool tape_confirm(TEXT(title), TEXT(detail), TEXT(yes)) {
+    @autoreleasepool {
+        NSAlert *a = [NSAlert new];
+        a.messageText = STR(title); a.informativeText = STR(detail);
+        [a addButtonWithTitle:@"Отмена"]; [a addButtonWithTitle:STR(yes)];
+        [NSApp activateIgnoringOtherApps:YES];
+        return [a runModal] == NSAlertSecondButtonReturn;
+    }
+}
+bool tape_reduce(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
+void tape_ink(int color, double alpha) {
+    @autoreleasepool {
+        [[NSColor colorWithSRGBRed:((color>>16)&255)/255. green:((color>>8)&255)/255. blue:(color&255)/255. alpha:alpha] set];
+    }
+}
+void tape_canvas(double w, double h, int color) {
+    @autoreleasepool {
+        image = [[NSImage alloc] initWithSize:NSMakeSize(w,h)];
+        [image lockFocus];
+        tape_ink(color,1);
+    }
+}
+void tape_draw(int op, double x, double y, double w, double h, double r) {
+    @autoreleasepool {
+        NSBezierPath *path;
+        if (op == 2 || op == 3) {
+            path = [NSBezierPath new];
+            [path moveToPoint:NSMakePoint(x,y)]; [path lineToPoint:NSMakePoint(w,h)];
+            path.lineWidth = r; path.lineCapStyle = NSLineCapStyleRound;
+        } else path = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x,y,w,h) xRadius:r yRadius:r];
+        [NSGraphicsContext saveGraphicsState];
+        if (op == 1 || op == 3) NSGraphicsContext.currentContext.compositingOperation = NSCompositingOperationClear;
+        if (op == 2 || op == 3) [path stroke]; else [path fill];
+        [NSGraphicsContext restoreGraphicsState];
+    }
+}
+void tape_present(TEXT(timer), TEXT(tip)) {
+    @autoreleasepool {
+        [image unlockFocus];
+        item.button.image = image;
+        item.button.title = STR(timer);
+        item.button.toolTip = STR(tip);
+        item.button.accessibilityLabel = STR(tip);
+    }
+}
+
+// Enforce the geometry of the visible form, including intrinsic switch widths.
+// Group containers themselves can overlap, their controls must not.
+static void collectControls(NSView *view, NSMutableArray *controls) {
+    for (NSView *child in view.subviews) {
+        if (child.hidden) continue;
+        if ([child isKindOfClass:TapeGroup.class]) collectControls(child,controls);
+        else if ([child isKindOfClass:NSControl.class] || [child isKindOfClass:NSScrollView.class]) [controls addObject:child];
+    }
+}
+static BOOL fits(NSView *view) {
+    NSMutableArray *controls = [NSMutableArray new];
+    collectControls(view,controls);
+    NSMutableArray<NSValue *> *frames = [NSMutableArray new];
+    for (NSView *c in controls) {
+        NSRect frame = [c convertRect:c.bounds toView:view];
+        if (!NSContainsRect(view.bounds,frame)) { NSLog(@"Control outside bounds %@",NSStringFromRect(frame)); return NO; }
+        for (NSValue *value in frames) {
+            NSRect overlap = NSIntersectionRect(frame,value.rectValue);
+            if (overlap.size.width > 2 && overlap.size.height > 2) {
+                NSLog(@"Overlapping controls %@ and %@", NSStringFromRect(frame),NSStringFromRect(value.rectValue));
+                return NO;
+            }
+        }
+        [frames addObject:[NSValue valueWithRect:frame]];
+    }
+    return YES;
+}
+// Inspect only Tape's own views in --smoke. Never capture the desktop.
+size_t tape_snapshot(int which, char *out, size_t cap) {
+    @autoreleasepool {
+        NSView *view = which == 0 ? popup.contentViewController.view : which == 3 ? panel.contentView.superview : panel.contentView;
+        if (which <= 1 && !fits(view)) return 0;
+        NSBitmapImageRep *rep;
+        if (which == 2) rep = [NSBitmapImageRep imageRepWithData:image.TIFFRepresentation];
+        else if (which == 4) {
+            // Sample the status image at its native size, including wider stage marks.
+            const int backgrounds[] = {0x8bc5ef,0x457db9,0x075be6,0xe1ecf5,0x202129,0x888888};
+            const int count = sizeof(backgrounds)/sizeof(backgrounds[0]);
+            NSImage *sample = [[NSImage alloc] initWithSize:NSMakeSize(58*count,28)];
+            [sample lockFocus];
+            for (int i=0; i<count; i++) {
+                tape_ink(backgrounds[i],1);
+                NSRectFill(NSMakeRect(i*58,0,58,28));
+                NSPoint origin = NSMakePoint(i*58+round((58-image.size.width)/2),5);
+                [image drawAtPoint:origin fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1];
+            }
+            [sample unlockFocus];
+            rep = [NSBitmapImageRep imageRepWithData:sample.TIFFRepresentation];
+        }
+        else {
+            rep = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+            [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
+            // The window's material is not part of its transparent content view.
+            [NSGraphicsContext saveGraphicsState];
+            NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+            [view.effectiveAppearance performAsCurrentDrawingAppearance:^{
+                [NSColor.windowBackgroundColor setFill];
+                NSRectFillUsingOperation(NSMakeRect(0, 0, rep.pixelsWide, rep.pixelsHigh), NSCompositingOperationDestinationOver);
+            }];
+            [NSGraphicsContext restoreGraphicsState];
+        }
+        NSData *data = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        if (data.length > cap) return 0;
+        [data getBytes:out length:data.length];
+        return data.length;
+    }
+}
+
+// Smoke tests dispatch through the actual button/target bindings, without
+// accessibility permissions or screen automation.
+bool tape_edit_command(bool submit) {
+    @autoreleasepool {
+        NSResponder *r = panel.firstResponder;
+        if (![r isKindOfClass:NSTextView.class]) return false;
+        [r doCommandBySelector:submit ? @selector(insertNewline:) : @selector(cancelOperation:)];
+        return true;
+    }
+}
+bool tape_click(int tag) {
+    @autoreleasepool {
+        NSView *view = tag == 1 ? item.button : find(tag);
+        if (![view isKindOfClass:NSButton.class] || ![(NSButton *)view isEnabled] || view.hiddenOrHasHiddenAncestor) return false;
+        if (tag != 1) {
+            NSView *root = view.window.contentView;
+            NSPoint p = [view convertPoint:NSMakePoint(NSMidX(view.bounds),NSMidY(view.bounds)) toView:root.superview];
+            if ([root hitTest:p] != view) { NSLog(@"Unreachable control %d",tag); return false; }
+        }
+        [(NSButton *)view performClick:nil];
+        return true;
+    }
+}

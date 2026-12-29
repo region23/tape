@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Tape · Встреча во вкладке",
+  "description": "Передаёт Tape звук одной выбранной вкладки и микрофона после подтверждения подключения к встрече.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwoUSwyQPdN9wmN+G0tPNJZTbQxezUOH3t1SQh7Vw1oSHZ1w+YaVS85PdbZckFS1bCJDKjYrFcvLXxNYfAoIezZwMcZomGHEuUEGjgwuYWHcdFATlTsSa3U/8/2mL8q3odh01SS2ZM5NOO7L0vXagFiKEcDOJvywnZ3F0hYHdyp4gbw14GB8NIoj62Jvuc1QB8fkap1jEvhtoFpoGRmyfrNc1ANNdrvkGPrqmQNxDFcgEGIIMB0AYUvi/GS3k5O0iUMQ0+3OnhDnwrC3DbR/Tcu1U4Jqu0MT2auEZLID1pR2C8L4g9PLRVdIsfUMblA61uqfrLlbgfiiqsbZG9v4LnwIDAQAB",
+  "permissions": ["activeTab", "scripting", "tabCapture", "nativeMessaging"],
+  "action": { "default_title": "Выбрать вкладку для Tape" },
+  "background": { "service_worker": "action.js" }
+}

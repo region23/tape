@@ -1,0 +1,340 @@
+namespace tape.speech
+
+// TinyASR API 10. Only the model adapter sees PCM. It is not given the
+// meeting path or name, calendar, settings, keys or transcript files.
+@derive(std.Json)
+priv struct Word {
+    text: str
+    start: f64
+    end: f64
+    join: bool = false
+}
+
+@derive(std.Json, Copy)
+priv struct Turn {
+    start: f64
+    end: f64
+    speaker: u64
+}
+
+pub fn bundle_runtime(executable: str) -> Option<str> {
+    let bin = (try std.path.parent_in(std.path.host_flavor(), executable)).ok()?
+    if std.os.target() is .Windows { return .Some(std.path.join_in(std.path.host_flavor(), bin, ".speech")) }
+    if !bin.ends_with(".app/Contents/MacOS") { return .None }
+    let contents = (try std.path.parent_in(std.path.host_flavor(), bin)).ok()?
+    .Some(std.path.join_in(std.path.host_flavor(), contents, "Resources/.speech"))
+}
+
+priv fn runtime() -> str needs { std.sys.Env } {
+    std.sys.Env.var("TAPE_SPEECH_DIR") ?? ".speech"
+}
+
+priv fn pcm16(h: [u8], size: u64) -> bool {
+    h.len() == 44 && size > 44 && size % 2 == 0 &&
+    std.bytes.load_u32_le(h, 0) == 0x46464952 &&
+    std.bytes.load_u32_le(h, 8) == 0x45564157 &&
+    std.bytes.load_u32_le(h, 12) == 0x20746d66 &&
+    std.bytes.load_u32_le(h, 16) == 16 &&
+    std.bytes.load_u16_le(h, 20) == 1 &&
+    std.bytes.load_u16_le(h, 22) == 1 &&
+    std.bytes.load_u32_le(h, 24) == 16000 &&
+    std.bytes.load_u16_le(h, 34) == 16 &&
+    std.bytes.load_u32_le(h, 36) == 0x61746164 &&
+    std.bytes.load_u32_le(h, 40).to_u64() == size - 44
+}
+
+// Feed the standard WAV produced by Tape a few seconds at a time.
+// The process API captures stdout as it writes, avoiding pipe deadlock.
+priv fn infer(wav: str, move cmd: std.sys.Command, from_ms: u64, until_ms: u64, sherpa: bool) -> Option<str>
+needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(wav, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let info = std.sys.Fs.stat_fd(fd)?
+    if info.kind != .File || info.len <= 44 { return .None }
+    let h = std.sys.Fs.read_exact_at(fd, 0, 44)?
+    if !pcm16(h, info.len) || from_ms > (info.len - 44) / 32 { return .None }
+    let at = 44 + 32 * from_ms
+    let finish = if until_ms == 0 || until_ms > (info.len - 44) / 32 { info.len } else { 44 + 32 * until_ms }
+    if at >= finish { return .None }
+    if sherpa {
+        let n = (finish - at) / 2
+        if n > 16000 * 3600 || (until_ms != 0 && n < 32000) { return .None }
+        cmd.args.push("$n")
+    }
+    // The Windows ONNX Runtime uses OS environment paths when it loads
+    // providers. Leave those available to the bundled Windows helpers.
+    if !(std.os.target() is .Windows) { cmd.env = .Some([]) }
+    let child = std.sys.spawn_stdin(cmd)?
+    while at < finish {
+        let n = std.num.min(finish - at, 131072)
+        let block = std.sys.Fs.read_exact_at(fd, at, n) catch {
+            e => {
+                child.abort()
+                fail e
+            }
+        }
+        child.write_all(block) catch {
+            e => {
+                child.abort()
+                fail e
+            }
+        }
+        at += n
+    }
+    let output = child.close()?
+    if output.status != .Code(0) || output.timed_out { return .None }
+    .Some(output.stdout)
+}
+
+priv fn clock_part(value: u64) -> str {
+    if value < 10 { "0$value" } else { "$value" }
+}
+
+priv fn timestamp(seconds: f64) -> str {
+    let ms = (seconds * 1000.0 + 0.5).to_u64()
+    let h = clock_part(ms / 3600000)
+    let m = clock_part(ms / 60000 % 60)
+    let s = clock_part(ms / 1000 % 60)
+    let frac = (ms % 1000) / 100
+    "$h:$m:$s.$frac${clock_part(ms % 100)}"
+}
+
+// Sherpa returns sorted turns with possible overlap. A non-unique or
+// uncovered midpoint is not sufficient evidence to identify a voice.
+priv fn label(turns: Vec<Turn>, at: f64, mut cursor: u64) -> str {
+    if turns.is_empty() { return "Speaker ?" }
+    while cursor < turns.len() && turns[cursor].end <= at { cursor += 1 }
+    let id: Option<u64> = .None
+    for i in cursor..turns.len() {
+        let t = turns[i]
+        if t.start > at { break }
+        if t.end <= at { continue }
+        if id is .Some(previous) && t.speaker != previous { return "Speaker ?" }
+        id = .Some(t.speaker)
+    }
+    if id is .Some(n) { "Speaker ${n + 1}" } else { "Speaker ?" }
+}
+
+priv fn render(json: str, turns: Vec<Turn>, owner: bool, tag: str = "") -> Option<str> {
+    let out = ""
+    let who = ""
+    let beginning: f64 = 0.0
+    let last: f64 = 0.0
+    let cursor: u64 = 0
+    let sentence = false
+    for line in json.lines() {
+        if line.is_empty() { continue }
+        let words = (try std.json.decode<Vec<Word>>(line)).ok()?
+        for w in words {
+            if w.start < 0.0 || w.end < w.start || w.end > 150000.0 { return .None }
+            let content = w.text.replace("\n", " ").replace("\r", " ").trim()
+            if content.is_empty() { continue }
+            let person = if owner { "Микрофон" } else { label(turns, (w.start + w.end) * 0.5, mut cursor) }
+            if person != who || sentence || w.start - last >= 1.0 || w.start - beginning >= 15.0 {
+                if !out.is_empty() { out.push("\n\n") }
+                who = person
+                beginning = w.start
+                out.push("[${timestamp(beginning)}] **$who**: $tag")
+            } else if !w.join {
+                out.push(" ")
+            }
+            out.push(content)
+            last = w.end
+            sentence = content.ends_with(".") || content.ends_with("!") || content.ends_with("?")
+        }
+    }
+    .Some(out)
+}
+
+priv fn diarize_block(wav: str, dir: str, start_ms: u64, end_ms: u64) -> Vec<Turn> needs { std.sys.Process, std.sys.Fs } {
+    let bin = std.path.join_in(std.path.host_flavor(), dir, if std.os.target() is .Windows { "tape-speakers.exe" } else { "tape-speakers" })
+    if !(std.sys.Fs.exists(bin) ?? false) { return [] }
+    let cmd = std.sys.command(bin)
+    cmd.args = [std.path.join_in(std.path.host_flavor(), dir, "segment.onnx"), std.path.join_in(std.path.host_flavor(), dir, "speaker.onnx")]
+    let .Some(raw) = (infer(wav, move cmd, start_ms, end_ms, true) ?? .None) else { return [] }
+    let turns = std.json.decode<Vec<Turn>>(raw) ?? []
+    // Cluster numbers start at arbitrary values. Number anonymous speakers
+    // by first appearance for consistent labels, never by invitation order.
+    let ids: Map<u64, u64> = Map.new()
+    for t in mut turns {
+        if t.start < 0.0 || t.end < t.start || t.end > 3601.0 { return [] }
+        if !ids.contains(t.speaker) {
+            let index = ids.len()
+            ids.insert(t.speaker, index)
+        }
+        t.speaker = ids.get(t.speaker) ?? 0
+    }
+    turns
+}
+
+// Never use a local cluster number from a different inference window as
+// evidence of identity. Names can be confirmed across blocks by the reviewer.
+priv fn append_block(mut turns: Vec<Turn>, block: Vec<Turn>, offset: u64, first_id: u64) -> u64 {
+    let next = first_id
+    let seconds = offset.to_f64() / 1000.0
+    for t in block {
+        let id = first_id + t.speaker
+        turns.push(Turn { start: seconds + t.start, end: seconds + t.end, speaker: id })
+        next = std.num.max(next, id + 1)
+    }
+    next
+}
+
+priv fn diarize(wav: str, dir: str) -> Vec<Turn> needs { std.sys.Process, std.sys.Fs } {
+    let .Ok(info) = try std.sys.Fs.lstat(wav) else { return [] }
+    if info.len <= 44 { return [] }
+    let duration = (info.len - 44 + 31) / 32
+    if duration <= 3600000 { return diarize_block(wav, dir, 0, 0) }
+    // Balance the windows rather than leaving a very short last window.
+    let count = (duration + 1799999) / 1800000
+    let turns: Vec<Turn> = []
+    let next: u64 = 0
+    for i in 0..count {
+        let start = duration * i / count
+        let block = diarize_block(wav, dir, start, duration * (i+1) / count)
+        next = append_block(mut turns, block, start, next)
+    }
+    turns
+}
+
+priv fn decode_track(dir: str, wav: str, language: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let cmd = std.sys.command(std.path.join_in(std.path.host_flavor(), dir, if std.os.target() is .Windows { "tape-asr.exe" } else { "tape-asr" }))
+    cmd.args = [std.path.join_in(std.path.host_flavor(), dir, "en-ru-uk.tzf"), std.path.join_in(std.path.host_flavor(), dir, "silero_vad.onnx"), language.clone()]
+    infer(wav, move cmd, 0, 0, false) ?? .None
+}
+
+/// .None means processing failed. A successful silent channel is .Some("").
+priv fn analyze(wav: str, language: str, owner: bool, cache_clips: bool) -> Option<str>
+needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let mixed = language == "ru+en"
+    if !mixed && language != "ru" && language != "en" && language != "uk" { return .None }
+    let dir = runtime()
+    // TinyASR accepts a single language per file. Keep both hypotheses
+    // visibly tagged when the user explicitly requests a bilingual pass.
+    let first = decode_track(dir, wav, if mixed { "ru" } else { language.clone() })?
+    let second = if mixed { decode_track(dir, wav, "en")? } else { "" }
+    let silent = first.trim().is_empty() && second.trim().is_empty()
+    let turns = if owner || silent { [] } else { diarize(wav, dir) }
+    let body = if mixed {
+        merge(render(first, turns, owner, "[RU] ")?, render(second, turns, owner, "[EN] ")?)
+    } else {
+        render(first, turns, owner)?
+    }
+    if cache_clips && !owner {
+        // This is an optional cache. A read-only folder must not discard text.
+        save_index(wav, turns) catch { std.sys.IoError { .. } => return .Some(body) }
+    }
+    .Some(body)
+}
+
+pub fn recognize(wav: str, language: str, owner: bool) -> Option<str>
+needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    analyze(wav, language, owner, false)
+}
+
+/// Called for the remote track in Tape's own library. Store only anonymous
+/// turn boundaries for instant preview. Never save an embedding here.
+pub fn recognize_with_clips(wav: str, language: str) -> Option<str>
+needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    analyze(wav, language, false, true)
+}
+
+@derive(std.Json)
+priv struct Index {
+    size: u64
+    modified_ns: i64
+    turns: Vec<Turn>
+}
+
+priv fn save_index(wav: str, turns: Vec<Turn>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let info = std.sys.Fs.lstat(wav)?
+    let index = Index { size: info.len, modified_ns: info.modified.ns, turns: turns.clone() }
+    std.sys.write_text("${wav}.clips.json", std.json.encode(index))?
+}
+
+// Called only after library verifies the export and restores the original
+// sample count. Do not revive an unrelated or previously stale index.
+pub fn rebind_clips(wav: str, original_ns: i64) needs { std.sys.Fs } {
+    let .Ok(info) = try std.sys.Fs.lstat(wav) else { return }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow("${wav}.clips.json", 8388608) else { return }
+    let .Ok(raw) = try bytes.to_str() else { return }
+    let .Ok(index) = try std.json.decode<Index>(raw) else { return }
+    if index.size == info.len && index.modified_ns == original_ns {
+        save_index(wav, index.turns) catch { std.sys.IoError { .. } => return }
+    }
+}
+
+priv fn cached(wav: str) -> Option<Vec<Turn>> needs { std.sys.Fs } {
+    let info = (try std.sys.Fs.lstat(wav)).ok()?
+    let bytes = (try std.sys.Fs.read_regular_bounded_nofollow("${wav}.clips.json", 8388608)).ok()?
+    let raw = (try bytes.to_str()).ok()?
+    let index = (try std.json.decode<Index>(raw)).ok()?
+    if info.kind != .File || index.size != info.len || index.modified_ns != info.modified.ns { return .None }
+    let previous: f64 = 0.0
+    for t in index.turns {
+        if t.speaker >= index.turns.len() || t.start < previous || t.end < t.start || t.end > info.len.to_f64() / 32000.0 + 1.0 {
+            return .None
+        }
+        previous = t.start
+    }
+    .Some(index.turns)
+}
+
+@derive(Copy)
+pub struct Clip {
+    pub start_ms: u64
+    pub end_ms: u64
+}
+
+priv fn excerpts(turns: Vec<Turn>, speaker: str) -> Vec<Clip> {
+    let result: Vec<Clip> = []
+    let previous_end = 0.0
+    for i in 0..turns.len() {
+        let t = turns[i]
+        let overlap = previous_end > t.start || (i + 1 < turns.len() && turns[i + 1].start < t.end)
+        previous_end = std.num.max(previous_end, t.end)
+        if overlap || t.end - t.start < 2.0 || "Speaker ${t.speaker + 1}" != speaker { continue }
+        let start = (t.start * 1000.0 + 0.99999).to_u64()
+        let end = std.num.min(start + 8000, (t.end * 1000.0).to_u64())
+        if end - start >= 2000 {
+            result.push(Clip { start_ms: start, end_ms: end })
+            if result.len() >= 3 { break }
+        }
+    }
+    result
+}
+
+/// Up to three non-overlapping 2–8 second candidate clips. The intervals
+/// are estimates from segmentation. Require manual review before naming.
+/// Refuse stale labels after audio edits. Never re-run diarization on the
+/// UI thread or silently replace a previously confirmed voice.
+pub fn clips(wav: str, speaker: str) -> Vec<Clip> needs { std.sys.Fs } {
+    if !speaker.starts_with("Speaker ") || speaker == "Speaker ?" { return [] }
+    excerpts(cached(wav) ?? [], speaker)
+}
+
+/// A consent flag is required even for an in-memory embedding. Call only
+/// for an isolated, user-confirmed excerpt. No disk storage here.
+pub fn embedding(wav: str, start_ms: u64, end_ms: u64, consent: bool) -> Vec<f64>
+needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if !consent || end_ms < start_ms || end_ms - start_ms < 2000 || end_ms - start_ms > 30000 { return [] }
+    let dir = runtime()
+    let cmd = std.sys.command(std.path.join_in(std.path.host_flavor(), dir, if std.os.target() is .Windows { "tape-speakers.exe" } else { "tape-speakers" }))
+    cmd.args = [std.path.join_in(std.path.host_flavor(), dir, "speaker.onnx")]
+    let .Some(raw) = (infer(wav, move cmd, start_ms, end_ms, true) ?? .None) else { return [] }
+    std.json.decode<Vec<f64>>(raw) ?? []
+}
+
+/// Tape's 32-bit WAV size limit keeps timestamps below 38 hours.
+/// Fixed-width timestamps sort in chronological order across tracks.
+pub fn merge(local: str, remote: str) -> str {
+    let rows: Vec<str> = []
+    for line in local.lines() {
+        if !line.is_empty() { rows.push(line.clone()) }
+    }
+    for line in remote.lines() {
+        if !line.is_empty() { rows.push(line.clone()) }
+    }
+    rows.sort()
+    std.text.join(rows, "\n\n")
+}

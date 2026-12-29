@@ -1,0 +1,338 @@
+namespace tape.library
+
+priv fn name_speaker(dir: str, label: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = apply_names(dir, [Speaker { label: label.clone(), name: name.trim(), confirmed: true }])?
+}
+
+test "library uses local time, safe Unicode names and exclusive directories" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { std.sys.Clock.Fixed } {
+            let a = begin(t.path(), "  .. План \\ AI <<../Z:\n *\t?")?
+            let b = begin(t.path(), "План AI Z")?
+            assert a.ends_with("1970-01-01_00-00_План-AI-Z")
+            assert b.ends_with("1970-01-01_00-00_План-AI-Z-2")
+            assert read(a)?.status == "recording"
+            assert latest(t.path(), false)? == b
+            assert latest(t.path(), true)? == ""
+        }
+    }
+}
+
+test "capture seals aligned frames and refuses mismatched or late input" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-capture")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = begin(t.path(), "")?
+        assert (try append(dir, b"x", b"xx")).is_err()
+        append(dir, b"aaAA", b"bbBB")?
+        let raw = joined(dir, CAPTURE)
+        assert std.sys.Fs.read_text(raw)? == "aabbAABB"
+        assert latest(t.path(), true)? == dir
+        assert (try append_tones(dir, 1, 100)).is_err()
+        append_tones(dir, 2, 15998)?
+        stop(dir)?
+        assert read(dir)?.frames == SAMPLE_RATE
+        assert (try append_tones(dir, 16000, 1)).is_err()
+    }
+}
+
+test "fixtures loop independently and maintain offsets" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-fixtures")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = begin(t.path(), "")?
+        let a = t.join("a.pcm")?
+        let b = t.join("b.pcm")?
+        std.sys.write_text(a, "AaBb")?
+        std.sys.write_text(b, "CcDdEe")?
+        append_fixture(dir, 0, 3, a, b)?
+        append_fixture(dir, 3, 2, a, b)?
+        let raw = joined(dir, CAPTURE)
+        assert std.sys.Fs.read_text(raw)? == "AaCcBbDdAaEeBbCcAaDd"
+    }
+}
+
+@target(os: "macos")
+test "crash recovery ignores torn frames and verifies a real VBR MP3 and import" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-codec")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = begin(t.path(), "Звонок")?
+        append_tones(dir, 0, SAMPLE_RATE)?
+        let raw = joined(dir, CAPTURE)
+        let fd = std.sys.Fs.open(raw, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, b"xx")?
+        let found = latest(t.path(), true)?
+        assert found == dir
+        finalize(found)?
+        assert latest(t.path(), true)? == ""
+        assert read(dir)?.status == "encoded"
+        assert read(dir)?.frames == SAMPLE_RATE
+        let a = std.sys.Fs.read(joined(dir, "mic.wav"))?
+        let b = std.sys.Fs.read(joined(dir, "remote.wav"))?
+        assert a != b
+        assert a.len() == 32044
+        assert b.len() == a.len()
+        assert std.sys.Fs.stat(raw)?.len == 64002
+        let stem = std.path.file_name_in(std.path.host_flavor(), dir)?
+        let file = joined(dir, "$stem.mp3")
+        let imported = import_audio(t.path(), file)?
+        assert read(imported)?.source == "import"
+        assert !std.sys.Fs.exists(joined(imported, "mic.wav"))?
+        assert read(imported)?.frames == SAMPLE_RATE
+    }
+}
+
+test "retries preserve edited Markdown and speaker names require confirmation" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-edits")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = begin(t.path(), "")?
+        append_tones(dir, 0, 100)?
+        stop(dir)?
+        let text = "[00:00:01.260] **Микрофон**: Тест\n\n[00:00:03.260] **Speaker 1**: да\n[00:00:04.500] **Speaker 1**: верно"
+        save_transcript(dir, text, "asr-fixture")?
+        link_event(dir, "event-1", "Тестовая встреча")?
+        assert read(dir)?.speakers.len() == 2
+        assert !read(dir)?.speakers[1].confirmed
+        assert (try name_speaker(dir, "Speaker 2", "Анна")).is_err()
+        name_speaker(dir, "Speaker 1", "Анна")?
+        status(dir, "summary_failed")?
+        let transcript = joined(dir, "transcript.md")
+        assert std.sys.Fs.read_text(transcript)? == text
+        save_summary(dir, "Первый итог", "fixture")?
+        let summary = joined(dir, "summary.md")
+        std.sys.write_text(summary, "Исправлено вручную")?
+        save_summary(dir, "Второй итог", "fixture2")?
+        assert std.sys.Fs.read_text(summary)? == "Исправлено вручную"
+        let m = read(dir)?
+        assert m.speakers[1].name == "Анна" && m.speakers[1].confirmed
+        assert m.calendar_event == "event-1"
+        assert m.summary_file == "summary-2.md"
+        assert m.summary_model == "fixture2"
+        assert m.status == "ready"
+        std.sys.write_text(transcript, "Мои правки")?
+        save_transcript(dir, text, "asr-fixture2")?
+        assert std.sys.Fs.read_text(transcript)? == "Мои правки"
+        assert read(dir)?.transcript_file == "transcript-3.md"
+        assert !read(dir)?.speakers[1].confirmed
+    }
+}
+
+test "recovery skips corrupt metadata and file names cannot escape a meeting" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-recover")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let good = begin(t.path(), "One")?
+        append_tones(good, 0, 100)?
+        let bad = begin(t.path(), "Two")?
+        append_tones(bad, 0, 100)?
+        let m = read(bad)?
+        m.transcript_file = "../transcript.md"
+        persist(bad, m)?
+        assert (try read(bad)).is_err()
+        assert latest(t.path(), true)? == good
+        std.sys.write_text(joined(bad, "meeting.json"), "{")?
+        assert latest(t.path(), true)? == good
+        assert latest(t.path(), false)? == good
+    }
+}
+
+test "audio import refuses playlists and path-like network inputs" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-local")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let playlist = t.join("meeting.m3u8")?
+        std.sys.write_text(playlist, "#EXTM3U")?
+        assert (try import_audio(t.path(), playlist)).is_err()
+        assert (try import_audio(t.path(), "https://example.invalid/a.mp3")).is_err()
+        assert latest(t.path(), false)? == ""
+    }
+}
+
+test "one name revision preserves edits, quoted names and stable IDs across repeated assignments" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-names")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = begin(t.path(), "")?
+        let text = "[00:01] **Speaker 1**: **Speaker 1**: цитата\r\n[00:02] **Фрагмент 1**: да\r\n[00:03] **Фрагмент 2**: так\r\n[00:04] **Speaker ?**: шум\r\n"
+        save_transcript(dir, text, "asr")?
+        save_summary(dir, "# Итог", "llm")?
+        assert (try apply_names(dir, [Speaker { label: "Speaker 1", name: "Ольга" }])).is_err()
+        assert (try name_speaker(dir, "Speaker ?", "Тест")).is_err()
+        assert (try name_speaker(dir, "Speaker 1", "Подмена\n**: текста")).is_err()
+        let names: Vec<Speaker> = [
+            Speaker { label: "Speaker 1", name: "Ольга", confirmed: true },
+            Speaker { label: "Фрагмент 1", name: "Анна", confirmed: true },
+            Speaker { label: "Фрагмент 2", name: "Анна", confirmed: true }
+        ]
+        let original = joined(dir, "transcript.md")
+        let edited = "Мои правки\n[сноска] **Speaker 1**: примечание\n$text"
+        std.sys.write_text(original, edited)?
+        assert apply_names(dir, names)?
+        assert !apply_names(dir, names)?
+        let m = read(dir)?
+        assert m.transcript_file == "transcript-2.md"
+        assert m.speakers[1].label == "Фрагмент 1" && m.speakers[2].name == "Анна"
+        assert m.summary_file == "" && m.summary_model == "" && m.status == "transcribed"
+        assert std.sys.Fs.read_text(joined(dir, "summary.md"))? == "# Итог"
+        assert std.sys.Fs.read_text(original)? == edited
+        let v2 = joined(dir, m.transcript_file)
+        let named = std.sys.Fs.read_text(v2)?
+        assert named == "Мои правки\n[сноска] **Speaker 1**: примечание\n[00:01] **Ольга**: **Speaker 1**: цитата\r\n[00:02] **Анна**: да\r\n[00:03] **Анна · Фрагмент 2**: так\r\n[00:04] **Speaker ?**: шум\r\n"
+        let quote = "~~~md\n[00:02] **Анна**: не менять\n~~~"
+        std.sys.write_text(v2, "$named\n$quote\nещё правка")?
+        assert apply_names(dir, [
+            Speaker { label: "Speaker 1", name: "Анна", confirmed: true },
+            Speaker { label: "Фрагмент 1", name: "Ольга", confirmed: true },
+            Speaker { label: "Фрагмент 2" }
+        ])?
+        let revised = std.sys.Fs.read_text(joined(dir, "transcript-3.md"))?
+        assert revised.contains("[00:01] **Анна**: **Speaker 1**: цитата")
+        assert revised.contains("[00:02] **Ольга**: да")
+        assert revised.contains("[00:03] **Фрагмент 2**: так")
+        assert revised.contains(quote)
+        assert revised.ends_with("ещё правка")
+        assert !read(dir)?.speakers[2].confirmed
+    }
+}
+
+@target(os: "macos")
+test "cleanup requires good results and restores separate tracks from a verified archive" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-cleanup")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = begin_synthetic(t.path())?
+        append_tones(dir, 0, SAMPLE_RATE * 3 + 1)?
+        stop(dir)?
+        finalize(dir)?
+        let mp3 = archive_path(dir)?
+        let original = std.sys.Fs.read(mp3)?
+        let mic = joined(dir, "mic.wav")
+        let remote = joined(dir, "remote.wav")
+        let raw = joined(dir, CAPTURE)
+        let info = std.sys.Fs.lstat(remote)?
+        let index = "{\"size\":${info.len},\"modified_ns\":${info.modified.ns},\"turns\":[{\"start\":0.0,\"end\":2.5,\"speaker\":0}]}"
+        std.sys.write_text("${remote}.clips.json", index)?
+        assert tape.speech.clips(remote, "Speaker 1").len() == 1
+        assert (try cleanup_audio(dir, false)).is_err()
+        save_transcript(dir, "[00:05] **Speaker 1**: Тест", "asr")?
+        assert (try cleanup_audio(dir, true)).is_err()
+        assert std.sys.Fs.exists(mic)? && std.sys.Fs.exists(raw)? && std.sys.Fs.exists(remote)?
+        save_summary(dir, "Итоги", "llm")?
+        let summary = joined(dir, "summary.md")
+        std.sys.write_text(summary, "  ")?
+        assert (try cleanup_audio(dir, true)).is_err()
+        std.sys.write_text(summary, "Правка")?
+        cleanup_audio(dir, true)?
+        cleanup_audio(dir, true)?
+        assert !std.sys.Fs.exists(mic)? && !std.sys.Fs.exists(raw)? && !std.sys.Fs.exists(remote)?
+        assert std.sys.Fs.read(mp3)? == original
+        ensure_tracks(dir)?
+        ensure_tracks(dir)?
+        assert wav_frames(mic)? == SAMPLE_RATE * 3 + 1
+        assert wav_frames(remote)? == SAMPLE_RATE * 3 + 1
+        assert std.sys.Fs.read(mic)? != std.sys.Fs.read(remote)?
+        assert !std.sys.Fs.exists(raw)?
+        assert tape.speech.clips(remote, "Speaker 1").len() == 1
+        assert std.sys.Fs.read_text(summary)? == "Правка"
+        cleanup_audio(dir, true)?
+        let imported = import_audio(t.path(), mp3)?
+        save_transcript(imported, "Готово", "asr")?
+        cleanup_audio(imported, false)?
+        assert !std.sys.Fs.exists(joined(imported, "remote.wav"))?
+        ensure_tracks(imported)?
+        assert wav_frames(joined(imported, "remote.wav"))? == read(imported)?.frames
+        assert !std.sys.Fs.exists(joined(imported, "mic.wav"))?
+        assert std.sys.Fs.read(mp3)? == original
+    }
+}
+
+@target(os: "macos")
+test "cleanup refuses a replaced file or archive before touching any tracks" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-replace")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = begin_synthetic(t.path())?
+        append_tones(dir, 0, SAMPLE_RATE)?
+        stop(dir)?
+        finalize(dir)?
+        save_transcript(dir, "Тест", "asr")?
+        let raw = joined(dir, CAPTURE)
+        let mic = joined(dir, "mic.wav")
+        let remote = joined(dir, "remote.wav")
+        let saved = joined(dir, "test.raw")
+        std.sys.Fs.rename(raw, saved)?
+        std.sys.write_text(raw, "user file")?
+        assert (try cleanup_audio(dir, false)).is_err()
+        assert std.sys.Fs.read_text(raw)? == "user file"
+        assert std.sys.Fs.exists(remote)? && std.sys.Fs.exists(mic)?
+        std.sys.Fs.rename(saved, raw)?
+        let target = t.join("other.wav")?
+        std.sys.Fs.rename(mic, target)?
+        std.sys.Fs.symlink(target, mic)?
+        assert (try cleanup_audio(dir, false)).is_err()
+        assert std.sys.Fs.exists(target)? && std.sys.Fs.exists(remote)? && std.sys.Fs.exists(raw)?
+        assert std.sys.Fs.lstat(mic)?.kind == .Symlink
+        std.sys.Fs.remove(mic)?
+        std.sys.Fs.rename(target, mic)?
+        std.sys.write_text(archive_path(dir)?, "broken")?
+        assert (try cleanup_audio(dir, false)).is_err()
+        assert std.sys.Fs.exists(remote)? && std.sys.Fs.exists(mic)? && std.sys.Fs.exists(raw)?
+    }
+}
+
+@target(os: "macos")
+test "renaming keeps the archive paired, uses start time and skips occupied siblings" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-rename")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { std.sys.Clock.Fixed } {
+            let dir = begin(t.path(), "")?
+            append_tones(dir, 0, SAMPLE_RATE)?
+            stop(dir)?
+            finalize(dir)?
+            let archive = std.sys.Fs.read(archive_path(dir)?)?
+            let id = read(dir)?.id
+            save_transcript(dir, "Моя правка", "asr")?
+            assert rename_meeting(dir)? == dir
+            save_summary(dir, "# Итог ../ *звонка*\n\nСодержание", "llm")?
+            let collision = t.join("1970-01-01_00-00_Итог-звонка")?
+            std.sys.Fs.create_dir(collision)?
+            let next = rename_meeting(dir)?
+            assert next == "$collision-2"
+            assert rename_meeting(next)? == next
+            assert std.sys.Fs.exists(collision)? && !std.sys.Fs.exists(dir)?
+            assert std.sys.Fs.read(archive_path(next)?)? == archive
+            assert !std.sys.Fs.exists(joined(next, "1970-01-01_00-00.mp3"))?
+            assert latest(t.path(), false)? == next
+            link_event(next, "abc", "Календарь ... / Команда")?
+            let linked = rename_meeting(next)?
+            assert linked.ends_with("1970-01-01_00-00_Календарь-Команда")
+            assert std.sys.Fs.read(archive_path(linked)?)? == archive
+            assert std.sys.Fs.read_text(joined(linked, "transcript.md"))? == "Моя правка"
+            assert read(linked)?.id == id
+            cleanup_audio(linked, true)?
+            ensure_tracks(linked)?
+        }
+    }
+}
+
+test "legacy metadata keeps old audio and migrates confirmed speaker headings" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-legacy")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = begin(t.path(), "")?
+        let data = "{\"id\":\"old\",\"start\":\"1970-01-01T00:00:00Z\",\"start_unix\":0,\"offset_seconds\":0,\"source\":\"capture\",\"status\":\"transcribed\",\"transcript_file\":\"transcript.md\",\"speakers\":[{\"label\":\"Speaker 1\",\"name\":\"Анна\",\"confirmed\":true}]}"
+        std.sys.write_text(joined(dir, "meeting.json"), data)?
+        std.sys.write_text(joined(dir, "transcript.md"), "[00:15] **Speaker 1**: да")?
+        assert read(dir)?.audio is .None
+        cleanup_audio(dir, false)?
+        assert std.sys.Fs.exists(joined(dir, CAPTURE))?
+        name_speaker(dir, "Speaker 1", "Анна")?
+        assert std.sys.Fs.read_text(joined(dir, "transcript-2.md"))? == "[00:15] **Анна**: да"
+    }
+}

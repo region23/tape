@@ -1,0 +1,459 @@
+// Win32 host for Desktop. Blood supplies the layout, accessibility labels,
+// action IDs, state, timing and drawing primitives.
+#include "host.h"
+#include <commctrl.h>
+#include <windowsx.h>
+#include <objbase.h>
+#include <stdio.h>
+#ifdef _MSC_VER
+#pragma comment(linker, "/entry:mainCRTStartup")
+#endif
+
+HWND tape_windows[2];
+typedef struct {
+    HWND h;
+    int kind, tag, group;
+    RECT rect;
+    WCHAR *value, *tip;
+    bool hidden, checked;
+} Widget;
+typedef struct {
+    Widget items[256];
+    int count, w, h, group;
+    HWND tooltip;
+    bool hidden;
+} Form;
+static Form forms[2];
+static int current, submit, cancel;
+static HWND editor;
+static HFONT fonts[26];
+static HBRUSH bg, side;
+static bool dark, smoke;
+static int dpi, actions[64], queued;
+static UINT tray_restart;
+
+static int px(int n) { return MulDiv(n,dpi,96); }
+static COLORREF surface(void) { return dark ? 0x252423 : 0xfafafa; }
+static COLORREF sidebar(void) { return dark ? 0x302e2d : 0xf0eeec; }
+static COLORREF ink(void) { return dark ? 0xfafafa : 0x231e19; }
+static COLORREF secondary(void) { return dark ? 0xccc9c8 : 0x71665d; }
+static void post(int tag) {
+    if (tag && queued < (int)ARRAYSIZE(actions)) actions[queued++] = tag;
+}
+static Widget *lookup(int tag) {
+    for (int j=1; j>=0; --j)
+        for (int i=0; i<forms[j].count; i++)
+            if (forms[j].items[i].tag == tag) return &forms[j].items[i];
+    return NULL;
+}
+static bool button(int k) { return (k>=4 && k<=9) || k==15 || k==24; }
+static void rounded(HDC dc, RECT b, int radius, COLORREF fill, COLORREF edge) {
+    HBRUSH brush = CreateSolidBrush(fill);
+    HPEN pen = CreatePen(PS_SOLID,1,edge);
+    HGDIOBJ ob = SelectObject(dc,brush), op = SelectObject(dc,pen);
+    RoundRect(dc,b.left,b.top,b.right,b.bottom,radius,radius);
+    SelectObject(dc,ob); SelectObject(dc,op);
+    DeleteObject(brush); DeleteObject(pen);
+}
+static const WCHAR *symbol(const WCHAR *name) {
+    static const struct { const WCHAR *key, *icon; } symbols[] = {
+        {L"plus", L"\ue710"}, {L"trash",L"\ue74d"}, {L"pencil",L"\ue70f"},
+        {L"folder.badge.plus",L"\ue8f4"}, {L"person.crop.circle",L"\ue77b"},
+        {L"play.fill",L"\ue768"}, {L"pause.fill",L"\ue769"}, {L"stop.fill",L"\ue71a"},
+        {L"circle.fill",L"\ue7c8"}, {L"clock.arrow.circlepath",L"\ue81c"},
+        {L"clock",L"\ue823"}, {L"mic",L"\ue720"}, {L"speaker.wave.2",L"\ue767"},
+        {L"waveform",L"\ue9d9"}, {L"gearshape",L"\ue713"}, {L"folder",L"\ue8b7"},
+        {L"square.and.arrow.down",L"\ue896"}, {L"globe",L"\ue774"},
+        {L"arrow.clockwise",L"\ue72c"}, {L"arrow.counterclockwise",L"\ue7a7"},
+        {L"power",L"\ue7e8"}, {L"checkmark.shield",L"\ue72e"}, {L"person.2",L"\ue716"},
+        {L"sparkles",L"\ue8bc"}, {L"macwindow",L"\ue737"}, {L"calendar",L"\ue787"},
+        {L"chevron.left",L"\ue76b"},{L"chevron.right",L"\ue76c"}, {L"xmark",L"\ue711"},
+        {L"checkmark",L"\ue73e"}, {L"checkmark.circle",L"\ue73e"}, {L"checkmark.circle.fill",L"\ue73e"},
+        {L"arrow.up.forward.square",L"\ue8a7"}, {L"slider.horizontal.3",L"\ue9e9"}
+    };
+    for (unsigned i=0; i<ARRAYSIZE(symbols); ++i)
+        if (!wcscmp(name,symbols[i].key)) return symbols[i].icon;
+    return L"";
+}
+static void paint_widget(DRAWITEMSTRUCT *d) {
+    Widget *v = (Widget *)GetWindowLongPtrW(d->hwndItem,GWLP_USERDATA);
+    if (!v) return;
+    int k = v->kind, saved = SaveDC(d->hDC);
+    RECT r = d->rcItem;
+    HDC dc = d->hDC;
+    bool row = k==7 || k==8, icon = k==15 || k==16 || k==24;
+    bool accent = k==5 || k==6 || k==8 || k==24;
+    bool disabled = d->itemState & ODS_DISABLED;
+    bool left = GetParent(v->h)==tape_windows[1] && v->rect.left < px(211);
+    COLORREF color = accent ? 0xffffff : k==1 || k==16 ? secondary() : ink();
+    FillRect(dc,&r,left ? side : bg);
+    if (k==9) {
+        InflateRect(&r,-px(2),-px(2));
+        COLORREF fill = disabled ? 0xb0aead : v->checked ? 0xcc6700 : 0x898887;
+        rounded(dc,r,px(22),fill,fill);
+        int x = v->checked ? r.right-px(18) : r.left+px(2);
+        rounded(dc,(RECT){x,r.top+px(2),x+px(16),r.bottom-px(2)},px(16),0xffffff,0xffffff);
+    } else {
+        if (button(k) && (accent || k==4 || (d->itemState & ODS_SELECTED))) {
+            COLORREF fill = k==5 ? RGB(211,40,47) : accent ? RGB(0,104,197)
+                : dark ? 0x474442 : 0xffffff;
+            if (d->itemState & ODS_SELECTED) fill = accent ? 0x984900 : 0xa39e99;
+            if (disabled) fill = dark ? 0x4a4745 : 0xe2dfdd;
+            rounded(dc,r,px(k==24 ? 32 : 12),fill,accent ? fill : 0xa8a5a2);
+        }
+        if (k==23) color = dark ? RGB(60,214,119) : RGB(0,115,53);
+        SetTextColor(dc,disabled ? secondary() : color);
+        SetBkMode(dc,TRANSPARENT);
+        SelectObject(dc,fonts[k]);
+        WCHAR label[2048];
+        GetWindowTextW(d->hwndItem,label,ARRAYSIZE(label));
+        UINT style = DT_NOPREFIX | DT_END_ELLIPSIS | DT_SINGLELINE | DT_VCENTER;
+        if (icon || (button(k) && v->value && *v->value)) {
+            SIZE extent;
+            GetTextExtentPoint32W(dc,label,(int)wcslen(label),&extent);
+            RECT glyph = r;
+            if (!icon) {
+                glyph.left = row ? px(10) : max(px(4),(r.right-extent.cx-px(24))/2);
+                glyph.right = glyph.left + px(20);
+                r.left = glyph.right + px(5);
+            }
+            SelectObject(dc,fonts[25]);
+            DrawTextW(dc,symbol(v->value),-1,&glyph,style|DT_CENTER);
+            SelectObject(dc,fonts[k]);
+        } else if (button(k) && !row) style |= DT_CENTER;
+        if (!button(k) && r.bottom > px(34)) style = DT_NOPREFIX | DT_WORD_ELLIPSIS | DT_WORDBREAK;
+        if (!icon) DrawTextW(dc,label,-1,&r,style);
+    }
+    if (d->itemState & ODS_FOCUS) DrawFocusRect(dc,&d->rcItem);
+    RestoreDC(dc,saved);
+}
+
+static void paint_background(HWND win,HDC dc) {
+    Form *f = &forms[win==tape_windows[1]];
+    RECT client;
+    GetClientRect(win,&client);
+    FillRect(dc,&client,bg);
+    for (int i=0; i<f->count; ++i) {
+        Widget *v = &f->items[i];
+        if (v->hidden) continue;
+        RECT r = v->rect;
+        if (v->kind==10 || v->kind==11 || v->kind==21)
+            rounded(dc,r,px(10),dark ? sidebar() : 0xffffff,dark ? 0x585453 : 0xcbcac9);
+        if (v->h) continue;
+        if (v->kind==17) FillRect(dc,&r,side);
+        if (v->kind==18) rounded(dc,r,px(16),surface(),dark ? 0x4b4945 : 0xe1dfdc);
+        if (v->kind==13) {
+            SetDCBrushColor(dc,dark ? 0x4b4945 : 0xdbd9d7);
+            FillRect(dc,&r,GetStockObject(DC_BRUSH));
+        }
+        if (v->kind==14) {
+            COLORREF c = !wcscmp(v->value,L"red") ? 0x2820dc : !wcscmp(v->value,L"blue") ? 0xe65b07 :
+                !wcscmp(v->value,L"orange") ? 0x0063da : !wcscmp(v->value,L"green") ? 0x328c00 : 0x969493;
+            rounded(dc,r,r.right-r.left,c,c);
+        }
+    }
+}
+
+static LRESULT CALLBACK dispatch(HWND win,UINT msg,WPARAM wp,LPARAM lp) {
+    if (tray_restart && msg==tray_restart && win==tape_windows[0]) { tray_attach(); return 0; }
+    switch (msg) {
+        case TRAY_MSG:
+            if (lp==WM_LBUTTONUP || lp==WM_RBUTTONUP || lp==NIN_KEYSELECT) post(1);
+            return 0;
+        case WM_COMMAND: {
+            Widget *v = lp ? (Widget *)GetWindowLongPtrW((HWND)lp,GWLP_USERDATA) : NULL;
+            if (v && ((button(v->kind) && HIWORD(wp)==BN_CLICKED) ||
+                      (v->kind==19 && HIWORD(wp)==CBN_SELCHANGE))) {
+                if (v->kind==9) { v->checked = !v->checked; InvalidateRect(v->h,NULL,TRUE); }
+                post(v->tag);
+            }
+            return 0;
+        }
+        case WM_ERASEBKGND: paint_background(win,(HDC)wp); return 1;
+        case WM_PRINTCLIENT: paint_background(win,(HDC)wp); return 0;
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORLISTBOX:
+            SetTextColor((HDC)wp,ink());
+            SetBkColor((HDC)wp,dark ? sidebar() : 0xffffff);
+            return (LRESULT)(dark ? side : GetStockObject(WHITE_BRUSH));
+        case WM_DRAWITEM: paint_widget((DRAWITEMSTRUCT *)lp); return TRUE;
+        case WM_ACTIVATE:
+            if (!smoke && win==tape_windows[0] && LOWORD(wp)==WA_INACTIVE) ShowWindow(win,SW_HIDE);
+            return 0;
+        case WM_CLOSE: ShowWindow(win,SW_HIDE); return 0;
+    }
+    return DefWindowProcW(win,msg,wp,lp);
+}
+
+void tape_appearance(bool use_dark) {
+    dark = use_dark;
+    if (bg) DeleteObject(bg);
+    if (side) DeleteObject(side);
+    bg = CreateSolidBrush(surface()); side = CreateSolidBrush(sidebar());
+    for (int j=0; j<2; ++j) if (tape_windows[j]) InvalidateRect(tape_windows[j],NULL,TRUE);
+}
+
+static void clear(Form *f) {
+    if (f->tooltip) DestroyWindow(f->tooltip);
+    for (int i=0; i<f->count; ++i) {
+        Widget *v = &f->items[i];
+        if (v->h) DestroyWindow(v->h);
+        free(v->tip); free(v->value);
+    }
+    f->tooltip = NULL; f->hidden = false; f->count = f->group = 0;
+}
+static void shutdown_host(void) {
+    tape_capture_stop();
+    tray_detach();
+    for (int j=0; j<2; ++j) { clear(&forms[j]); DestroyWindow(tape_windows[j]); }
+    for (unsigned j=0; j<ARRAYSIZE(fonts); ++j) DeleteObject(fonts[j]);
+    DeleteObject(bg); DeleteObject(side);
+    CoUninitialize();
+}
+int tape_start(void) {
+    if (FAILED(CoInitializeEx(NULL,COINIT_APARTMENTTHREADED))) return 0;
+    SetProcessDPIAware();
+    dpi = GetDpiForSystem();
+    INITCOMMONCONTROLSEX init = {sizeof(init),ICC_STANDARD_CLASSES|ICC_WIN95_CLASSES};
+    InitCommonControlsEx(&init);
+    WNDCLASSW cls = {.lpfnWndProc=dispatch,.hInstance=GetModuleHandleW(NULL),
+        .hCursor=LoadCursorW(NULL,IDC_ARROW), .lpszClassName=L"TapeDesktop"};
+    if (!RegisterClassW(&cls)) return 0;
+    tape_appearance(false);
+    for (int j=0; j<2; ++j) {
+        DWORD flags = j ? WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX : WS_POPUP|WS_BORDER;
+        tape_windows[j] = CreateWindowExW(j ? WS_EX_APPWINDOW : WS_EX_TOOLWINDOW|WS_EX_TOPMOST,
+            cls.lpszClassName,L"Tape",flags|WS_CLIPCHILDREN,0,0,0,0,NULL,NULL,cls.hInstance,NULL);
+        if (!tape_windows[j]) return 0;
+    }
+    for (unsigned k=0; k<ARRAYSIZE(fonts); ++k) {
+        int size = k==1 ? 13 : k==2 ? 17 : k==3 ? 25 : k==20 || k==25 ? 16 : k==22 ? 20 : 14;
+        int weight = k==3 || k==22 ? FW_BOLD : k==2 || k==20 ? FW_SEMIBOLD : FW_NORMAL;
+        fonts[k] = CreateFontW(-px(size),0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,
+            DEFAULT_PITCH,k==25 ? L"Segoe MDL2 Assets" : L"Segoe UI");
+    }
+    atexit(shutdown_host);
+    tray_restart = RegisterWindowMessageW(L"TaskbarCreated");
+    // In a non-interactive guest session there is no Explorer tray. The smoke
+    // entry point can still exercise real HWNDs and WM_PRINT in that session.
+    bool attached = tray_attach();
+    int argc = 0;
+    WCHAR **args = CommandLineToArgvW(GetCommandLineW(),&argc);
+    smoke = args && argc>1 && (!wcscmp(args[1],L"--smoke") || !wcscmp(args[1],L"--smoke-llm"));
+    if (args) LocalFree(args);
+    return attached || smoke;
+}
+
+void tape_view(int window,int w,int h,SLICE(title)) {
+    Form *f = &forms[current=window];
+    HWND win = tape_windows[window];
+    if (window) editor = NULL;
+    clear(f);
+    WCHAR *caption = WIDE(title);
+    SetWindowTextW(win,caption); free(caption);
+    f->tooltip = CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,NULL,WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,
+        CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,win,NULL,NULL,NULL);
+    SendMessageW(f->tooltip,TTM_SETMAXTIPWIDTH,0,px(360));
+    if (w!=f->w || h!=f->h) {
+        f->w=w; f->h=h;
+        RECT r = {0,0,px(w),px(h)}, work;
+        AdjustWindowRectEx(&r,GetWindowLongW(win,GWL_STYLE),FALSE,GetWindowLongW(win,GWL_EXSTYLE));
+        SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
+        int width = r.right-r.left, height = r.bottom-r.top;
+        SetWindowPos(win,NULL,(work.left+work.right-width)/2,(work.top+work.bottom-height)/2,
+            width,height,SWP_NOZORDER|SWP_NOACTIVATE);
+    }
+    InvalidateRect(win,NULL,TRUE);
+}
+void tape_show(int window) {
+    if (window==-2) { ShowWindow(tape_windows[1],SW_HIDE); return; }
+    if (window!=0) ShowWindow(tape_windows[0],SW_HIDE);
+    if (window<0) return;
+    HWND win = tape_windows[window];
+    if (window==0 && !IsWindowVisible(win)) {
+        POINT p={0}; RECT r;
+        GetCursorPos(&p); GetWindowRect(win,&r);
+        MONITORINFO m = {.cbSize=sizeof(m)};
+        GetMonitorInfoW(MonitorFromPoint(p,MONITOR_DEFAULTTOPRIMARY),&m);
+        int w=r.right-r.left, h=r.bottom-r.top;
+        int x=max(m.rcWork.left,min(p.x-w/2,m.rcWork.right-w));
+        int y=max(m.rcWork.top,min(p.y-h,m.rcWork.bottom-h));
+        SetWindowPos(win,HWND_TOPMOST,x,y,w,h,SWP_NOACTIVATE);
+    }
+    ShowWindow(win,IsIconic(win) ? SW_RESTORE : SW_SHOW);
+    // Guest-service launches may supply STARTF_USESHOWWINDOW | SW_HIDE.
+    // Keep an actual HWND visible within the private, noninteractive desktop.
+    if (smoke && !(GetWindowLongW(win,GWL_STYLE)&WS_VISIBLE))
+        SetWindowPos(win,NULL,0,0,0,0,SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);
+    SetForegroundWindow(win);
+    RedrawWindow(win,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_UPDATENOW);
+}
+static bool displayed(HWND win) {
+    if (!smoke) return IsWindowVisible(win);
+    // IsWindowVisible also checks the guest agent's hidden desktop.
+    return win && (GetWindowLongW(win,GWL_STYLE)&WS_VISIBLE) &&
+        (win==tape_windows[0] || win==tape_windows[1] || displayed(GetParent(win)));
+}
+bool tape_visible(int window) { return displayed(tape_windows[window]); }
+void tape_group(int tag,bool hidden) {
+    current=1; forms[1].group=tag; forms[1].hidden=hidden;
+}
+void tape_hide(int tag,bool hidden) {
+    for (int i=0; i<forms[1].count; ++i) {
+        Widget *v=&forms[1].items[i];
+        if (v->group!=tag && v->tag!=tag) continue;
+        v->hidden=hidden;
+        if (v->h) ShowWindow(v->h,hidden ? SW_HIDE : SW_SHOWNA);
+    }
+    InvalidateRect(tape_windows[1],NULL,TRUE);
+}
+
+static void tooltip(Widget *v,WCHAR *text) {
+    if (!text || !*text) { free(text); return; }
+    HWND win=GetParent(v->h);
+    TOOLINFOW t={.cbSize=sizeof(t),.uFlags=TTF_IDISHWND|TTF_SUBCLASS,.hwnd=win,
+        .uId=(UINT_PTR)v->h,.lpszText=text};
+    SendMessageW(forms[win==tape_windows[1]].tooltip,v->tip ? TTM_UPDATETIPTEXTW : TTM_ADDTOOLW,0,(LPARAM)&t);
+    free(v->tip); v->tip=text;
+}
+void tape_enable(int tag,bool enabled,SLICE(reason)) {
+    Widget *v=lookup(tag);
+    if (!v || !v->h) return;
+    EnableWindow(v->h,enabled);
+    if (reasonN) tooltip(v,WIDE(reason));
+}
+void tape_control(int k,int tag,int x,int y,int w,int h,SLICE(label),SLICE(value)) {
+    Form *f=&forms[current];
+    if (f->count >= (int)ARRAYSIZE(f->items) || k<0 || k>24) return;
+    Widget *v=&f->items[f->count++];
+    *v=(Widget){.kind=k,.tag=tag,.group=f->group,.hidden=f->hidden,.value=WIDE(value),
+                .rect={px(x),px(y),px(x+w),px(y+h)}};
+    if (!v->value) v->value=_wcsdup(L"");
+    if (k==13 || k==14 || k==17 || k==18) return;
+    WCHAR *s=WIDE(label);
+    DWORD style=WS_CHILD | (v->hidden ? 0 : WS_VISIBLE), ex=0;
+    const WCHAR *cls, *text=s;
+    if (button(k)) {
+        cls=L"BUTTON"; style|=BS_OWNERDRAW|WS_TABSTOP;
+        v->checked=k==9 && v->value[0]==L'1';
+    } else if (k==10 || k==11 || k==21) {
+        cls=L"EDIT"; text=v->value;
+        x+=3; w-=6; y+=5; h-=10;
+        style|=WS_TABSTOP|(k==21 ? ES_MULTILINE|ES_WANTRETURN|ES_AUTOVSCROLL|WS_VSCROLL : ES_AUTOHSCROLL);
+        if (k==11) style|=ES_PASSWORD;
+    } else if (k==12 || k==19) {
+        cls=L"COMBOBOX"; text=L"";
+        style|=WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWN|CBS_AUTOHSCROLL;
+        h+=200;
+    } else {
+        cls=L"STATIC"; style|=SS_OWNERDRAW|SS_NOPREFIX;
+    }
+    v->h=CreateWindowExW(ex,cls,text,style,px(x),px(y),px(w),px(h),tape_windows[current],
+        (HMENU)(INT_PTR)tag,GetModuleHandleW(NULL),NULL);
+    SetWindowLongPtrW(v->h,GWLP_USERDATA,(LONG_PTR)v);
+    SendMessageW(v->h,WM_SETFONT,(WPARAM)fonts[k],TRUE);
+    if (k==19) {
+        COMBOBOXINFO info={.cbSize=sizeof(info)};
+        if (GetComboBoxInfo(v->h,&info)) SendMessageW(info.hwndItem,EM_SETREADONLY,TRUE,0);
+    }
+    if (k==12) SetWindowTextW(v->h,v->value);
+    if (k==10 || k==11 || k==21) {
+        SendMessageW(v->h,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(px(6),px(6)));
+        SendMessageW(v->h,EM_SETCUEBANNER,TRUE,(LPARAM)s);
+    }
+    tooltip(v,s);
+}
+void tape_set(int tag,SLICE(value),bool add) {
+    Widget *v=lookup(tag);
+    if (!v || !v->h) return;
+    WCHAR *s=WIDE(value);
+    if (!s) return;
+    if (add && (v->kind==12 || v->kind==19))
+        SendMessageW(v->h,*s ? CB_ADDSTRING : CB_RESETCONTENT,0,(LPARAM)s);
+    else if (v->kind==19) SendMessageW(v->h,CB_SETCURSEL,_wtoi(s),0);
+    else if (v->kind==9) v->checked=(*s==L'1');
+    else if (!add) SetWindowTextW(v->h,s);
+    InvalidateRect(v->h,NULL,TRUE);
+    free(s);
+}
+size_t choose_path(int tag,char *out,size_t cap);
+size_t tape_get(int tag,char *out,size_t cap) {
+    if (tag<0) return choose_path(tag,out,cap);
+    Widget *v=lookup(tag);
+    if (!v || !v->h) return 0;
+    if (v->kind==9 || v->kind==19) {
+        WCHAR n[16];
+        swprintf(n,16,L"%d",v->kind==9 ? (int)v->checked : (int)SendMessageW(v->h,CB_GETCURSEL,0,0));
+        return utf8(n,out,cap);
+    }
+    int len=GetWindowTextLengthW(v->h)+1;
+    WCHAR *s=calloc(len,sizeof(WCHAR));
+    if (!s) return 0;
+    GetWindowTextW(v->h,s,len);
+    size_t n=utf8(s,out,cap);
+    if (v->kind==11) SecureZeroMemory(s,len*sizeof(WCHAR));
+    free(s);
+    return n;
+}
+void tape_choices(int tag,int first,SLICE(one),SLICE(two),bool testFirst) {
+    Widget *v=lookup(tag);
+    if (!v || !v->h) return;
+    HMENU choices=CreatePopupMenu();
+    WCHAR *a=WIDE(one), *b=WIDE(two);
+    AppendMenuW(choices,MF_STRING,first,a); AppendMenuW(choices,MF_STRING,first+1,b);
+    RECT r; GetWindowRect(v->h,&r);
+    int id=testFirst ? GetMenuItemID(choices,0) :
+        TrackPopupMenu(choices,TPM_RETURNCMD|TPM_RIGHTALIGN,r.right,r.bottom,0,tape_windows[1],NULL);
+    if (id>0) post(id);
+    DestroyMenu(choices); free(a); free(b);
+}
+void tape_focus(int tag,int yes,int no) {
+    Widget *v=lookup(tag);
+    if (!v) return;
+    editor=v->h; submit=yes; cancel=no;
+    SetFocus(editor);
+    SendMessageW(editor,EM_SETSEL,0,-1);
+}
+bool tape_click(int tag) {
+    if (tag==1) { SendMessageW(tape_windows[0],TRAY_MSG,1,WM_LBUTTONUP); return true; }
+    Widget *v=lookup(tag);
+    if (!v || !button(v->kind) || !displayed(v->h) || !IsWindowEnabled(v->h)) {
+        if (smoke) fprintf(stderr,"Win32 control %d unavailable, kind=%d control=%lx parent=%lx enabled=%d\n",
+            tag,v ? v->kind : -1,v ? GetWindowLongW(v->h,GWL_STYLE) : 0L,
+            v ? GetWindowLongW(GetParent(v->h),GWL_STYLE) : 0L,v && IsWindowEnabled(v->h));
+        return false;
+    }
+    SetActiveWindow(GetParent(v->h));
+    int before=queued;
+    SendMessageW(v->h,BM_CLICK,0,0);
+    if (smoke && queued==before) fprintf(stderr,"Win32 BM_CLICK %d did not dispatch an action\n",tag);
+    return queued>before;
+}
+bool tape_edit_command(bool ok) {
+    return editor && displayed(editor) && tape_click(ok ? submit : cancel);
+}
+int tape_poll(int ms) {
+    ULONGLONG until=GetTickCount64()+max(ms,0);
+    while (!queued) {
+        MSG m;
+        while (!queued && PeekMessageW(&m,NULL,0,0,PM_REMOVE)) {
+            if (m.message==WM_KEYDOWN && m.hwnd==editor && (m.wParam==VK_RETURN || m.wParam==VK_ESCAPE)
+                && tape_edit_command(m.wParam==VK_RETURN)) continue;
+            if (m.message==WM_KEYDOWN && m.wParam==VK_ESCAPE && IsWindowVisible(tape_windows[0])) {
+                ShowWindow(tape_windows[0],SW_HIDE); continue;
+            }
+            if (m.message==WM_KEYDOWN && m.wParam==VK_TAB) {
+                HWND win=GetAncestor(m.hwnd,GA_ROOT);
+                SetFocus(GetNextDlgTabItem(win,m.hwnd,GetKeyState(VK_SHIFT)<0)); continue;
+            }
+            TranslateMessage(&m); DispatchMessageW(&m);
+        }
+        ULONGLONG now=GetTickCount64();
+        if (queued || now>=until) break;
+        MsgWaitForMultipleObjectsEx(0,NULL,(DWORD)(until-now),QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+    }
+    if (!queued) return 0;
+    int tag=actions[0];
+    memmove(actions,actions+1,(--queued)*sizeof(int));
+    return tag;
+}
