@@ -1,4 +1,4 @@
-# Started by hand after a release, so the page never offers a missing version.
+# Started by hand. site/ is published as it is.
 name: Site
 on: workflow_dispatch
 permissions:
@@ -14,7 +14,8 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - run: scripts/site.sh _site
       - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
       - id: deploy
         uses: actions/deploy-pages@v4

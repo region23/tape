@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" class="soon">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -26,13 +26,22 @@ p { margin:0 0 16px } .soft { color:var(--soft) }
 .hero p { font-size:21px; max-width:30em }
 .hero > *, .split > * { min-width:0 }
 .tape { width:100%; height:auto; display:block }
-.reel { transform-box:fill-box; transform-origin:center; animation:turn 5s linear infinite } .reel + .reel { animation-duration:4.4s }
-@keyframes turn { to { transform:rotate(-360deg) } }
-@media (prefers-reduced-motion:reduce) { .reel { animation:none } }
+.reel { transform-box:fill-box; transform-origin:center }
+.stage { position:relative; aspect-ratio:1.28; display:grid; place-items:center }
+.stage::after { content:""; position:absolute; z-index:-1; left:18%; right:18%; bottom:3%; height:9%; border-radius:50%; background:#000; opacity:.28; filter:blur(18px) }
+.stage canvas { position:absolute; inset:0; width:100%; height:100%; visibility:hidden; cursor:grab; touch-action:pan-y } .stage canvas:active { cursor:grabbing }
+.solid canvas { visibility:visible; filter:drop-shadow(0 0 1px rgba(27,32,44,.6)) } .solid svg { visibility:hidden }
+.hero .state { display:flex; align-items:center; justify-content:center; gap:10px; margin:8px 0 16px; font-size:19px; font-weight:600; font-variant-numeric:tabular-nums }
+#dot { width:12px; height:12px; border-radius:50%; background:#8d95a5; transition:background .3s }
+.states { display:flex; justify-content:center; flex-wrap:wrap; gap:6px }
+.states button { border:1px solid var(--line); background:var(--card); color:var(--ink); font:15px/1 inherit; font-family:inherit; padding:10px 14px; border-radius:9px; cursor:pointer }
+.states button[aria-pressed=true] { border-color:var(--ink) }
+.states button:focus-visible { outline:3px solid var(--link); outline-offset:2px }
 .install { display:flex; max-width:540px; background:var(--ink); color:var(--bg); border-radius:12px; overflow:hidden; margin:28px 0 12px }
 .install code { flex:1; padding:15px 18px; overflow-x:auto; white-space:nowrap; font:15px/1.6 ui-monospace,Menlo,monospace }
 .install button { border:0; background:var(--red); color:#fff; font:600 15px/1 inherit; font-family:inherit; padding:0 20px; cursor:pointer }
 .install button:focus-visible, a:focus-visible { outline:3px solid var(--link); outline-offset:2px }
+.soon .install, .soon .brew { display:none } html:not(.soon) .coming { display:none }
 .hero .small { font-size:15px }
 section { padding:56px 0; border-top:1px solid var(--line) }
 .split { display:grid; grid-template-columns:352px 1fr; gap:56px; align-items:center }
@@ -42,7 +51,7 @@ dl { margin:0 } dt { font-weight:650; margin-top:18px } dt:first-child { margin-
 .limits { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:28px 32px }
 .limits ul { margin:0; padding-left:20px } .limits li { margin:6px 0 }
 footer { padding-top:28px; padding-bottom:56px; border-top:1px solid var(--line); display:flex; flex-wrap:wrap; gap:8px 28px; font-size:16px }
-@media (max-width:780px) { .hero, .split { grid-template-columns:1fr; gap:36px } .hero { padding:40px 0 48px } .hero .tape { max-width:340px } .split .shot { max-width:352px } section { padding:44px 0 } .limits { padding:22px } .install { flex-direction:column } .install code { font-size:14px } .install button { padding:14px } }
+@media (max-width:780px) { .hero, .split { grid-template-columns:1fr; gap:36px } .hero { padding:40px 0 48px } .stage { max-width:440px; margin:auto } .split .shot { max-width:352px } section { padding:44px 0 } .limits { padding:22px } .install { flex-direction:column } .install code { font-size:14px } .install button { padding:14px } }
 </style>
 </head>
 <body>
@@ -51,16 +60,27 @@ footer { padding-top:28px; padding-bottom:56px; border-top:1px solid var(--line)
     <div>
       <h1>Встреча записана. Расшифровка у вас.</h1>
       <p class="soft">Tape живёт в строке меню Mac, пишет звонок и микрофон двумя дорожками и превращает их в текст с именами и временем. Всё это без аккаунта и отправки аудио в облако.</p>
+      <!-- release: remove the "soon" class from <html> when the cask is published -->
       <div class="install"><code id="cmd">brew install --cask region23/tap/tape</code><button type="button" id="copy">Копировать</button></div>
-      <p class="soft small">macOS 26 и новее, Apple Silicon. Нужен <a href="https://brew.sh/ru/">Homebrew</a>.</p>
+      <p class="coming"><strong>Первая версия скоро.</strong> О выходе сообщу в <a href="https://t.me/pavlenkodev">телеграм-канале</a>, а исходники уже <a href="https://github.com/region23/tape">на GitHub</a>.</p>
+      <p class="soft small">macOS 26 и новее, Apple Silicon.<span class="brew"> Нужен <a href="https://brew.sh/ru/">Homebrew</a>.</span></p>
     </div>
-    <svg class="tape" viewBox="0 0 27 18" role="img" aria-label="Кассета Tape">
-      <rect x="0" y=".5" width="27" height="17" rx="3.3" fill="#1b202c" opacity=".3"/><rect x=".5" y="1" width="26" height="16" rx="2.8" fill="#fff"/>
-      <rect x="3" y="3.5" width="21" height="9.8" rx="3.3" fill="#1b202c"/><rect x="6.6" y="14.4" width="13.8" height="2.6" rx="1.1" fill="#1b202c"/>
-      <circle cx="9.35" cy="15.7" r=".55" fill="#fff"/><circle cx="17.65" cy="15.7" r=".55" fill="#fff"/>
-      <g class="reel"><circle cx="7.6" cy="8.4" r="3.1" fill="#fff"/><path d="M7.6 8.4V6.35M7.6 8.4l-1.775 1.025M7.6 8.4l1.775 1.025" stroke="#1b202c" stroke-width="1.1" stroke-linecap="round"/></g>
-      <g class="reel"><circle cx="19.4" cy="8.4" r="3.1" fill="#fff"/><path d="M19.4 8.4V6.35M19.4 8.4l-1.775 1.025M19.4 8.4l1.775 1.025" stroke="#1b202c" stroke-width="1.1" stroke-linecap="round"/></g>
-    </svg>
+    <div>
+      <div id="tape" class="stage">
+      <svg class="tape" viewBox="0 0 27 18" aria-hidden="true">
+        <rect x="0" y=".5" width="27" height="17" rx="3.3" fill="#1b202c" opacity=".3"/><rect x=".5" y="1" width="26" height="16" rx="2.8" fill="#fff"/>
+        <rect x="3" y="3.5" width="21" height="9.8" rx="3.3" fill="var(--accent,#1b202c)"/><rect x="6.6" y="14.4" width="13.8" height="2.6" rx="1.1" fill="var(--accent,#1b202c)"/>
+        <circle cx="9.35" cy="15.7" r=".55" fill="#fff"/><circle cx="17.65" cy="15.7" r=".55" fill="#fff"/>
+        <g class="reel"><circle cx="7.6" cy="8.4" r="3.1" fill="#fff"/><path d="M7.6 8.4V6.35M7.6 8.4l-1.775 1.025M7.6 8.4l1.775 1.025" stroke="var(--accent,#1b202c)" stroke-width="1.1" stroke-linecap="round"/></g>
+        <g class="reel"><circle cx="19.4" cy="8.4" r="3.1" fill="#fff"/><path d="M19.4 8.4V6.35M19.4 8.4l-1.775 1.025M19.4 8.4l1.775 1.025" stroke="var(--accent,#1b202c)" stroke-width="1.1" stroke-linecap="round"/></g>
+      </svg>
+        <canvas role="img" aria-label="Объёмная кассета Tape. Цвет и катушки показывают состояние записи"></canvas>
+      </div>
+      <p class="state"><span id="dot"></span><span id="state">Ожидание</span></p>
+      <div class="states" role="group" aria-label="Показать состояние">
+        <button type="button" data-state="recording">Запись</button><button type="button" data-state="paused">Пауза</button><button type="button" data-state="processing">Обработка</button><button type="button" data-state="ready">Готово</button>
+      </div>
+    </div>
   </div>
 
   <section class="split">
@@ -105,6 +125,7 @@ footer { padding-top:28px; padding-bottom:56px; border-top:1px solid var(--line)
   <a href="https://t.me/pavlenkodev">Телеграм-канал автора</a>
   <span class="soft">Лицензия MIT</span>
 </footer>
+<script src="cassette.js"></script>
 <script>
 const button = document.getElementById("copy");
 button.addEventListener("click", async () => {

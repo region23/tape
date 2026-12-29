@@ -26,9 +26,18 @@ if [ ! -s build/fixtures/mic.pcm ] || [ ! -s build/fixtures/remote.pcm ]; then
     scripts/fixtures.sh
 fi
 cp build/fixtures/mic.pcm build/fixtures/remote.pcm "$dst/Resources/fixtures/"
-for file in "$dst/Resources/.speech/"*.dylib "$dst/Resources/.speech/"tape-*; do
-    codesign --force --sign - "$file"
+# Tape is arm64 only, the downloaded libraries are universal.
+for file in "$dst/Resources/.speech/"*.dylib; do
+    if lipo "$file" -verify_arch x86_64; then lipo "$file" -thin arm64 -output "$file"; fi
 done
-codesign --force --sign - "$app"
+# Local builds are ad hoc. A release passes its Developer ID in TAPE_SIGN.
+sign() {
+    if [ -n "${TAPE_SIGN:-}" ]; then codesign --force --options runtime --timestamp --sign "$TAPE_SIGN" "$@"
+    else codesign --force --sign - "$@"; fi
+}
+for file in "$dst/Resources/.speech/"*.dylib "$dst/Resources/.speech/"tape-* "$dst/MacOS/tape-bridge"; do
+    sign "$file"
+done
+sign --entitlements native/Tape.entitlements "$app"
 codesign --verify --deep --strict "$app"
 echo "$app"

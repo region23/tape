@@ -129,4 +129,4 @@ build/Tape.app/Contents/MacOS/Tape --smoke-llm "$PWD/build/check-llm" MODEL PORT
 
 ## Разработка
 
-Приложение пишется на Blood. Версия компилятора и правила указаны в [AGENTS.md](AGENTS.md), утверждённый дизайн лежит в [design](design/), исходные требования в [docs/requirements.md](docs/requirements.md). Иконка приложения пересобирается из `design/Tape-app-icon.svg` командой `scripts/icon.sh`.
+Приложение пишется на Blood. Версия компилятора и правила указаны в [AGENTS.md](AGENTS.md), утверждённый дизайн лежит в [design](design/), исходные требования в [docs/requirements.md](docs/requirements.md). Иконка приложения пересобирается из `design/Tape-app-icon.svg` командой `scripts/icon.sh`. Порядок выпуска описан в [docs/release.md](docs/release.md).
