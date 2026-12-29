@@ -1,0 +1,101 @@
+namespace tape
+
+test "meters decode signed little endian samples, preserve channel order and scroll by time" {
+    let m = Meters {}
+    assert m.mic.len() == 22 && m.remote.len() == 22
+    for i in 0..22 { assert m.mic[i] == 0 && m.remote[i] == 0 }
+    let pcm = std.bytes.Bytes.new()
+    for _ in 0..800 {
+        pcm.push_u16_le(32768) // -32768, the signed edge
+        pcm.push_u16_le(0)
+    }
+    for _ in 0..800 {
+        pcm.push_u16_le(1)
+        pcm.push_u16_le(32767)
+    }
+    for _ in 0..800 {
+        pcm.push_u16_le(64512) // -1024
+        pcm.push_u16_le(1024)
+    }
+    meter_packet(mut m, pcm)
+    assert m.mic[19] == 20 && m.remote[19] == 0
+    assert m.mic[20] == 0 && m.remote[20] == 20
+    assert m.mic[21] == 8 && m.remote[21] == 8
+    let split = Meters {}
+    let offset: u64 = 0
+    while offset < pcm.len() {
+        let next = std.num.min(offset + 137*4, pcm.len())
+        meter_packet(mut split, pcm.view_of()[offset..next])
+        offset = next
+    }
+    for i in 0..22 {
+        assert split.mic[i] == m.mic[i] && split.remote[i] == m.remote[i]
+    }
+}
+
+test "meters ignore a click and quiet hiss for three seconds and recover independently" {
+    let m = Meters {}
+    let pcm = std.bytes.Bytes.new()
+    for i in 0..48000 {
+        pcm.push_u16_le(if i == 0 { 32767 } else if i % 2 == 0 { 50 } else { 65486 })
+        pcm.push_u16_le(0)
+    }
+    meter_packet(mut m, pcm.view_of()[..4])
+    assert m.mic_quiet == 1 && m.remote_quiet == 1
+    meter_packet(mut m, pcm.view_of()[4..])
+    assert m.mic_quiet == 48000 && m.remote_quiet == 48000
+    assert !quiet_track(.Recording, 39999) && quiet_track(.Recording, m.mic_quiet)
+    assert !quiet_track(.Paused, m.mic_quiet) && !quiet_track(.Idle, m.remote_quiet)
+    for i in 0..22 { assert m.mic[i] == 0 && m.remote[i] == 0 }
+    let voice = std.bytes.Bytes.new()
+    for _ in 0..800 {
+        voice.push_u16_le(3200)
+        voice.push_u16_le(0)
+    }
+    meter_packet(mut m, voice)
+    assert m.mic_quiet == 0 && m.remote_quiet == 48800
+    assert !quiet_track(.Recording, m.mic_quiet) && quiet_track(.Recording, m.remote_quiet)
+    assert m.mic[21] > 0 && m.remote[21] == 0
+    meter_packet(mut m, pcm.view_of()[..22*800*4])
+    for i in 0..22 { assert m.mic[i] == 0 && m.remote[i] == 0 }
+}
+
+test "meters use the fixture and fallback samples actually persisted" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-levels")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = tape.library.begin_synthetic(t.path())?
+        let mic = t.join("mic.pcm")?
+        let remote = t.join("remote.pcm")?
+        std.sys.write_text(mic, "\x00\x00".repeat(800))?
+        std.sys.write_text(remote, "\x00\x04".repeat(800))?
+        let m = Meters {}
+        let first = tape.library.append_fixture(dir, 0, 800, mic, remote)?
+        meter_packet(mut m, first)
+        assert m.mic[21] == 0 && m.remote[21] == 8
+        let second = tape.library.append_tones(dir, 800, 800)?
+        meter_packet(mut m, second)
+        assert m.mic[21] == 12 && m.remote[21] == 12
+    }
+}
+
+test "meters skip rejected and paused Chrome packets" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-web-levels")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = App { prefs: Settings { root: t.path().clone() }, home: t.path().clone(), phase: .Recording }
+        a.web.recording = true
+        a.web.epoch = 1
+        let mic = Vec.filled<u8>(3200, 0)
+        let remote = Vec.filled<u8>(3200, 4)
+        let msg = WebMessage { op: "pcm", epoch: 1, mic: std.enc.base64_str(mic, .Standard), remote: std.enc.base64_str(remote, .Standard) }
+        assert append_packet(mut a, msg, 100)?
+        assert a.meters.mic_quiet == 1600 && a.meters.remote_quiet == 0
+        assert a.meters.remote[20] > 0 && a.meters.remote[21] > 0
+        assert !append_packet(mut a, msg, 110)?
+        a.phase = .Paused
+        msg.sequence = 1
+        assert !append_packet(mut a, msg, 120)?
+        assert a.meters.mic_quiet == 1600 && a.meters.remote[19] == 0
+    }
+}

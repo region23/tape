@@ -20,6 +20,34 @@ priv fn click(mut a: App, id: i32) needs { Machine } fails { std.sys.IoError } {
     handle(mut a, id)?
 }
 
+// Only the local Python fixture provides this second, authenticated catalogue.
+// Exercise the actual secure field, keyboard retry and in-memory model menu.
+priv fn smoke_catalog(mut a: App) -> bool needs { Machine } fails { std.sys.IoError } {
+    let base = a.prefs.ai.base.clone()
+    a.prefs.ai.base = "$base/auth"
+    Desktop.set(110, a.prefs.ai.base, false)
+    Desktop.set(112, "", false)
+    click(mut a, 31)?
+    if !a.hint.contains("401") || !a.models.is_empty() { return false }
+    snapshot(a, 1, "api-key-required")?
+    Desktop.set(111, "fixture-right", false)
+    if !Desktop.edit_command(true) || Desktop.poll(400) != 31 { return false }
+    handle(mut a, 31)?
+    if field(111) != "fixture-right" || field(112) != "test-auth" || field(113) != "8192" { return false }
+    if a.models.len() != 1 || a.prefs.keyed || a.prefs.ai.model != "tape-fixture" { return false }
+    click(mut a, 32)?
+    if field(151).is_empty() { return false }
+    Desktop.set(111, "fixture-wrong", false)
+    click(mut a, 31)?
+    if !a.hint.contains("отклонил") || !a.models.is_empty() || !a.catalog_base.is_empty() { return false }
+    if field(111) != "fixture-wrong" || field(112) != "test-auth" || !field(151).is_empty() { return false }
+    a.prefs.ai.base = base
+    a.hint = ""
+    settings_page(mut a, 22)?
+    std.sys.Stdio.eprintln("model catalog · HTTP 401 · Enter · Bearer · draft retained")
+    true
+}
+
 // Runs through the same actions as the status item. No TCC prompts, calendar,
 // real devices, user settings or stored credentials. Only the fixture port.
 priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
@@ -27,6 +55,15 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
     Desktop.appearance(false)
     click(mut a, 1)?
     let _ = Desktop.poll(150)
+    if !(std.os.target() is .Windows) {
+        for _ in 0..4 {
+            if !Desktop.visible(0) { return 1 }
+            click(mut a, 1)?
+            if Desktop.visible(0) { return 1 }
+            click(mut a, 1)?
+        }
+        if !Desktop.visible(0) { return 1 }
+    }
     snapshot(a, 0, "menu")?
     Desktop.appearance(true)
     menu(a)
@@ -37,9 +74,23 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
     snapshot(a, 4, "contrast")?
     click(mut a, 11)?
     snapshot(a, 1, "general")?
+    if std.os.target() is .MacOs {
+        a.login = 2
+        general_page(a)
+        snapshot(a, 1, "general-approval")?
+        a.login = 3
+        general_page(a)
+        snapshot(a, 1, "general-local")?
+        a.login = 0
+        general_page(a)
+    }
     click(mut a, 23)?
     snapshot(a, 1, "privacy")?
     click(mut a, 22)?
+    if std.os.target() is .MacOs && a.prefs.ai.model == "tape-fixture" && !smoke_catalog(mut a)? {
+        std.sys.Stdio.eprintln("model catalog auth check failed · ${a.hint}")
+        return 1
+    }
     if !a.prefs.ai.model.is_empty() {
         click(mut a, 31)?
         click(mut a, 33)?
@@ -113,6 +164,8 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
     click(mut a, 3)?
     let started = std.sys.Clock.now()
     let paused = false
+    let saw_mic = false
+    let saw_remote = false
     while a.frames < 224000 {
         let _ = Desktop.poll(65)
         handle(mut a, 0)?
@@ -129,7 +182,7 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
                 return 1
             }
             click(mut a, 4)?
-            if a.phase != .Paused { return 1 }
+            if a.phase != .Paused || a.meters.mic_quiet != 0 || a.meters.remote_quiet != 0 { return 1 }
             snapshot(a, 2, "pause-a")?
             snapshot(a, 4, "contrast-paused")?
             snapshot(a, 0, "paused")?
@@ -144,7 +197,20 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
             if a.phase != .Recording || a.frames != frozen || same_image(a, "pause-b", "resumed")? { return 1 }
             paused = true
         }
+        // The two local speech fixtures alternate. The silent channel should
+        // switch sides without ever opening the microphone or a device.
+        if !saw_mic && a.frames >= 72000 && quiet_track(a.phase, a.meters.remote_quiet) && a.meters.mic_quiet < 1600 {
+            render_meters(a)
+            snapshot(a, 0, "mic-signal")?
+            saw_mic = true
+        }
+        if !saw_remote && a.frames >= 160000 && quiet_track(a.phase, a.meters.mic_quiet) && a.meters.remote_quiet < 1600 {
+            render_meters(a)
+            snapshot(a, 0, "system-signal")?
+            saw_remote = true
+        }
     }
+    if !saw_mic || !saw_remote { std.sys.Stdio.eprintln("Missing channel level or silence indication"); return 1 }
     click(mut a, 5)?
     std.sys.Stdio.eprintln("${a.dir}\n${a.note}")
     if a.phase != .Ready {

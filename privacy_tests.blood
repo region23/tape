@@ -1,0 +1,35 @@
+namespace tape
+
+test "privacy prompts direct denied audio and call detector to the right settings" {
+    let a = App { prefs: Settings { root: "" }, home: "", requested_permission: 2 }
+    a.hint = permission_hint(2, 0)
+    assert update_permission(mut a, 2, 2)
+    assert a.hint == "Ожидаем ответа macOS…"
+    assert can_request(2, 2)
+    assert can_request(5, 2)
+    assert !can_request(1, 2) && !can_request(3, 2)
+    assert update_permission(mut a, 2, -1)
+    assert a.hint.contains("Запись экрана")
+    assert permission_hint(5, -1).contains("Универсальный доступ")
+    assert permission_hint(5, -2).contains("Системные настройки")
+    assert update_permission(mut a, 2, 1)
+    assert a.hint == "Доступ разрешён."
+    assert !can_request(2, 1)
+    assert !update_permission(mut a, 2, 1)
+    assert update_permission(mut a, 2, 0)
+    assert permission_label(a.permission_status[2]) == "Нет доступа"
+    assert a.hint.contains("Запись экрана")
+}
+
+test "privacy updates keep newer messages and demo never requests access" {
+    provide { Desktop } {
+        let a = App { prefs: Settings { root: "" }, home: "", demo: true, page: 23 }
+        request_permission(mut a, 5)
+        assert !read_permissions(mut a, true)
+        assert a.hint.is_empty() && a.permission_status[5] == 0
+        a.requested_permission = 1
+        a.hint = "Другое сообщение"
+        assert update_permission(mut a, 1, 1)
+        assert a.hint == "Другое сообщение"
+    }
+}

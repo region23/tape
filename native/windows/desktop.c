@@ -16,6 +16,8 @@ typedef struct {
     RECT rect;
     WCHAR *value, *tip;
     bool hidden, checked;
+    uint8_t levels[22];
+    bool silent;
 } Widget;
 typedef struct {
     Widget items[256];
@@ -87,7 +89,18 @@ static void paint_widget(DRAWITEMSTRUCT *d) {
     bool left = GetParent(v->h)==tape_windows[1] && v->rect.left < px(211);
     COLORREF color = accent ? 0xffffff : k==1 || k==16 ? secondary() : ink();
     FillRect(dc,&r,left ? side : bg);
-    if (k==9) {
+    if (k==25) {
+        int mid=r.bottom/2;
+        COLORREF tint=!wcscmp(v->value,L"blue") ? RGB(30,133,244) : RGB(18,161,145);
+        if (v->silent) {
+            SetDCBrushColor(dc,RGB(239,49,56));
+            FillRect(dc,&(RECT){0,mid-px(1),r.right,mid+px(1)},GetStockObject(DC_BRUSH));
+        } else for (int i=0;i<22;i++) {
+            int h=px(max(2,v->levels[i])), x=px(2+3*i);
+            SetDCBrushColor(dc,v->levels[i] ? tint : dark ? 0x686868 : 0xbebebe);
+            FillRect(dc,&(RECT){x,mid-h/2,x+px(2),mid-h/2+h},GetStockObject(DC_BRUSH));
+        }
+    } else if (k==9) {
         InflateRect(&r,-px(2),-px(2));
         COLORREF fill = disabled ? 0xb0aead : v->checked ? 0xcc6700 : 0x898887;
         rounded(dc,r,px(22),fill,fill);
@@ -118,7 +131,9 @@ static void paint_widget(DRAWITEMSTRUCT *d) {
                 r.left = glyph.right + px(5);
             }
             SelectObject(dc,fonts[25]);
+            if (!disabled && k==4 && !wcscmp(v->value,L"circle.fill")) SetTextColor(dc,RGB(238,20,40));
             DrawTextW(dc,symbol(v->value),-1,&glyph,style|DT_CENTER);
+            SetTextColor(dc,disabled ? secondary() : color);
             SelectObject(dc,fonts[k]);
         } else if (button(k) && !row) style |= DT_CENTER;
         if (!button(k) && r.bottom > px(34)) style = DT_NOPREFIX | DT_WORD_ELLIPSIS | DT_WORDBREAK;
@@ -324,7 +339,7 @@ void tape_enable(int tag,bool enabled,SLICE(reason)) {
 }
 void tape_control(int k,int tag,int x,int y,int w,int h,SLICE(label),SLICE(value)) {
     Form *f=&forms[current];
-    if (f->count >= (int)ARRAYSIZE(f->items) || k<0 || k>24) return;
+    if (f->count >= (int)ARRAYSIZE(f->items) || k<0 || k>25) return;
     Widget *v=&f->items[f->count++];
     *v=(Widget){.kind=k,.tag=tag,.group=f->group,.hidden=f->hidden,.value=WIDE(value),
                 .rect={px(x),px(y),px(x+w),px(y+h)}};
@@ -362,6 +377,14 @@ void tape_control(int k,int tag,int x,int y,int w,int h,SLICE(label),SLICE(value
         SendMessageW(v->h,EM_SETCUEBANNER,TRUE,(LPARAM)s);
     }
     tooltip(v,s);
+}
+void tape_wave(int tag,const uint8_t *levels,size_t count,bool silent) {
+    Widget *v=lookup(tag);
+    if (!v || !v->h || v->kind!=25 || count!=sizeof(v->levels)) return;
+    if (silent==v->silent && !memcmp(v->levels,levels,count)) return;
+    v->silent=silent;
+    memcpy(v->levels,levels,count);
+    InvalidateRect(v->h,NULL,FALSE);
 }
 void tape_set(int tag,SLICE(value),bool add) {
     Widget *v=lookup(tag);

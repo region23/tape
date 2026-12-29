@@ -9,11 +9,17 @@ priv struct App {
     note: str = ""
     at: u64 = 0
     frames: u64 = 0
+    meters: Meters = Meters {}
+    input_gap: bool = false
+    login: i32 = 0
+    login_checked: u64 = 0
     live: bool = false
     compare_this_call: bool = false
     quit: bool = false
     page: i32 = 20
     hint: str = ""
+    permission_status: [i32; 6] = [0, 0, 0, 0, 0, 0]
+    requested_permission: i32 = 0
     offset: u64 = 0
     site_edit: Option<u64> = .None
     advanced: bool = false
@@ -33,8 +39,8 @@ priv fn status(a: App) -> str {
     match a.phase {
         .Idle => "Ожидание"
         .Starting => "Ожидание звука…"
-        .Recording => "Запись   ${timer(a.frames)}"
-        .Paused => "Пауза   ${timer(a.frames)}"
+        .Recording => "Запись ${timer(a.frames)}"
+        .Paused => "Пауза ${timer(a.frames)}"
         .Encoding => "Сохранение аудио"
         .Recognition => "Распознавание речи · TinyASR"
         .Summary => "Подготовка итогов"
@@ -73,14 +79,47 @@ priv fn key_store() -> str {
     if std.os.target() is .Windows { "Диспетчере учётных данных" } else { "Keychain" }
 }
 
+// A status-item press toggles. A recording or processing update only redraws.
+priv fn toggle_menu(a: App) needs { Desktop } {
+    if Desktop.visible(0) { Desktop.show(-1) }
+    else { menu(a) }
+}
+
+// Show only the levels of audio that was accepted for this recording. No
+// microphone or system stream is opened just to display these meters.
+priv fn quiet_track(p: Phase, samples: u64) -> bool {
+    p == .Recording && samples >= tape.library.SAMPLE_RATE * 5 / 2
+}
+
+priv fn track_detail(a: App) -> str {
+    if a.phase == .Paused { return "Запись приостановлена" }
+    if a.input_gap { return "Нет данных от источника звука" }
+    if a.phase == .Starting { return "Подключаем источники звука…" }
+    let remote = quiet_track(a.phase, a.meters.remote_quiet)
+    let mic = quiet_track(a.phase, a.meters.mic_quiet)
+    if mic && remote { return "На обеих дорожках тишина" }
+    if mic { return "Нет сигнала с микрофона" }
+    if remote { return if a.web.recording { "Нет звука во вкладке" } else { "Нет сигнала на дорожке «Система»" } }
+    "Текущая встреча"
+}
+
+priv fn render_meters(a: App) needs { Desktop } {
+    if !Desktop.visible(0) { return }
+    Desktop.wave(104, a.meters.remote.view_of(), a.input_gap || quiet_track(a.phase, a.meters.remote_quiet))
+    Desktop.wave(105, a.meters.mic.view_of(), a.input_gap || quiet_track(a.phase, a.meters.mic_quiet))
+    if active(a.phase) || a.phase == .Starting { Desktop.set(106, track_detail(a), false) }
+}
+
 priv fn menu(a: App) needs { Desktop } {
     let running = active(a.phase) || a.phase == .Starting
     let busy = a.phase is .Encoding | .Recognition | .Summary
-    Desktop.view(0, 352, 370, "")
-    text_at(20, 10, 200, "Tape", 22, 27)
-    if !running && !busy {
-        icon_button(7, 258, 8, "Последняя запись", "clock.arrow.circlepath")
-        icon_button(8, 302, 8, "Импорт аудио…", "square.and.arrow.down")
+    Desktop.view(0, 352, 414, "")
+    text_at(20, 10, 140, "Tape", 22, 27)
+    if !busy {
+        text_at(182, 13, 77, "Система", 1)
+        text_at(182, 42, 77, "Микрофон", 1)
+        Desktop.control(25, 104, 264, 14, 68, 22, if a.web.recording { "Звук вкладки Chrome" } else { "Системное аудио выбранного приложения" }, "blue")
+        Desktop.control(25, 105, 264, 43, 68, 22, "Звук микрофона", "teal")
     }
     let dot = match a.phase {
         .Recording | .Paused => "red"
@@ -89,16 +128,15 @@ priv fn menu(a: App) needs { Desktop } {
         _ => "gray"
     }
     Desktop.control(14, 0, 20, 47, 12, 12, "", dot)
-    Desktop.control(20, 101, 40, 41, 292, 24, status(a), "")
+    Desktop.control(20, 101, 40, 41, if busy { 292 } else { 138 }, 24, status(a), "")
     line(20, 76, 312)
     if running {
-        let detail = if a.phase != .Paused { "Текущая встреча" } else if a.live { "Звук поступает, но не сохраняется" } else { "Запись приостановлена" }
-        text_at(20, 87, 312, detail, 1)
+        Desktop.control(1, 106, 20, 87, 312, 21, track_detail(a), "")
         text_at(20, 108, 312, if a.live || a.web.recording { capture_label(a) } else { "Тестовая встреча" }, 2, 24)
-        if a.phase == .Paused { Desktop.control(4, 4, 16, 144, 146, 36, "Продолжить", "play.fill") }
-        else { Desktop.control(4, 4, 16, 144, 146, 36, "Пауза", "pause.fill") }
+        if a.phase == .Paused { Desktop.control(4, 4, 16, 144, 155, 36, "Продолжить", "circle.fill") }
+        else { Desktop.control(4, 4, 16, 144, 155, 36, "Пауза", "pause.fill") }
         if !active(a.phase) { Desktop.enable(4, false, "Ожидание звука") }
-        Desktop.control(5, 5, 172, 144, 164, 36, "Остановить", "stop.fill")
+        Desktop.control(5, 5, 181, 144, 155, 36, "Остановить", "stop.fill")
     } else if busy {
         let step = if a.phase == .Encoding { 1i32 } else if a.phase == .Recognition { 2 } else { 3 }
         let count = if a.prefs.ai.model.is_empty() { 2i32 } else { 3 }
@@ -109,24 +147,27 @@ priv fn menu(a: App) needs { Desktop } {
             text_at(20, 87, 312, "Запись на этом устройстве", 1)
             text_at(20, 108, 312, if a.prefs.selected_app.is_empty() { "Микрофон и звук приложения" } else { app_name(a.prefs.selected_app) }, 2, 24)
         } else { text_at(20, 88, 312, a.note, 0, 51) }
-        Desktop.control(4, 3, 16, 144, 146, 36, "Тест записи", "waveform")
-        Desktop.control(5, 2, 172, 144, 164, 36, "Записать…", "circle.fill")
+        Desktop.control(4, 3, 16, 144, 155, 36, "Тест записи", "waveform")
+        Desktop.control(5, 2, 181, 144, 155, 36, "Записать…", "circle.fill")
     }
-    line(20, 195, 312)
-    text_at(20, 207, 252, "Автозапись встреч")
-    toggle(10, 294, 205, "Автозапись встреч", a.prefs.automatic)
+    button(7, 16, 192, 155, "Последняя запись")
+    button(8, 181, 192, 155, "Импорт аудио…")
     line(20, 239, 312)
-    button(6, 10, 245, 332, "Открыть папку встреч", 7, "folder")
-    line(20, 282, 312)
-    button(11, 10, 287, 332, "Настройки…", 7, "gearshape")
-    line(20, 324, 312)
-    button(12, 10, 330, 332, "Выйти из Tape", 7, "power")
+    text_at(20, 251, 252, "Автозапись встреч")
+    toggle(10, 294, 249, "Автозапись встреч", a.prefs.automatic)
+    line(20, 283, 312)
+    button(6, 10, 289, 332, "Открыть папку встреч", 7, "folder")
+    line(20, 326, 312)
+    button(11, 10, 331, 332, "Настройки…", 7, "gearshape")
+    line(20, 368, 312)
+    button(12, 10, 374, 332, "Выйти из Tape", 7, "power")
     if running || busy {
-        for id in [10i32, 11, 12] { Desktop.enable(id, false, "Доступно после обработки записи") }
+        for id in [7i32, 8, 10, 11, 12] { Desktop.enable(id, false, "Доступно после обработки записи") }
     } else {
         Desktop.enable(10, !(std.os.target() is .Windows), if std.os.target() is .Windows { "В Windows доступен ручной запуск" } else { "Настроить источники и обнаружение звонков" })
     }
     Desktop.show(0)
+    if !busy { render_meters(a) }
 }
 
 priv fn sidebar(a: App, title: str) needs { Desktop } {
@@ -154,6 +195,12 @@ priv fn sidebar(a: App, title: str) needs { Desktop } {
 priv fn ai_page(a: App) needs { Desktop } {
     sidebar(a, "ИИ и распознавание")
     let cfg = a.prefs.ai
+    if a.hint.is_empty() && !a.advanced {
+        let tip = if a.prefs.keyed { "Ключ привязан к сохранённому адресу. Нажмите ↻ для загрузки моделей." }
+            else if cfg.base == (tape.llm.Config {}).base { "Для oMLX с авторизацией вставьте ключ из раздела «Безопасность». Нажмите ↻ рядом с полем «Модель»." }
+            else { "Если сервер требует API-ключ, вставьте его и нажмите ↻ рядом с полем «Модель»." }
+        Desktop.set(102, tip, false)
+    }
     Desktop.group(150, a.advanced)
     text_at(238, 74, 500, "Распознавание речи", 2)
     Desktop.control(19, 30, 235, 105, 506, 34, "Язык распознавания", "")
@@ -167,9 +214,9 @@ priv fn ai_page(a: App) needs { Desktop } {
     text_at(238, 247, 145, "Base URL")
     input(110, 388, 242, 350, "Адрес сервера", cfg.base)
     text_at(238, 291, 145, "API-ключ")
-    input(111, 388, 286, if a.prefs.keyed { 306 } else { 350 }, if a.prefs.keyed { "Сохранён в ${key_store()}" } else { "Необязательно" }, "", 11)
+    input(111, 388, 286, if a.prefs.keyed { 306 } else { 350 }, if a.prefs.keyed { "Сохранён в ${key_store()}" } else { "Ключ сервера, если требуется" }, "", 11)
     if a.prefs.keyed { icon_button(35, 706, 285, "Удалить сохранённый ключ…", "trash") }
-    text_at(238, 335, 145, "Модель")
+    Desktop.control(0, 153, 238, 335, 145, 21, if a.catalog_base == cfg.base { "Модель (${a.models.len()})" } else { "Модель" }, "")
     input(112, 388, 330, 306, "Выберите или введите имя модели", cfg.model, 12)
     if a.catalog_base == cfg.base { for model in a.models { Desktop.set(112, model, true) } }
     icon_button(31, 706, 329, "Обновить список моделей", "arrow.clockwise")
@@ -268,15 +315,17 @@ priv fn privacy_page(a: App) needs { Desktop } {
         let y = 110 + i.to_i32() * 46
         if i > 0 { line(252, y, 472) }
         let kind = if i == 3 { 5i32 } else { i.to_i32()+1 }
-        let s = if a.demo { 0 } else { Desktop.permission(kind, false) }
+        let s = a.permission_status[kind.to_u64()]
         symbol(251, y+11, icons[i])
         text_at(285, y+13, 165, labels[i])
-        text_at(462, y+13, 126, if s == 1 { "Разрешено" } else if s == -1 { "Отказано" } else { "Нет доступа" }, 1)
+        text_at(462, y+13, 126, permission_label(s), 1)
         if s == 1 { symbol(690, y+11, "checkmark.circle") }
-        else { button(if i == 3 { 57 } else { i.to_i32()+50 }, 594, y+7, 130, if s == -1 { "Настройки…" } else { "Запросить…" }) }
+        else if can_request(kind, s) {
+            button(if i == 3 { 57 } else { i.to_i32()+50 }, 594, y+7, 130, if s == 0 && kind != 5 { "Запросить…" } else { "Настройки…" })
+        }
     }
     if !windows {
-        text_at(238, 302, 500, "Для звука приложения нужен доступ к записи экрана. Видео не сохраняется. Детектор проверяет состояние кнопок звонка.", 1, 51)
+        text_at(238, 302, 500, "Для звука нужна запись экрана и системного аудио. Видео не сохраняется. Для детектора нужен «Универсальный доступ».", 1, 51)
         text_at(238, 361, 433, "Искать встречу в календаре после записи")
         toggle(58, 696, 359, "Искать встречу в календаре", a.prefs.calendar_match)
     }
@@ -293,17 +342,28 @@ priv fn privacy_page(a: App) needs { Desktop } {
 
 priv fn general_page(a: App) needs { Desktop } {
     sidebar(a, "Общие")
-    text_at(238, 74, 500, "Папка встреч", 2)
-    group_box(238, 111, 500, 56)
-    symbol(251, 127, "folder")
-    text_at(285, 129, 390, a.prefs.root)
-    icon_button(6, 694, 123, "Открыть папку встреч", "arrow.up.forward.square")
-    button(55, 238, 185, 176, "Выбрать папку…")
-    text_at(238, 238, 433, "Удалять временные дорожки после обработки")
-    toggle(80, 696, 236, "Удалять временные дорожки", a.prefs.cleanup)
-    text_at(238, 269, 500, "Останутся MP3 и все версии текстов. При повторном распознавании Tape восстановит дорожки из MP3 с потерей качества.", 1, 49)
-    text_at(238, 331, 433, "Показывать «Кто говорил?» после распознавания")
-    toggle(81, 696, 329, "Показывать окно подтверждения имён", a.prefs.review)
+    text_at(238, 68, 390, "Запускать Tape при входе в систему")
+    toggle(87, 696, 66, "Запускать Tape при входе в систему", a.login == 1)
+    if a.login < 0 { Desktop.enable(87, false, login_caption(a.login)) }
+    if a.login == 2 || a.login == 3 {
+        button(88, 548, 94, 190, if a.login == 2 { "Отменить запрос" } else { "Объекты входа…" })
+        text_at(238, 98, 302, login_caption(a.login), 1)
+    } else {
+        if std.os.target() is .Windows { icon_button(88, 648, 62, "Автозагрузка Windows", "gearshape") }
+        text_at(238, 98, 500, login_caption(a.login), 1)
+    }
+    line(238, 135, 500)
+    text_at(238, 157, 282, "Папка встреч", 2)
+    button(55, 562, 151, 176, "Выбрать папку…")
+    group_box(238, 196, 500, 48)
+    symbol(251, 208, "folder")
+    text_at(285, 210, 390, a.prefs.root)
+    icon_button(6, 694, 204, "Открыть папку встреч", "arrow.up.forward.square")
+    text_at(238, 263, 433, "Удалять временные дорожки после обработки")
+    toggle(80, 696, 261, "Удалять временные дорожки", a.prefs.cleanup)
+    text_at(238, 292, 500, "Останутся MP3 и все версии текстов. При повторном распознавании Tape восстановит дорожки из MP3 с потерей качества.", 1, 39)
+    text_at(238, 339, 433, "Показывать «Кто говорил?» после распознавания")
+    toggle(81, 696, 337, "Показывать окно подтверждения имён", a.prefs.review)
     line(238, 376, 500)
     text_at(238, 393, 500, "После сбоя можно продолжить обработку последней записи.", 1)
     button(56, 238, 436, 238, "Восстановить запись…", 4, "arrow.counterclockwise")

@@ -188,8 +188,9 @@ priv fn append_frames(dir: str, data: [u8], start: Option<u64>) needs { std.sys.
 }
 
 /// Both inputs are mono 16 kHz PCM S16LE, aligned one-for-one.
+/// Return the already interleaved buffer for live meters without a file reread.
 pub fn append(dir: str, mic: [u8], remote: [u8], start: Option<u64> = .None)
-    needs { std.sys.Fs } fails { std.sys.IoError }
+    -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError }
 {
     if mic.len() != remote.len() || mic.len() % 2 != 0 { fail invalid(dir) }
     let data = std.bytes.Bytes.with_capacity(mic.len() * 2)
@@ -199,9 +200,10 @@ pub fn append(dir: str, mic: [u8], remote: [u8], start: Option<u64> = .None)
         data.push_bytes(remote[j..j+2])
     }
     append_frames(dir, data, start)?
+    data
 }
 
-pub fn append_tones(dir: str, start: u64, frames: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn append_tones(dir: str, start: u64, frames: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
     if frames > SAMPLE_RATE * 60 { fail invalid(dir) }
     let data = std.bytes.Bytes.with_capacity(frames * FRAME_BYTES)
     for i in 0..frames {
@@ -209,6 +211,7 @@ pub fn append_tones(dir: str, start: u64, frames: u64) needs { std.sys.Fs } fail
         data.push_u16_le(if (start % 32 + i) % 32 < 16 { 3200 } else { 62336 })
     }
     append_frames(dir, data, .Some(start))?
+    data
 }
 
 priv fn fixture(path: str, start: u64, frames: u64) -> std.bytes.Bytes
@@ -229,7 +232,7 @@ priv fn fixture(path: str, start: u64, frames: u64) -> std.bytes.Bytes
 }
 
 pub fn append_fixture(dir: str, start: u64, frames: u64, mic_pcm_path: str, remote_pcm_path: str)
-    needs { std.sys.Fs } fails { std.sys.IoError }
+    -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError }
 {
     if frames > SAMPLE_RATE * 60 { fail invalid(dir) }
     let mic = fixture(mic_pcm_path, start, frames)?

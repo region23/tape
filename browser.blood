@@ -51,7 +51,7 @@ priv fn browser_finish(mut a: App, quit: bool) needs { Machine } fails { std.sys
 }
 
 priv fn browser_action(mut a: App, action: i32) needs { Machine } fails { std.sys.IoError } {
-    if action == 1 { menu(a); return }
+    if action == 1 { toggle_menu(a); return }
     if action == 6 {
         std.sys.Fs.make_dir_all(a.prefs.root)?
         Desktop.open(a.prefs.root)
@@ -78,7 +78,9 @@ priv fn append_packet(mut a: App, msg: WebMessage, now: u64) -> bool needs { Fil
     let .Some(mic) = web_samples(msg.mic) else { return false }
     let .Some(remote) = web_samples(msg.remote) else { return false }
     if a.frames == 0 { a.dir = tape.library.begin(a.prefs.root, "")? }
-    tape.library.append(a.dir, mic.view_of(), remote.view_of(), .Some(a.frames))?
+    let pcm = tape.library.append(a.dir, mic.view_of(), remote.view_of(), .Some(a.frames))?
+    meter_packet(mut a.meters, pcm)
+    a.input_gap = false
     a.web.sequence += 1
     a.web.audio_at = now
     a.frames += 1600
@@ -123,7 +125,10 @@ priv fn browser_message(mut a: App, msg: WebMessage, now: u64) -> bool needs { M
         if a.web.recording && msg.epoch < a.web.epoch { return true }
         if !append_packet(mut a, msg, now)? { return false }
         if a.phase == .Starting { set_phase(mut a, .Recording, "") }
-        else if !Desktop.reduce() || a.frames % 16000 == 0 { icon(a.phase, a.frames, status(a)) }
+        else if !Desktop.reduce() || a.frames % 16000 == 0 {
+            icon(a.phase, a.frames, status(a))
+            render_meters(a)
+        }
         return browser_command("ack:${msg.epoch}")
     }
     if msg.op == "arm" {

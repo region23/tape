@@ -1,0 +1,68 @@
+namespace tape
+
+// Read the actual OS registration. Never recreate it from settings.json.
+// 0 = not registered, 1 = registered, 2 = needs approval, 3 = not found.
+priv fn login_command(state: i32, action: i32) -> i32 {
+    if action == 88 { return if state == 2 { 2 } else { 3 } }
+    if state == 2 { return 3 }
+    if state == 1 { return 2 }
+    if state == 0 || state == 3 { return 1 }
+    0
+}
+
+priv fn login_caption(state: i32) -> str {
+    if state == -2 { return "В автозагрузке уже есть другая копия Tape." }
+    if state == 2 { return "Включите Tape в объектах входа macOS." }
+    if state == 3 { return "macOS не нашла Tape в объектах входа." }
+    if std.os.target() is .Windows {
+        if state < 0 { return "Не удалось проверить автозагрузку. Проверьте путь к Tape.exe." }
+        if state == 1 { return "Tape добавлен в автозагрузку. Проверьте разрешение в Windows." }
+        return "При входе кассета появится в области уведомлений."
+    }
+    if state < 0 { return "Откройте подписанное приложение Tape.app для настройки запуска." }
+    "При входе кассета появится в строке меню."
+}
+
+priv fn change_login(mut a: App, action: i32) needs { Desktop } {
+    if a.demo || a.page != 20 { return }
+    let command = login_command(a.login, action)
+    let result = Desktop.login(command)
+    a.login = if command == 3 || result < 0 { Desktop.login(0) } else { result }
+    if result < 0 || (command == 1 && result != 1 && result != 2) || (command == 2 && result > 0) {
+        a.hint = if command == 3 { "Не удалось открыть настройки запуска." }
+            else if std.os.target() is .Windows { "Не удалось изменить автозагрузку. Проверьте путь и права доступа." }
+            else if command == 1 { "macOS не подтвердила запуск. В «Объектах входа» проверьте список и при необходимости добавьте Tape.app кнопкой «+»." }
+            else { "Не удалось изменить запуск Tape. Проверьте «Основные → Объекты входа» в Системных настройках." }
+    }
+    // Preserve the focus of System Settings when the OS requires confirmation.
+    general_page(a)
+}
+
+priv fn login_tick(mut a: App) needs { Desktop, std.sys.Clock } {
+    if a.demo || a.page != 20 || !Desktop.visible(1) { return }
+    let now = std.sys.Clock.now()
+    if now < a.login_checked + 1_500_000_000 { return }
+    a.login_checked = now
+    let current = Desktop.login(0)
+    if current != a.login {
+        a.login = current
+        general_page(a)
+    }
+}
+
+test "login is opt-in and needs approval after user revocation" {
+    assert login_command(0, 87) == 1
+    assert login_command(1, 87) == 2
+    assert login_command(2, 87) == 3
+    assert login_command(2, 88) == 2
+    assert login_command(3, 87) == 1
+    assert login_command(3, 88) == 3
+    assert login_command(-2, 87) == 0
+    assert login_command(-1, 87) == 0
+    assert login_command(1, 88) == 3
+    provide { Desktop } {
+        let a = App { prefs: Settings { root: "" }, home: "", demo: true }
+        change_login(mut a, 87)
+        assert a.login == 0
+    }
+}

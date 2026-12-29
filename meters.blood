@@ -1,0 +1,65 @@
+namespace tape
+
+// Each column represents 50 ms of the same interleaved S16LE samples written
+// to disk. A partial column carries across arbitrary native/Chrome packet cuts.
+priv const METER_FRAMES: u64 = tape.library.SAMPLE_RATE / 20
+priv const METER_COLUMNS: u64 = 22
+
+priv struct Meters {
+    mic: Vec<u8> = Vec.filled<u8>(METER_COLUMNS, 0)
+    remote: Vec<u8> = Vec.filled<u8>(METER_COLUMNS, 0)
+    mic_quiet: u64 = 0
+    remote_quiet: u64 = 0
+    frames: u64 = 0
+    mic_sum: u64 = 0
+    remote_sum: u64 = 0
+}
+
+priv fn meter_level(sum: u64, frames: u64) -> u8 {
+    // Mean absolute amplitude. The gate uses a whole column even while it's
+    // filling, so one full-scale click in quiet audio cannot reset silence.
+    let thresholds: [u64; 20] = [
+        104, 138, 184, 246, 328, 437, 583, 777, 1036, 1382,
+        1843, 2457, 3277, 4370, 5827, 7771, 10362, 13818, 18427, 24573
+    ]
+    if sum < thresholds[0] * METER_FRAMES { return 0 }
+    let amplitude = sum / frames
+    let level: u8 = 0
+    // -50 dBFS through -2.5 dBFS in 2.5 dB steps.
+    for threshold in thresholds {
+        if amplitude < threshold { break }
+        level += 1
+    }
+    level
+}
+
+priv fn meter_packet(mut m: Meters, pcm: [u8]) {
+    let offset: u64 = 0
+    while offset < pcm.len() / 4 {
+        if m.frames == 0 {
+            m.mic.consume(1)
+            m.remote.consume(1)
+            m.mic.push(0)
+            m.remote.push(0)
+        }
+        let count = std.num.min(METER_FRAMES - m.frames, pcm.len() / 4 - offset)
+        for i in offset..offset + count {
+            // Widen before abs() for -32768.
+            m.mic_sum += std.bytes.load_i16_le(pcm, i * 4).to_i32().abs().to_u64()
+            m.remote_sum += std.bytes.load_i16_le(pcm, i * 4 + 2).to_i32().abs().to_u64()
+        }
+        m.frames += count
+        let mic = meter_level(m.mic_sum, m.frames)
+        let remote = meter_level(m.remote_sum, m.frames)
+        m.mic[METER_COLUMNS-1] = mic
+        m.remote[METER_COLUMNS-1] = remote
+        m.mic_quiet = if mic == 0 { m.mic_quiet + count } else { 0 }
+        m.remote_quiet = if remote == 0 { m.remote_quiet + count } else { 0 }
+        if m.frames == METER_FRAMES {
+            m.frames = 0
+            m.mic_sum = 0
+            m.remote_sum = 0
+        }
+        offset += count
+    }
+}

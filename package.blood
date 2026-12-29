@@ -10,9 +10,9 @@ Package {
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
         macos: Link {
-            c_sources: ["native/mac.m", "native/privacy.m", "native/capture.m", "native/bridge.m", "native/call.m"]
+            c_sources: ["native/mac.m", "native/login.m", "native/privacy.m", "native/capture.m", "native/bridge.m", "native/call.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "ApplicationServices", "AVFoundation", "EventKit", "Security", "CoreGraphics", "UniformTypeIdentifiers", "QuartzCore", "UserNotifications", "ScreenCaptureKit", "CoreMedia", "AudioToolbox", "CoreAudio"]
+            frameworks: ["AppKit", "ApplicationServices", "AVFoundation", "EventKit", "Security", "ServiceManagement", "CoreGraphics", "UniformTypeIdentifiers", "QuartzCore", "UserNotifications", "ScreenCaptureKit", "CoreMedia", "AudioToolbox", "CoreAudio"]
         }
     }
 }

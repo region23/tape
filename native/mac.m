@@ -8,13 +8,63 @@ static NSWindow *panel;
 static NSView *canvas;
 static NSMutableArray<NSNumber *> *events;
 static NSImage *image;
+static BOOL waiting;
 
-@interface TapeTarget : NSObject <NSApplicationDelegate, NSTextFieldDelegate>
+// Status-item actions can arrive from AppKit while nextEvent is still waiting
+// for an event in our own window. Wake the Blood loop in that case only.
+static void enqueue(NSInteger tag) {
+    [events addObject:@(tag)];
+    if (waiting) {
+        [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
+            modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:YES];
+    }
+}
+
+// Anchor to the cassette itself. The adjacent timer changes the button width
+// both at start/stop and when a recording passes one hour.
+static NSRect cassetteRect(void) {
+    NSStatusBarButton *button = item.button;
+    NSRect bounds = button.bounds;
+    NSRect icon = [button.cell imageRectForBounds:bounds];
+    if (button.title.length && icon.size.width > 0 && NSContainsRect(bounds, icon)) {
+        bounds.origin.x = NSMinX(icon);
+        bounds.size.width = icon.size.width;
+    }
+    return bounds;
+}
+
+static void positionMenu(void) {
+    NSStatusBarButton *button = item.button;
+    [popup showRelativeToRect:cassetteRect() ofView:button
+        preferredEdge:button.flipped ? NSRectEdgeMaxY : NSRectEdgeMinY];
+}
+
+@interface TapeTarget : NSObject <NSApplicationDelegate, NSTextFieldDelegate, NSPopoverDelegate>
 @property (weak) NSButton *submit;
 @property (weak) NSButton *cancel;
+@property (strong) id outsideClick;
 @end
 @implementation TapeTarget
-- (void)action:(NSControl *)control { [events addObject:@(control.tag)]; }
+- (void)action:(NSControl *)control { enqueue(control.tag); }
+- (void)alignMenu:(NSNotification *)notification {
+    if (popup.shown) positionMenu();
+}
+- (void)popoverDidShow:(NSNotification *)notification {
+    // Only while the menu is up. No global keyboard monitor or Accessibility
+    // access. Clicks in our own windows are handled in tape_poll.
+    if (self.outsideClick) return;
+    self.outsideClick = [NSEvent addGlobalMonitorForEventsMatchingMask:
+        NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown
+        handler:^(NSEvent *event) {
+            (void)event;
+            if (!NSPointInRect(NSEvent.mouseLocation, item.button.window.frame)) [popup close];
+        }];
+}
+- (void)popoverDidClose:(NSNotification *)notification {
+    if (self.outsideClick) [NSEvent removeMonitor:self.outsideClick];
+    self.outsideClick = nil;
+}
+- (void)applicationDidResignActive:(NSNotification *)notification { [popup close]; }
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)view doCommandBySelector:(SEL)command {
     if (command == @selector(insertNewline:) && self.submit) { [self.submit performClick:nil]; return YES; }
     if (command == @selector(cancelOperation:) && self.cancel) { [self.cancel performClick:nil]; return YES; }
@@ -22,11 +72,11 @@ static NSImage *image;
 }
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
     if (panel.visible) [panel makeKeyAndOrderFront:nil];
-    else if (!popup.shown) [events addObject:@(1)];
+    else if (!popup.shown) enqueue(1);
     return NO;
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
-    [events addObject:@(-1)];
+    enqueue(-1);
     return NSTerminateCancel;
 }
 @end
@@ -38,14 +88,42 @@ static TapeTarget *target;
 - (BOOL)isFlipped { return YES; }
 @end
 
+// Blood supplies a short envelope, never PCM, to this read-only indicator.
+@interface TapeWave : NSView
+@property NSInteger tag;
+@property NSColor *tint;
+@property NSData *levels;
+@property BOOL silent;
+@end
+@implementation TapeWave
+@synthesize tag;
+- (void)drawRect:(NSRect)dirty {
+    CGFloat mid = NSMidY(self.bounds);
+    if (self.silent) {
+        [NSColor.systemRedColor setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(0,mid-1,NSWidth(self.bounds),2) xRadius:1 yRadius:1] fill];
+        return;
+    }
+    const uint8_t *bars = self.levels.bytes;
+    for (NSUInteger i=0; i<self.levels.length; i++) {
+        CGFloat h = MAX(2,bars[i]);
+        [(bars[i] ? self.tint : NSColor.tertiaryLabelColor) setFill];
+        NSRect r = NSMakeRect(2+3*i,mid-h/2,2,h);
+        [[NSBezierPath bezierPathWithRoundedRect:r xRadius:1 yRadius:1] fill];
+    }
+}
+@end
+
 // A shared cell layout keeps the leading symbol and text on the same baseline
 // when the native button changes selection. NSButton handles focus and actions.
 @interface TapeButton : NSButton
 @property NSInteger style;
 @property BOOL hovered;
+@property BOOL recordSymbol;
 @property NSTrackingArea *tracking;
 @end
 @implementation TapeButton
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return self.window == popup.contentViewController.view.window; }
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (self.tracking) [self removeTrackingArea:self.tracking];
@@ -95,7 +173,8 @@ static TapeTarget *target;
     if (self.image) {
         NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:row ? 16 : self.style == 15 ? 15 : 12
             weight:row || self.style == 15 ? NSFontWeightRegular : NSFontWeightSemibold];
-        cfg = [cfg configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithPaletteColors:@[ink]]];
+        NSColor *symbol = self.recordSymbol && self.enabled ? NSColor.systemRedColor : ink;
+        cfg = [cfg configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithPaletteColors:@[symbol]]];
         NSImage *img = [self.image imageWithSymbolConfiguration:cfg];
         CGFloat cx = icon ? NSMidX(rect) : start + (row ? 11 : 7);
         [img drawInRect:NSMakeRect(round(cx-img.size.width/2),round(NSMidY(rect)-img.size.height/2),
@@ -135,10 +214,20 @@ int tape_start(void) {
         item.button.target = target;
         item.button.action = @selector(action:);
         item.button.tag = 1;
+        [item.button sendActionOn:NSEventMaskLeftMouseDown];
         item.button.imagePosition = NSImageLeft;
         item.button.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
         popup = [NSPopover new];
-        popup.behavior = NSPopoverBehaviorTransient;
+        // A transient popover can dismiss itself on the very click that
+        // toggles it. Give one press to Blood, without an animated close race.
+        popup.behavior = NSPopoverBehaviorApplicationDefined;
+        popup.animates = NO;
+        popup.delegate = target;
+        item.button.postsFrameChangedNotifications = YES;
+        [NSNotificationCenter.defaultCenter addObserver:target selector:@selector(alignMenu:)
+            name:NSViewFrameDidChangeNotification object:item.button];
+        [NSNotificationCenter.defaultCenter addObserver:target selector:@selector(alignMenu:)
+            name:NSWindowDidMoveNotification object:item.button.window];
         popup.contentViewController = [NSViewController new];
         popup.contentViewController.view = [TapeCanvas new];
         panel = [[NSWindow alloc] initWithContentRect:NSZeroRect styleMask:
@@ -168,8 +257,16 @@ int tape_poll(int ms) {
     @autoreleasepool {
         NSDate *end = [NSDate dateWithTimeIntervalSinceNow:ms/1000.];
         while (!events.count && end.timeIntervalSinceNow > 0) {
+            waiting = YES;
             NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:end
                 inMode:NSDefaultRunLoopMode dequeue:YES];
+            waiting = NO;
+            if (popup.shown && event) {
+                if (event.type == NSEventTypeKeyDown && event.keyCode == 53) { [popup close]; continue; }
+                if ((event.type == NSEventTypeLeftMouseDown || event.type == NSEventTypeRightMouseDown ||
+                     event.type == NSEventTypeOtherMouseDown) && event.window != item.button.window &&
+                    event.window != popup.contentViewController.view.window) [popup close];
+            }
             if (event) [NSApp sendEvent:event];
             [NSApp updateWindows];
         }
@@ -202,8 +299,10 @@ void tape_show(int window) {
             [panel makeKeyAndOrderFront:nil];
             [panel makeFirstResponder:nil];
         } else if (window == 0 && !popup.isShown) {
-            [NSApp activateIgnoringOtherApps:YES];
-            [popup showRelativeToRect:item.button.bounds ofView:item.button preferredEdge:NSRectEdgeMinY];
+            [item.button.window layoutIfNeeded];
+            positionMenu();
+            [popup.contentViewController.view.window makeKeyWindow];
+            [popup.contentViewController.view.window displayIfNeeded];
         }
     }
 }
@@ -238,8 +337,8 @@ void tape_enable(int tag, bool enabled, TEXT(reason)) {
 }
 void tape_focus(int tag, int submit, int cancel) {
     @autoreleasepool {
-        target.submit = (NSButton *)find(submit);
-        target.cancel = (NSButton *)find(cancel);
+        target.submit = submit > 0 ? (NSButton *)find(submit) : nil;
+        target.cancel = cancel > 0 ? (NSButton *)find(cancel) : nil;
         [(NSTextField *)find(tag) setDelegate:target];
         [panel makeFirstResponder:find(tag)];
     }
@@ -298,6 +397,7 @@ void tape_control(int type, int tag, int x, int y, int w, int h, TEXT(label), TE
         } else if ((type >= 4 && type <= 8) || type == 15 || type == 24) {
             TapeButton *b = [TapeButton buttonWithTitle:s target:target action:@selector(action:)];
             b.style = type;
+            b.recordSymbol = type == 4 && [v isEqualToString:@"circle.fill"];
             b.bordered = NO;
             b.focusRingType = NSFocusRingTypeExterior;
             if (v.length) b.image = [NSImage imageWithSystemSymbolName:v accessibilityDescription:nil];
@@ -322,6 +422,14 @@ void tape_control(int type, int tag, int x, int y, int w, int h, TEXT(label), TE
             f.cell.scrollable = YES;
             f.cell.wraps = NO;
             view = f;
+        } else if (type == 25) {
+            TapeWave *wave = [TapeWave new];
+            wave.tag = tag;
+            wave.tint = [v isEqualToString:@"blue"] ? NSColor.systemBlueColor : NSColor.systemTealColor;
+            wave.accessibilityElement = YES;
+            wave.accessibilityRole = NSAccessibilityImageRole;
+            wave.toolTip = s;
+            view = wave;
         } else if (type == 14) {
             NSColor *color = @{@"red":NSColor.systemRedColor, @"blue":NSColor.systemBlueColor,
                 @"gray":NSColor.systemGrayColor, @"orange":NSColor.systemOrangeColor, @"green":NSColor.systemGreenColor}[v];
@@ -386,6 +494,18 @@ void tape_control(int type, int tag, int x, int y, int w, int h, TEXT(label), TE
 static NSTextView *editor(NSView *v) {
     return [(NSScrollView *)v.subviews.firstObject documentView];
 }
+void tape_wave(int tag, const uint8_t *levels, size_t count, bool silent) {
+    @autoreleasepool {
+        TapeWave *wave = (TapeWave *)find(tag);
+        if (![wave isKindOfClass:TapeWave.class] || count != 22) return;
+        if (wave.silent == silent && wave.levels.length == count && !memcmp(wave.levels.bytes,levels,count)) return;
+        wave.levels = [NSData dataWithBytes:levels length:count];
+        wave.silent = silent;
+        wave.accessibilityValue = silent ? @"Нет сигнала" : @"";
+        wave.toolTip = silent ? [wave.accessibilityLabel stringByAppendingString:@" · Нет сигнала"] : wave.accessibilityLabel;
+        wave.needsDisplay = YES;
+    }
+}
 void tape_set(int tag, TEXT(text), bool add) {
     @autoreleasepool {
         NSControl *c = (NSControl *)find(tag);
@@ -397,6 +517,7 @@ void tape_set(int tag, TEXT(text), bool add) {
             else [(NSComboBox *)c removeAllItems];
         } else if ([c isKindOfClass:TapeGroup.class]) editor(c).string = STR(text);
         else if (!add) {
+            if ([c isKindOfClass:NSTextField.class] && ![(NSTextField *)c isEditable] && [c.stringValue isEqualToString:STR(text)]) return;
             c.stringValue = STR(text);
             if ([c isKindOfClass:NSTextField.class] && ![(NSTextField *)c isEditable]) {
                 c.accessibilityLabel = STR(text);
@@ -478,9 +599,13 @@ void tape_present(TEXT(timer), TEXT(tip)) {
     @autoreleasepool {
         [image unlockFocus];
         item.button.image = image;
-        item.button.title = STR(timer);
-        item.button.toolTip = STR(tip);
-        item.button.accessibilityLabel = STR(tip);
+        if (![item.button.title isEqualToString:STR(timer)]) {
+            item.button.title = STR(timer);
+        }
+        if (![item.button.toolTip isEqualToString:STR(tip)]) {
+            item.button.toolTip = STR(tip);
+            item.button.accessibilityLabel = STR(tip);
+        }
     }
 }
 
@@ -490,7 +615,8 @@ static void collectControls(NSView *view, NSMutableArray *controls) {
     for (NSView *child in view.subviews) {
         if (child.hidden) continue;
         if ([child isKindOfClass:TapeGroup.class]) collectControls(child,controls);
-        else if ([child isKindOfClass:NSControl.class] || [child isKindOfClass:NSScrollView.class]) [controls addObject:child];
+        else if ([child isKindOfClass:NSControl.class] || [child isKindOfClass:NSScrollView.class] ||
+                 [child isKindOfClass:TapeWave.class]) [controls addObject:child];
     }
 }
 static BOOL fits(NSView *view) {

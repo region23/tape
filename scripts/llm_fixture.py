@@ -21,9 +21,16 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
+        if self.path == "/v1/auth/models":
+            header = self.headers.get("Authorization")
+            if header != "Bearer fixture-right":
+                self.server.seen["no-key" if header is None else "bad-key"] += 1
+                return self.send(401, {"error": "must-not-echo-server-body"})
+            self.server.seen["authorized"] += 1
+            return self.send(200, {"data": [{"id": "test-auth", "max_model_len": 8192}]})
         if self.path != "/v1/models":
             return self.send(404, {})
-        if self.headers.get("Authorization"):
+        if "Authorization" in self.headers:
             return self.send(401, {})
         self.send(200, {"data": [{"id": "tape-fixture", "max_model_len": 16384}]})
 
@@ -45,6 +52,11 @@ class Fixture(BaseHTTPRequestHandler):
                 if model == "tokenize":
                     return self.send(200, {"count": 1300, "max_model_len": 8192})
                 return self.send(404, {})
+            if self.path == "/v1/auth/chat/completions":
+                if self.headers.get("Authorization") != "Bearer fixture-right":
+                    return self.send(401, {})
+                assert text == "Test" and model == "test-auth"
+                return self.send(200, {"choices": [{"message": {"content": "OK"}}]})
             if self.path != "/v1/chat/completions":
                 return self.send(404, {})
             if self.server.scenario and model == "short-probe" and text == "Test":
@@ -105,6 +117,9 @@ def main():
                 check=True,
             )
             assert server.seen["tape-fixture"] == 1
+            assert server.seen["no-key"] == 1
+            assert server.seen["bad-key"] == 1
+            assert server.seen["authorized"] == 1
             assert server.seen["retry"] == 1
             assert server.seen["tokenize"] == 1
             assert server.seen["deny"] == 0

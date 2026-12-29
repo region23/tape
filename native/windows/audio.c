@@ -55,6 +55,11 @@ int tape_permission(int kind,bool ask) {
     return -1;
 }
 
+int tape_permission_view(int kind, bool force) {
+    (void)force;
+    return tape_permission(kind, false);
+}
+
 // Exact executable path in our logon session. Chromium child processes may
 // share the same executable. Reject multiple independent roots.
 static HANDLE target_process(const WCHAR *path) {

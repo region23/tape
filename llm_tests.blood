@@ -16,6 +16,26 @@ test "model list with selected context" {
     let reply = catalog(r#"{"data":[{"id":"a"},{"id":"b","max_model_len":65536}]}"#, "b")?
     assert reply.models.len() == 2 && reply.models[1] == "b"
     assert reply.context == 65536
+    let one = catalog(r#"{"data":[{"id":"a","context_length":4096}]}"#, "")?
+    assert one.models.len() == 1 && one.context == 4096
+    let multiple = catalog(r#"{"data":[{"id":"a","context_length":4096},{"id":"b"}]}"#, "")?
+    assert multiple.context == 0
+    let missing = catalog(r#"{"data":[{"id":"a","context_length":4096}]}"#, "typed")?
+    assert missing.context == 0
+    assert !catalog(r#"{"data":[]}"#, "")?.error.is_empty()
+}
+
+test "only reuse the saved key for an empty draft at the exact same API base" {
+    let base = "http://127.0.0.1:8000/v1"
+    assert use_saved_key(true, base, base, "")
+    assert !use_saved_key(true, base, base, "draft")
+    assert !use_saved_key(false, base, base, "")
+    assert !use_saved_key(true, base, "http://127.0.0.1:8001/v1", "")
+    assert !use_saved_key(true, base, "$base/other", "")
+    assert !use_saved_key(true, base, "https://example.org/v1", "")
+    assert valid_key("") && valid_key("fixture-right")
+    assert !valid_key("Bearer fixture-right") && !valid_key("a\rb")
+    assert !valid_key("x".repeat(16385))
 }
 
 test "reject header injection and accidental remote transmission before spawning" {
@@ -87,6 +107,16 @@ test "loopback OpenAI fixture" {
         assert list.models.len() == 1 && list.models[0] == "tape-fixture"
         assert list.context == 16384
         assert models(cfg, "fixture-wrong").error.contains("401")
+        let protected = Config { base: "${cfg.base}/auth", model: "test-auth" }
+        let missing = models(protected, "")
+        assert missing.unauthorized && missing.error.contains("401") && missing.error.contains("Введите")
+        assert missing.models.is_empty() && !missing.error.contains("must-not-echo-server-body")
+        let rejected = models(protected, "fixture-wrong")
+        assert rejected.unauthorized && rejected.error.contains("отклонил") && !rejected.error.contains("fixture-wrong")
+        let accepted = models(protected, "fixture-right")
+        assert !accepted.unauthorized && accepted.error.is_empty() && accepted.models[0] == "test-auth"
+        assert probe(protected, "").unauthorized
+        assert probe(protected, "fixture-right").error.is_empty()
         assert probe(cfg, "fixture-right").error == ""
         let budget_probe = cfg.clone()
         budget_probe.model = "short-probe"

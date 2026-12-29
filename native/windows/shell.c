@@ -8,6 +8,37 @@
 static HWND owner(void) {
     return IsWindowVisible(tape_windows[1]) ? tape_windows[1] : NULL;
 }
+
+// Portable Win32 builds have no MSIX StartupTask. Only the user's switch
+// writes this per-user registration. Leave Windows startup policy untouched.
+int tape_login(int command) {
+    if (command==3) {
+        return (INT_PTR)ShellExecuteW(owner(),L"open",L"ms-settings:startupapps",NULL,NULL,SW_SHOWNORMAL)>32 ? 0 : -1;
+    }
+    if (command<0 || command>2) return -1;
+    static const WCHAR key[]=L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    // The documented limit is 260 characters, including the two quotes.
+    WCHAR path[261], current[261];
+    DWORD len=GetModuleFileNameW(NULL,path+1,ARRAYSIZE(path)-2);
+    if (!len || len>=ARRAYSIZE(path)-2) return -1;
+    path[0]=path[len+1]=L'"';
+    path[len+2]=0;
+    DWORD bytes=(len+3)*sizeof(WCHAR), size=sizeof(current);
+    LSTATUS result=RegGetValueW(HKEY_CURRENT_USER,key,L"Tape",RRF_RT_REG_SZ|RRF_NOEXPAND,NULL,current,&size);
+    if (result==ERROR_FILE_NOT_FOUND || result==ERROR_PATH_NOT_FOUND) {
+        if (command!=1) return 0;
+        if (RegSetKeyValueW(HKEY_CURRENT_USER,key,L"Tape",REG_SZ,path,bytes)!=ERROR_SUCCESS) return -1;
+    } else {
+        if (result==ERROR_MORE_DATA || result==ERROR_UNSUPPORTED_TYPE) return -2;
+        if (result!=ERROR_SUCCESS) return -1;
+        // Never modify an entry that targets another copy or has arguments.
+        if (bytes!=size || memcmp(path,current,size)) return -2;
+        if (command!=2) return 1;
+        if (RegDeleteKeyValueW(HKEY_CURRENT_USER,key,L"Tape")!=ERROR_SUCCESS) return -1;
+    }
+    return tape_login(0);
+}
+
 size_t choose_path(int tag,char *out,size_t cap) {
     WCHAR path[32768]={0};
     if (tag==-2) {

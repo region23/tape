@@ -17,6 +17,20 @@ pub struct Reply {
     pub error: str = ""
     pub models: Vec<str> = []
     pub context: u64 = 0
+    pub unauthorized: bool = false
+}
+
+/// A typed draft takes priority. Never borrow credentials across Base URLs.
+pub fn use_saved_key(keyed: bool, saved_base: str, draft_base: str, draft: str) -> bool {
+    keyed && draft.is_empty() && saved_base == draft_base
+}
+
+pub fn valid_key(key: str) -> bool {
+    if key.len() > 16384 { return false }
+    for c in key.chars() {
+        if c < 33 || c > 126 { return false }
+    }
+    true
 }
 
 pub fn default_prompt() -> str {
@@ -61,15 +75,15 @@ priv struct Response {
 
 // -q disables ~/.curlrc. Input is a quoted curl config on stdin. The key
 // and transcript are never part of argv, environment, temporary files or logs.
-priv fn transport(input: str) -> std.sys.Output needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+priv fn transport(input: str, listing: bool) -> std.sys.Output needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let windows = std.os.target() is .Windows
     let system = std.sys.Env.var("SystemRoot") ?? r"C:\Windows"
     let cmd = std.sys.command(if windows { std.path.join_in(std.path.host_flavor(), system, r"System32\curl.exe") } else { "/usr/bin/curl" })
     cmd.args = ["-q", "-gsS", "--noproxy", "*", "--proto", "=http,https",
-        "--connect-timeout", "5", "--max-time", "300", "--max-filesize", "8388608",
+        "--connect-timeout", "5", "--max-time", if listing { "10" } else { "300" }, "--max-filesize", "8388608",
         "--write-out", "\n%{http_code}", "--config", "-"]
     if !windows { cmd.env = .Some([]) }
-    cmd.timeout_ns = 310_000_000_000
+    cmd.timeout_ns = if listing { 15_000_000_000 } else { 310_000_000_000 }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
     if (try child.write_all(input)) is .Err(err) {
         child.abort()
@@ -83,9 +97,7 @@ priv fn request(ep: Endpoint, key: str, path: str, body: str) -> Response needs 
     let url = "${ep.url}$path"
     let input = "url = ${std.json.encode(url)}\n"
     if !key.is_empty() {
-        for c in key.chars() {
-            if c < 33 || c > 126 { return Response { error: "Проверьте символы в ключе API." } }
-        }
+        if !valid_key(key) { return Response { error: "Проверьте символы в ключе API." } }
         let header = "Authorization: Bearer $key"
         input.push("header = ${std.json.encode(header)}\n")
     }
@@ -94,13 +106,17 @@ priv fn request(ep: Endpoint, key: str, path: str, body: str) -> Response needs 
         input.push("data-binary = ${std.json.encode(body)}\n")
     }
     let unavailable = Response { error: "Сервер недоступен. Проверьте адрес, сертификат и время ответа." }
-    let .Ok(out) = try transport(input) else { return unavailable }
+    let .Ok(out) = try transport(input, path == "/models") else { return unavailable }
     if out.status != .Code(0) { return unavailable }
     let end = out.stdout.rfind("\n") ?? out.stdout.len()
     if end == out.stdout.len() { return unavailable }
     let code = std.num.parse_u64(out.stdout[end + 1..]) ?? 0
     if code == 0 { return unavailable }
-    if code == 401 { return Response { code, error: "HTTP 401. Требуется действующий API-ключ." } }
+    if code == 401 {
+        let error = if key.is_empty() { "HTTP 401. Сервер требует API-ключ. Введите его в разделе «ИИ и речь»." }
+            else { "HTTP 401. Сервер отклонил API-ключ. Проверьте адрес и ключ." }
+        return Response { code, error }
+    }
     let error = if code == 200 { "" } else { "Ошибка сервера HTTP $code." }
     Response { code, body: out.stdout[..end].clone(), error }
 }
@@ -111,7 +127,7 @@ priv fn catalog(body: str, model: str) -> Reply fails { std.json.Bad } {
     while data.next_elem()? is .Some(item) {
         let id = item.field("id")?.as_str()?
         if id.is_empty() || id.contains("\n") || id.contains("\r") { continue }
-        if id == model {
+        if id == model || (model.is_empty() && answer.models.is_empty()) {
             for field in ["max_model_len", "context_length", "max_context_window", "context_window"] {
                 let n = item.u64_or(field, 0) ?? 0
                 if n > 0 {
@@ -122,13 +138,15 @@ priv fn catalog(body: str, model: str) -> Reply fails { std.json.Bad } {
         }
         answer.models.push(id)
     }
+    // The form can select a sole model when the field is empty.
+    if model.is_empty() && answer.models.len() != 1 { answer.context = 0 }
     if answer.models.is_empty() { answer.error = "Список моделей пуст. Укажите модель вручную." }
     answer
 }
 
 pub fn models(cfg: Config, key: str) -> Reply needs { std.sys.Process, std.sys.Env } {
     let result = request(endpoint(cfg), key, "/models", "")
-    if !result.error.is_empty() { return Reply { error: result.error } }
+    if !result.error.is_empty() { return Reply { error: result.error, unauthorized: result.code == 401 } }
     catalog(result.body, cfg.model) ?? Reply { error: "Неверный формат списка моделей. Введите модель вручную." }
 }
 
@@ -168,6 +186,7 @@ priv fn system_prompt(cfg: Config) -> str {
 priv struct Completion {
     text: str = ""
     error: str = ""
+    unauthorized: bool = false
     too_long: bool = false
     truncated: bool = false
 }
@@ -200,7 +219,7 @@ priv fn complete(ep: Endpoint, cfg: Config, key: str, system: str, text: str) ->
     let response = request(ep, key, "/chat/completions", std.json.encode(chat))
     if !response.error.is_empty() {
         let too_long = context_error(response)
-        return Completion { error: response.error, too_long }
+        return Completion { error: response.error, too_long, unauthorized: response.code == 401 }
     }
     read_choice(response.body) ?? Completion { error: "Неверный формат ответа chat/completions." }
 }
@@ -213,7 +232,7 @@ pub fn probe(cfg: Config, key: str) -> Reply needs { std.sys.Process, std.sys.En
     // A reasoning model can consume the short probe budget before emitting
     // "OK". This establishes connectivity only. Never publish partial text.
     if result.truncated { return Reply { text: "Сервер доступен · ответ обрезан" } }
-    if !result.error.is_empty() { return Reply { error: result.error } }
+    if !result.error.is_empty() { return Reply { error: result.error, unauthorized: result.unauthorized } }
     Reply { text: "Модель доступна" }
 }
 

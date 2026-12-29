@@ -3,6 +3,8 @@ namespace tape
 priv bundle Machine = { Files, Desktop, std.sys.Stdio, std.tasks.Tasks }
 
 priv fn set_phase(mut a: App, p: Phase, message: str) needs { Desktop } {
+    a.input_gap = false
+    if p != .Recording { a.meters = Meters {} }
     a.phase = p
     a.note = message.clone()
     icon(a.phase, a.frames, status(a))
@@ -70,9 +72,12 @@ priv fn tick(mut a: App, drain: bool) needs { Files, Desktop } fails { std.sys.I
             return
         }
         if n == 0 { return }
+        a.at = std.sys.Clock.now()
+        a.input_gap = false
         count = n.to_u64()
         if a.frames == 0 { a.dir = tape.library.begin(a.prefs.root, "")? }
-        tape.library.append(a.dir, mic.view_of()[..2*count], remote.view_of()[..2*count], .Some(a.frames))?
+        let pcm = tape.library.append(a.dir, mic.view_of()[..2*count], remote.view_of()[..2*count], .Some(a.frames))?
+        if a.phase != .Paused { meter_packet(mut a.meters, pcm) }
     } else {
         count = std.num.min((std.sys.Clock.now() - a.at) / 62500, 16000)
         if count == 0 { return }
@@ -80,18 +85,22 @@ priv fn tick(mut a: App, drain: bool) needs { Files, Desktop } fails { std.sys.I
         let fixtures = std.sys.Env.var("TAPE_FIXTURES_DIR") ?? "build/fixtures"
         let mic = std.path.join_in(std.path.host_flavor(), fixtures, "mic.pcm")
         let remote = std.path.join_in(std.path.host_flavor(), fixtures, "remote.pcm")
-        if std.sys.Fs.exists(mic)? && std.sys.Fs.exists(remote)? {
+        let pcm = if std.sys.Fs.exists(mic)? && std.sys.Fs.exists(remote)? {
             tape.library.append_fixture(a.dir, a.frames, count, mic, remote)?
         } else {
             if a.demo { fail std.sys.IoError { path: mic, kind: .NotFound } }
             tape.library.append_tones(a.dir, a.frames, count)?
         }
+        meter_packet(mut a.meters, pcm)
         a.at += count * 62500
     }
     let redraw = !Desktop.reduce() || a.frames / 16000 != (a.frames + count) / 16000
     a.frames += count
     if a.phase == .Starting { set_phase(mut a, .Recording, "") }
-    else if redraw { icon(a.phase, a.frames, status(a)) }
+    else if redraw {
+        icon(a.phase, a.frames, status(a))
+        render_meters(a)
+    }
 }
 
 priv fn credential(prefs: Settings) -> Option<str> needs { Desktop } {
@@ -104,7 +113,7 @@ priv fn credential(prefs: Settings) -> Option<str> needs { Desktop } {
 
 priv fn pump(mut a: App) needs { Desktop } {
     let action = Desktop.poll(60)
-    if action == 1 { menu(a) }
+    if action == 1 { toggle_menu(a) }
     if action == 6 { Desktop.open(a.prefs.root) }
     if action == -1 { a.quit = true }
 }
@@ -212,7 +221,7 @@ priv fn handle(mut a: App, action: i32) needs { Machine } fails { std.sys.IoErro
     if a.web.recording { browser_action(mut a, action)?; return }
     let running = active(a.phase) || a.phase == .Starting
     if running { recording_action(mut a, action)? }
-    if action == 1 { menu(a); return }
+    if action == 1 { toggle_menu(a); return }
     if action == 6 {
         std.sys.Fs.make_dir_all(a.prefs.root)?
         Desktop.open(a.prefs.root)
@@ -313,8 +322,20 @@ priv fn run_ui(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
     if a.demo { return smoke(mut a)? }
     if a.page == 21 { settings_page(mut a, 21)? }
     while !a.quit {
+        login_tick(mut a)
+        privacy_tick(mut a)
         browser_tick(mut a) catch { e => failed(mut a, io_message(e)) }
-        let delay: i32 = if a.phase is .Starting | .Recording { 65 } else { 350 }
+        if !a.input_gap && (a.live || a.web.recording) && a.phase is .Starting | .Recording {
+            let last = if a.live { a.at / 1000000 } else { a.web.audio_at }
+            if std.sys.Clock.now() / 1000000 >= last + 2500 {
+                a.input_gap = true
+                a.meters = Meters {}
+                render_meters(a)
+            }
+        }
+        let delay: i32 = if a.phase is .Starting | .Recording { 65 }
+            else if a.page == 23 && Desktop.visible(1) { 100 }
+            else { 350 }
         let action = Desktop.poll(delay)
         handle(mut a, action) catch { e => failed(mut a, io_message(e)) }
     }

@@ -7,39 +7,135 @@
 #import <UserNotifications/UserNotifications.h>
 
 static EKEventStore *store;
+
+// Keep the authorization gate independent from the display snapshot. Capture
+// and calendar access must check the actual permission even after revocation.
+static int accessStatus(int kind) {
+    if (kind == 1) {
+        AVAuthorizationStatus s = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+        return s == AVAuthorizationStatusAuthorized ? 1 : s == AVAuthorizationStatusNotDetermined ? 0 : -1;
+    }
+    if (kind == 2) return CGPreflightScreenCaptureAccess();
+    if (kind == 3) {
+        EKAuthorizationStatus s = [EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent];
+        if (s == EKAuthorizationStatusFullAccess) return 1;
+        return s == EKAuthorizationStatusDenied || s == EKAuthorizationStatusRestricted ? -1 : 0;
+    }
+    if (kind == 5) return AXIsProcessTrusted();
+    return 0;
+}
+
+// Only the main thread touches these slots. Slow TCC checks never stall the
+// settings page. A late preflight must not overwrite a newer prompt's answer.
+typedef struct {
+    int status;
+    unsigned generation;
+    bool checking, requested, active;
+    NSTimeInterval nextCheck, fastUntil;
+} PermissionView;
+static PermissionView permissions[6];
+enum { OpenFailed = -2, Settings = -1, Granted = 1, Requesting = 2, Checking = 3 };
+
+int tape_permission_view(int kind, bool force) {
+    @autoreleasepool {
+        if (kind < 1 || kind > 5 || kind == 4) return OpenFailed;
+        PermissionView *p = &permissions[kind];
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        bool active = NSApp.active;
+        bool returned = active && !p->active;
+        p->active = active;
+        if (!p->checking && p->status != Requesting && (force || returned || now >= p->nextCheck)) {
+            if (!p->generation || force) p->status = Checking;
+            p->checking = true;
+            p->nextCheck = now + (now < p->fastUntil ? .25 : 1.5);
+            unsigned generation = ++p->generation;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                int status = accessStatus(kind);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (p->generation != generation) return;
+                    p->checking = false;
+                    if (status == Granted) p->fastUntil = 0;
+                    if (status != Granted && p->status == OpenFailed) return;
+                    p->status = status == 0 && p->requested ? Settings : status;
+                });
+            });
+        }
+        return p->status;
+    }
+}
+
+static NSString *privacyPane(int kind) {
+    switch (kind) {
+        case 1: return @"Privacy_Microphone";
+        case 2: return @"Privacy_ScreenCapture";
+        case 3: return @"Privacy_Calendars";
+        case 5: return @"Privacy_Accessibility";
+        default: return nil;
+    }
+}
+
+static void completeRequest(int kind, unsigned generation, bool granted, bool openSettings) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        PermissionView *p = &permissions[kind];
+        if (p->generation != generation) return;
+        p->nextCheck = 0;
+        if (granted || !openSettings) {
+            p->status = granted ? Granted : Settings;
+            return;
+        }
+        NSString *url = [@"x-apple.systempreferences:com.apple.preference.security?" stringByAppendingString:privacyPane(kind)];
+        [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:url]
+            configuration:[NSWorkspaceOpenConfiguration configuration]
+            completionHandler:^(NSRunningApplication *app, NSError *error) {
+                (void)app;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (p->generation == generation) p->status = error ? OpenFailed : Settings;
+                });
+            }];
+    });
+}
+
 int tape_permission(int kind, bool ask) {
     @autoreleasepool {
-        if (ask && !NSBundle.mainBundle.bundleIdentifier) return -1;
-        if (kind == 5) {
-            if (!ask) return AXIsProcessTrusted();
-            return AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt:@YES});
-        }
-        if (kind == 1) {
-            AVAuthorizationStatus s = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
-            if (s == AVAuthorizationStatusAuthorized) return 1;
-            if (s != AVAuthorizationStatusNotDetermined) {
-                if (ask) [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"]];
-                return -1;
-            }
-            if (ask) [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted){ (void)granted; }];
-        } else if (kind == 2) {
-            if (CGPreflightScreenCaptureAccess()) return 1;
-            if (ask && CGRequestScreenCaptureAccess()) return 1;
-        } else if (kind == 3) {
-            EKAuthorizationStatus s = [EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent];
-            if (s == EKAuthorizationStatusFullAccess) return 1;
-            if (s == EKAuthorizationStatusDenied || s == EKAuthorizationStatusRestricted) {
-                if (ask) [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars"]];
-                return -1;
-            }
-            if (ask) {
-                if (!store) store = [EKEventStore new];
-                [store requestFullAccessToEventsWithCompletion:^(BOOL granted, NSError *error){ (void)granted; (void)error; }];
-            }
-        } else if (kind == 4 && ask && NSBundle.mainBundle.bundleIdentifier) {
+        if (!ask) return accessStatus(kind);
+        if (!NSBundle.mainBundle.bundleIdentifier) return OpenFailed;
+        if (kind == 4) {
             [UNUserNotificationCenter.currentNotificationCenter requestAuthorizationWithOptions:UNAuthorizationOptionAlert completionHandler:^(BOOL granted, NSError *error){ (void)granted; (void)error; }];
+            return 0;
         }
-        return 0;
+        if (!privacyPane(kind)) return OpenFailed;
+        PermissionView *p = &permissions[kind];
+        bool direct = p->requested && (kind == 2 || kind == 5);
+        if (p->status == Requesting && !direct) return Requesting;
+        p->requested = true;
+        p->checking = false;
+        p->status = Requesting;
+        p->fastUntil = NSProcessInfo.processInfo.systemUptime + 30;
+        unsigned generation = ++p->generation;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            int status = accessStatus(kind);
+            if (status || direct) {
+                completeRequest(kind, generation, status == Granted, status != Granted);
+            } else if (kind == 1) {
+                [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
+                    completeRequest(kind, generation, granted, false);
+                }];
+            } else if (kind == 3) {
+                EKEventStore *request = [EKEventStore new];
+                [request requestFullAccessToEventsWithCompletion:^(BOOL granted, NSError *error) {
+                    (void)request; // Retain the dedicated store through this request only.
+                    (void)error;
+                    completeRequest(kind, generation, granted, false);
+                }];
+            } else {
+                // CG does not prompt again after denial. AX's prompt is async
+                // and may be suppressed. Route both to their exact TCC pane.
+                bool granted = kind == 2 ? CGRequestScreenCaptureAccess() :
+                    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt:@YES});
+                completeRequest(kind, generation, granted, !granted);
+            }
+        });
+        return Requesting;
     }
 }
 

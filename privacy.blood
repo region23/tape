@@ -1,0 +1,72 @@
+namespace tape
+
+// Display states returned by the host. A snapshot never authorizes recording
+// or event access. Those operations still call Desktop.permission directly.
+priv fn permission_label(status: i32) -> str {
+    match status {
+        1 => "Разрешено"
+        2 => "Запрос…"
+        3 => "Проверка…"
+        _ => "Нет доступа"
+    }
+}
+
+priv fn can_request(kind: i32, status: i32) -> bool {
+    status <= 0 || (status == 2 && (kind == 2 || kind == 5))
+}
+
+priv fn permission_hint(kind: i32, status: i32) -> str {
+    if status == 1 { return "Доступ разрешён." }
+    if status == 2 || status == 3 { return "Ожидаем ответа macOS…" }
+    let pane = match kind {
+        1 => "Микрофон"
+        2 => "Запись экрана и системного аудио"
+        3 => "Календари"
+        _ => "Универсальный доступ"
+    }
+    if status == -2 { return "Откройте «Системные настройки» → «Конфиденциальность и безопасность» → «$pane» и включите Tape." }
+    if kind == 2 { return "Включите Tape в разделе «$pane». Если доступ уже включён, перезапустите Tape." }
+    if kind == 5 { return "Включите Tape в разделе «$pane». Если приложения нет в списке, добавьте Tape.app кнопкой «+»." }
+    "Включите Tape в разделе «$pane» в настройках конфиденциальности macOS."
+}
+
+priv fn update_permission(mut a: App, kind: i32, status: i32) -> bool {
+    let i = kind.to_u64()
+    let previous = a.permission_status[i]
+    if previous == status { return false }
+    if a.requested_permission == kind && a.hint == permission_hint(kind, previous) {
+        a.hint = permission_hint(kind, status)
+    }
+    a.permission_status[i] = status
+    true
+}
+
+priv fn read_permissions(mut a: App, force: bool) -> bool needs { Desktop } {
+    if a.demo { return false }
+    let changed = false
+    for kind in [1i32, 2, 3, 5] {
+        if std.os.target() is .Windows && kind > 2 { break }
+        if update_permission(mut a, kind, Desktop.permission_view(kind, force)) { changed = true }
+    }
+    changed
+}
+
+priv fn request_permission(mut a: App, kind: i32) needs { Desktop } {
+    if a.demo || !can_request(kind, a.permission_status[kind.to_u64()]) { return }
+    let status = Desktop.permission(kind, true)
+    if std.os.target() is .Windows {
+        let _ = read_permissions(mut a, true)
+        a.hint = "После изменения разрешений обновите статус."
+    } else {
+        a.requested_permission = kind
+        a.permission_status[kind.to_u64()] = status
+        a.hint = permission_hint(kind, status)
+    }
+    // Do not call Desktop.show here. It would take focus back from macOS.
+    privacy_page(a)
+}
+
+priv fn privacy_tick(mut a: App) needs { Desktop } {
+    if a.demo || a.page != 23 || std.os.target() is .Windows || !Desktop.visible(1) { return }
+    if read_permissions(mut a, false) { privacy_page(a) }
+}
