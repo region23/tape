@@ -2,8 +2,7 @@ cask "tape" do
   version "@VERSION@"
   sha256 "@SHA256@"
 
-  url "https://github.com/region23/tape/releases/download/v#{version}/Tape-#{version}.zip",
-      verified: "github.com/region23/tape/"
+  url "https://github.com/region23/tape/releases/download/v#{version}/Tape-#{version}.zip"
   name "Tape"
   desc "Local-first meeting recorder and AI notetaker"
   homepage "https://tape.makeitbeta.ru/"
