@@ -23,7 +23,7 @@ scoop bucket add region23 https://github.com/region23/scoop-bucket
 scoop install region23/tape
 ```
 
-Обновление: `brew upgrade --cask tape` или `scoop update tape`.
+Обновление: `brew update && brew upgrade --cask tape` или `scoop update tape`.
 
 ## Как пользоваться
 
