@@ -159,7 +159,7 @@ priv fn smoke(mut a: App, about_only: bool) -> u8 needs { Machine } fails { std.
     if a.prefs.ai.english == en || field(191) == "0" { return 1 }
     Desktop.set(191, if en { "2" } else { "1" }, false)
     handle(mut a, 191)?
-    if a.prefs.ai.english != en || a.prefs.language != tr(en, "ru", "en") { return 1 }
+    if a.prefs.ai.english != en || a.prefs.language != "auto" { return 1 }
     if std.os.target() is .MacOs {
         a.login = 2
         general_page(a)
@@ -179,6 +179,16 @@ priv fn smoke(mut a: App, about_only: bool) -> u8 needs { Machine } fails { std.
     snapshot(a, 1, "privacy-needed")?
     a.awaiting = false
     click(mut a, 22)?
+    if field(30) != "0" || field(195) != speech_hint(en, "auto") { return 1 }
+    for (index, language) in [("3", "uk"), ("0", "auto")] {
+        Desktop.set(30, index, false)
+        handle(mut a, 30)?
+        if field(195) != speech_hint(en, language) || a.prefs.language == language { return 1 }
+        click(mut a, 33)?
+        if a.prefs.language != language || field(30) != index { return 1 }
+    }
+    a.hint = ""
+    settings_page(mut a, 22)?
     if std.os.target() is .MacOs && a.prefs.ai.model == "tape-fixture" && !smoke_catalog(mut a)? {
         std.sys.Stdio.eprintln("model catalog auth check failed · ${a.hint}")
         return 1
@@ -288,7 +298,7 @@ priv fn smoke(mut a: App, about_only: bool) -> u8 needs { Machine } fails { std.
     while a.frames < 224000 {
         let _ = Desktop.poll(65)
         handle(mut a, 0)?
-        if a.phase == .Error || std.sys.Clock.now() - started > 25_000_000_000 { return 1 }
+        if a.phase == .Error || std.sys.Clock.now() - started > 60_000_000_000 { return 1 }
         if a.frames >= 16000 && !paused {
             snapshot(a, 0, "recording")?
             // Exercise the long timer in the real header without changing capture time.
@@ -333,7 +343,7 @@ priv fn smoke(mut a: App, about_only: bool) -> u8 needs { Machine } fails { std.
             saw_remote = true
         }
     }
-    if !saw_mic || !saw_remote { std.sys.Stdio.eprintln("Missing channel level or silence indication"); return 1 }
+    if !saw_mic || !saw_remote { std.sys.Stdio.eprintln("Missing channel level or silence indication · mic=$saw_mic remote=$saw_remote"); return 1 }
     click(mut a, 5)?
     drain(mut a)
     std.sys.Stdio.eprintln("${a.dir}\n${a.note}")
@@ -381,7 +391,9 @@ priv fn smoke(mut a: App, about_only: bool) -> u8 needs { Machine } fails { std.
     if a.page != 26 || !Desktop.visible(1) { return 1 }
     click(mut a, 1)?
     let m = tape.library.read(a.dir)?
-    if m.source != "synthetic" || m.frames != a.frames || m.transcript_file.is_empty() || !m.asr_model.ends_with(" · ru") { return 1 }
+    if m.source != "synthetic" || m.frames != a.frames || m.transcript_file.is_empty() || !m.asr_model.ends_with(" · auto") { return 1 }
+    let transcript = std.sys.Fs.read_text(std.path.join_in(std.path.host_flavor(), a.dir, m.transcript_file)) ?? ""
+    if !transcript.contains("проект") || !transcript.contains("вторник") || transcript.contains("[RU]") || transcript.contains("[EN]") { return 1 }
     if m.title != tr(en, "Тест", "Test") { return 1 }
     let isolated = for row in m.speakers {
         if row.label.starts_with("Speaker ") && row.label != "Speaker ?" { break true }

@@ -51,7 +51,7 @@ Get-Content -Encoding UTF8 (Join-Path $dir verified.txt)
 
 ## Сборка
 
-На macOS нужны Blood 0.0.26 и локальный LLVM-MinGW UCRT. Для сборки адаптеров распознавания нужен Rust 1.99.1, исходники TinyASR и Windows-библиотеки sherpa-onnx. Скрипт проверяет контрольные суммы и использует имеющиеся модели из `.speech`. Если этой папки нет, подготовьте её по [инструкции](build.md).
+На macOS нужны Blood 0.0.26 и локальный LLVM-MinGW UCRT. Для сборки адаптеров распознавания нужен Rust 1.99.1, исходники TinyASR и Windows-библиотеки sherpa-onnx. Скрипт проверяет контрольные суммы и использует имеющиеся модели из `.speech`. Если папки или файла `.speech/tinylid.bin` нет, подготовьте модели по [инструкции](speech.md).
 
 ```sh
 export CC_WINDOWS="$PWD/build/windows-probe/llvm/bin/x86_64-w64-mingw32-clang"

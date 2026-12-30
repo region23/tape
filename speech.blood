@@ -58,7 +58,7 @@ priv fn paired(mic: [u8], far: [u8]) -> Vec<u8> {
 
 // Feed the standard WAV produced by Tape a few seconds at a time.
 // The process API captures stdout as it writes, avoiding pipe deadlock.
-priv fn infer(wav: str, move cmd: std.sys.Command, from_ms: u64, until_ms: u64, sherpa: bool, far: str = "") -> Option<str>
+priv fn infer(wav: str, move cmd: std.sys.Command, from_ms: u64, until_ms: u64, sherpa: bool, far: str = "", plan: str = "") -> Option<str>
 needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(wav, .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
@@ -84,6 +84,12 @@ needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     // providers. Leave those available to the bundled Windows helpers.
     if !(std.os.target() is .Windows) { cmd.env = .Some([]) }
     let child = std.sys.spawn_stdin(cmd)?
+    if !plan.is_empty() {
+        child.write_all(std.bytes.of_str(plan)) catch { e => {
+            child.abort()
+            fail e
+        } }
+    }
     while at < finish {
         let n = std.num.min(finish - at, 131072)
         let block = std.sys.Fs.read_exact_at(fd, at, n) catch {
@@ -146,17 +152,24 @@ priv fn label(turns: Vec<Turn>, at: f64, mut cursor: u64) -> str {
 
 priv fn parse(json: str) -> Option<Vec<Word>> {
     let words: Vec<Word> = []
+    let offset = 0.0
     for line in json.lines() {
         if line.is_empty() { continue }
+        if line.starts_with("@") {
+            let sample = (try std.num.parse_u64(line[1..line.len()])).ok()?
+            if sample > 2400000000 || sample.to_f64() < offset * 16000.0 { return .None }
+            offset = sample.to_f64() / 16000.0
+            continue
+        }
         for w in (try std.json.decode<Vec<Word>>(line)).ok()? {
-            if w.start < 0.0 || w.end < w.start || w.end > 150000.0 { return .None }
-            words.push(w.clone())
+            if w.start < 0.0 || w.end < w.start || offset + w.end > 150000.0 { return .None }
+            words.push(Word { text: w.text.clone(), start: offset + w.start, end: offset + w.end, join: w.join })
         }
     }
     .Some(words)
 }
 
-priv fn render(words: Vec<Word>, turns: Vec<Turn>, owner: bool, tag: str = "") -> str {
+priv fn render(words: Vec<Word>, turns: Vec<Turn>, owner: bool) -> str {
     let out = ""
     let who = ""
     let beginning: f64 = 0.0
@@ -171,7 +184,7 @@ priv fn render(words: Vec<Word>, turns: Vec<Turn>, owner: bool, tag: str = "") -
             if !out.is_empty() { out.push("\n\n") }
             who = person
             beginning = w.start
-            out.push("[${timestamp(beginning)}] **$who**: $tag")
+            out.push("[${timestamp(beginning)}] **$who**: ")
         } else if !w.join {
             out.push(" ")
         }
@@ -292,18 +305,113 @@ priv struct Track {
     far: str = ""
 }
 
-priv fn decode_track(dir: str, track: Track, language: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
-    let cmd = std.sys.command(std.path.join_in(std.path.host_flavor(), dir, if std.os.target() is .Windows { "tape-asr.exe" } else { "tape-asr" }))
+// Silero spans in 16 kHz samples. TinyLID ranks the three languages in
+// the bundled model. It never sees the transcript or an enrolled voice.
+@derive(std.Json)
+priv struct Utterance {
+    start: u64
+    end: u64
+    language: str
+    confidence: f64
+}
+
+priv fn supported(code: str) -> bool {
+    code == "ru" || code == "en" || code == "uk"
+}
+
+priv fn utterances(raw: str) -> Option<Vec<Utterance>> {
+    let spans: Vec<Utterance> = []
+    let end: u64 = 0
+    for line in raw.lines() {
+        if line.is_empty() { continue }
+        let s = (try std.json.decode<Utterance>(line)).ok()?
+        if s.start < end || s.end <= s.start || s.end > 2400000000 || !supported(s.language)
+            || s.confidence < 0.0 || s.confidence > 1.0 { return .None }
+        end = s.end
+        spans.push(move s)
+    }
+    .Some(spans)
+}
+
+// At the beginning of a turn a greeting can be too short to identify.
+// Look ahead up to two seconds, without crossing a long pause.
+priv fn following_language(spans: Vec<Utterance>, index: u64) -> Option<str> {
+    let limit = spans[index].start + 32000
+    for i in index + 1..spans.len() {
+        let next = spans[i]
+        if next.start > limit || next.start - spans[i - 1].end > 8000 { break }
+        if next.confidence >= 0.75 { return .Some(next.language.clone()) }
+        if next.end - next.start >= 16000 { break }
+    }
+    .None
+}
+
+// Keep the same decoder for adjacent turns in the same language. For short
+// acknowledgements use nearby speech. For a weak RU vs UK prediction,
+// use the stronger of those two on this track, even in an English meeting.
+priv fn language_plan(spans: Vec<Utterance>) -> str {
+    if spans.is_empty() { return "" }
+    let ru = 0.0
+    let en = 0.0
+    let uk = 0.0
+    for s in spans {
+        let weight = (s.end - s.start).to_f64() * s.confidence
+        if s.language == "ru" { ru += weight }
+        else if s.language == "en" { en += weight }
+        else { uk += weight }
+    }
+    let mostly_english = en > ru && en > uk
+    let plan = ""
+    let previous = ""
+    let end: u64 = 0
+    for i in 0..spans.len() {
+        let s = spans[i]
+        let duration = s.end - s.start
+        let short = duration < 16000
+        let threshold = if short || s.language != "en" { 0.75 }
+            else if duration >= 32000 { 0.15 } else { 0.45 }
+        let code = if s.confidence >= threshold { s.language.clone() }
+            else if short && !previous.is_empty() && s.start - end < 16000 { previous.clone() }
+            else if short && following_language(spans, i) is .Some(next) { next.clone() }
+            else if mostly_english && (short || s.language == "en") { "en" }
+            else if uk > ru { "uk" } else { "ru" }
+        if code != previous {
+            // Split the silence between adjacent utterances. No frame is
+            // sent to two recognizers. Keep continuous context otherwise.
+            let at = if previous.is_empty() { 0u64 } else { end + (s.start - end) / 2 }
+            plan.push("$at $code\n")
+            previous = code.clone()
+        }
+        end = s.end
+    }
+    plan.push("\n")
+    plan
+}
+
+priv fn asr_binary(dir: str) -> str {
+    std.path.join_in(std.path.host_flavor(), dir, if std.os.target() is .Windows { "tape-asr.exe" } else { "tape-asr" })
+}
+
+priv fn detect(dir: str, wav: str) -> Option<Vec<Utterance>> needs { std.sys.Process, std.sys.Fs } {
+    let lid = std.sys.command(asr_binary(dir))
+    lid.args = [std.path.join_in(std.path.host_flavor(), dir, "tinylid.bin"), std.path.join_in(std.path.host_flavor(), dir, "silero_vad.onnx"), "lid"]
+    utterances((infer(wav, move lid, 0, 0, false) ?? .None)?)
+}
+
+priv fn decode_track(dir: str, track: Track, language: str, plan: str = "") -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    if language == "auto" && plan.is_empty() { return .Some("") }
+    if language != "auto" && !supported(language) { return .None }
+    let cmd = std.sys.command(asr_binary(dir))
     cmd.args = [std.path.join_in(std.path.host_flavor(), dir, "en-ru-uk.tzf"), std.path.join_in(std.path.host_flavor(), dir, "silero_vad.onnx"), language.clone()]
     if !track.far.is_empty() {
         let model = std.path.join_in(std.path.host_flavor(), dir, "echo.onnx")
         if !(std.sys.Fs.exists(model) ?? false) { return .None }
         cmd.args.push(model)
     }
-    infer(track.wav, move cmd, 0, 0, false, track.far) ?? .None
+    infer(track.wav, move cmd, 0, 0, false, track.far, plan) ?? .None
 }
 
-// Cleaning the sound takes several times longer than recognition, so it runs
+// In manual mode cleaning takes several times longer than recognition, so it runs
 // only when the texts already show an echo. With headphones nothing changes.
 // If it fails, the text without repeated phrases is still good.
 priv fn own_words(dir: str, track: Track, language: str, local: Vec<Word>, far: Vec<Word>) -> Vec<Word>
@@ -315,32 +423,15 @@ needs { std.sys.Process, std.sys.Fs } {
     without_echo(words, far)
 }
 
-// TinyASR accepts a single language per file. An explicitly requested
-// bilingual pass gives two hypotheses, both stay visibly tagged.
-priv fn passes(language: str) -> Vec<(str, str)> {
-    if language == "ru+en" { return [("ru", "[RU] "), ("en", "[EN] ")] }
-    if language == "ru" || language == "en" || language == "uk" { return [(language.clone(), "")] }
-    []
-}
-
 /// .None means processing failed. A successful silent channel has no words.
-priv fn hear(dir: str, wav: str, language: str) -> Option<Vec<Vec<Word>>> needs { std.sys.Process, std.sys.Fs } {
-    let heard: Vec<Vec<Word>> = []
-    for (code, _) in passes(language) { heard.push(parse(decode_track(dir, Track { wav: wav.clone() }, code)?)?) }
-    if heard.is_empty() { return .None }
-    .Some(heard)
+priv fn hear(dir: str, wav: str, language: str) -> Option<Vec<Word>> needs { std.sys.Process, std.sys.Fs } {
+    let plan = if language == "auto" { language_plan(detect(dir, wav)?) } else { "" }
+    parse(decode_track(dir, Track { wav: wav.clone() }, language, plan)?)
 }
 
-priv fn write(heard: Vec<Vec<Word>>, turns: Vec<Turn>, owner: bool, language: str) -> str {
-    let body = ""
-    let tags = passes(language)
-    for i in 0..heard.len() { body = merge(body, render(heard[i], turns, owner, tags[i].1)) }
-    body
-}
-
-priv fn voices(dir: str, wav: str, heard: Vec<Vec<Word>>) -> Vec<Turn> needs { std.sys.Process, std.sys.Fs } {
-    for words in heard { if !words.is_empty() { return diarize(wav, dir) } }
-    []
+priv fn voices(dir: str, wav: str, heard: Vec<Word>) -> Vec<Turn> needs { std.sys.Process, std.sys.Fs } {
+    if heard.is_empty() { return [] }
+    diarize(wav, dir)
 }
 
 /// Store only anonymous turn boundaries for instant preview. Never save an
@@ -350,22 +441,49 @@ needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let dir = runtime()
     let heard = hear(dir, wav, language)?
     let turns = voices(dir, wav, heard)
-    let body = write(heard, turns, false, language)
+    let body = render(heard, turns, false)
     save_index(wav, turns) catch { std.sys.IoError { .. } => return .Some(body) }
     .Some(body)
+}
+
+// In auto mode we already have both speech timelines before decoding.
+// Only run FastAEC if the microphone repeatedly follows the remote voice
+// and covers most of it. Isolated interruptions should not trigger it.
+priv fn follows_playback(mic: Vec<Utterance>, far: Vec<Utterance>) -> bool {
+    let remote: u64 = 0
+    let overlap: u64 = 0
+    let aligned: u64 = 0
+    let cursor: u64 = 0
+    for r in far {
+        remote += r.end - r.start
+        while cursor < mic.len() && mic[cursor].end <= r.start { cursor += 1 }
+        for i in cursor..mic.len() {
+            let m = mic[i]
+            if m.start >= r.end { break }
+            overlap += std.num.min(m.end, r.end) - std.num.max(m.start, r.start)
+            if m.start + 1600 >= r.start && m.start <= r.start + 6400 { aligned += 1 }
+        }
+    }
+    remote >= 32000 && overlap * 4 >= remote * 3 && aligned > 0
 }
 
 /// Both tracks of one meeting, without the loudspeaker echo in the microphone.
 pub fn recognize_meeting(mic: str, remote: str, language: str, done: Atomic<u64>) -> Option<str>
 needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let dir = runtime()
-    let local = hear(dir, mic, language)?
+    let auto = language == "auto"
+    let near = if auto { detect(dir, mic)? } else { [] }
+    let distant = if auto { detect(dir, remote)? } else { [] }
+    let echo = auto && follows_playback(near, distant) &&
+        (std.sys.Fs.exists(std.path.join_in(std.path.host_flavor(), dir, "echo.onnx")) ?? false)
+    let input = Track { wav: mic.clone(), far: if echo { remote.clone() } else { "" } }
+    let local = parse(decode_track(dir, input, language, language_plan(near))?)?
     done.store(1, .Release)
-    let far = hear(dir, remote, language)?
+    let far = parse(decode_track(dir, Track { wav: remote.clone() }, language, language_plan(distant))?)?
     let turns = voices(dir, remote, far)
-    let codes = passes(language)
-    for i in 0..local.len() { local[i] = own_words(dir, Track { wav: mic.clone(), far: remote.clone() }, codes[i].0, local[i], far[i]) }
-    let body = merge(write(local, [], true, language), write(far, turns, false, language))
+    let clean = if auto { without_echo(local, far) }
+        else { own_words(dir, Track { wav: mic.clone(), far: remote.clone() }, language, local, far) }
+    let body = merge(render(clean, [], true), render(far, turns, false))
     save_index(remote, turns) catch { std.sys.IoError { .. } => return .Some(body) }
     .Some(body)
 }

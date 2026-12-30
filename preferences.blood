@@ -106,8 +106,7 @@ priv fn save_ai(mut a: App, action: i32) -> bool needs { Machine } fails { std.s
             }
             keyed = true
         }
-        let language = field(30)
-        a.prefs.language = if language == "0" { "ru" } else if language == "1" { "en" } else { "ru+en" }
+        a.prefs.language = speech_value(field(30))
         a.prefs.keyed = keyed
         a.prefs.ai = cfg
         persist_settings(a)?
@@ -302,6 +301,7 @@ priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sy
         if standard { Desktop.set(115, tape.llm.template(cfg), false) }
     }
     if id == 30 || id == 192 {
+        if id == 30 { Desktop.set(195, speech_hint(en, speech_value(field(30))), false) }
         Desktop.set(102, tr(en, "Нажмите «Сохранить», чтобы применить изменения.", "Click Save to apply changes."), false)
         return
     } else if id == 37 {

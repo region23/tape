@@ -11,8 +11,9 @@ cp "$project/speech.blood" "$project/speech_tests.blood" .
 printf 'Package { name: "tape", toolchain: "0.0.26" }\n' > package.blood
 /usr/bin/say -v Milena -o ru.aiff 'Коллеги, добрый день. Мы решили провести встречу в четверг в десять утра.'
 /usr/bin/say -v Samantha -o en.aiff 'Good morning everyone. Our team decided to meet on Thursday at ten.'
+/usr/bin/say -v Lesya -o uk.aiff 'Наступна зустріч відбудеться в четвер о третій годині.'
 /usr/bin/say -v Daniel -o daniel.aiff 'Thanks very much for the reminder. I will prepare the documents and send the report to everyone by Wednesday night.'
-for clip in ru en daniel; do
+for clip in ru en uk daniel; do
     ffmpeg -loglevel error -i "$clip.aiff" -ar 16000 -ac 1 -fflags +bitexact "$clip.wav"
     test "$(stat -f %z "$clip.wav")" -gt 32044
 done
@@ -21,6 +22,8 @@ ffmpeg -loglevel error -i en.wav -i daniel.wav \
 ffmpeg -loglevel error -f lavfi -i anullsrc=r=16000:cl=mono -t 3 -fflags +bitexact silent.wav
 ffmpeg -loglevel error -i ru.wav -i en.wav -filter_complex '[0:a][1:a]concat=n=2:v=0:a=1' \
     -ar 16000 -ac 1 -fflags +bitexact mixed.wav
+ffmpeg -loglevel error -i mixed.wav -i uk.wav -filter_complex '[0:a][1:a]concat=n=2:v=0:a=1' \
+    -ar 16000 -ac 1 -fflags +bitexact trilingual.wav
 # The other side talks over the owner through loudspeakers in a room.
 /usr/bin/say -v Milena -o far.aiff 'Нужно закончить подготовку презентации для заказчика. Финансовый отдел просит уменьшить расходы на рекламу в январе. Отправьте список вопросов до конца рабочего дня.'
 ffmpeg -loglevel error -i far.aiff -af 'aresample=16000,asetrate=13120,aresample=16000,atempo=1.2195,apad' \

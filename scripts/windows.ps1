@@ -32,7 +32,7 @@ try {
     if ($Smoke) {
         foreach ($path in @('Tape.exe','ffmpeg.exe','fixtures\mic.pcm','fixtures\remote.pcm',
             '.speech\tape-asr.exe','.speech\tape-speakers.exe','.speech\speaker.onnx',
-            '.speech\en-ru-uk.tzf','.speech\silero_vad.onnx','.speech\segment.onnx',
+            '.speech\en-ru-uk.tzf','.speech\silero_vad.onnx','.speech\tinylid.bin','.speech\segment.onnx',
             '.speech\sherpa-onnx-c-api.dll','.speech\onnxruntime.dll')) {
             if (!(Test-Path -LiteralPath (Join-Path $out $path))) { throw "Missing $path in $out" }
         }

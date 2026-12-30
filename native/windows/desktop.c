@@ -275,7 +275,13 @@ static LRESULT CALLBACK dispatch(HWND win,UINT msg,WPARAM wp,LPARAM lp) {
         case WM_CTLCOLORSTATIC: {
             // Read-only edits receive WM_CTLCOLORSTATIC instead of WM_CTLCOLOREDIT.
             Widget *v=lookup(GetDlgCtrlID((HWND)lp));
-            if (!v || v->kind!=32 || v->h!=(HWND)lp) return (LRESULT)bg;
+            if (!v || v->kind!=32 || v->h!=(HWND)lp) {
+                // A read-only combo forwards its inner edit's paint request.
+                // Match the returned brush in both themes.
+                SetTextColor((HDC)wp,ink());
+                SetBkColor((HDC)wp,surface());
+                return (LRESULT)bg;
+            }
         }
         // fall through
         case WM_CTLCOLOREDIT:

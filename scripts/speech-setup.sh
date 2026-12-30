@@ -37,7 +37,7 @@ if [ -f downloads ]; then
 fi
 shasum -a 256 --strict -c "$project/scripts/speech.sha256"
 CARGO_HOME="$work/cargo" cargo build --release --features c-api --offline
-for model in en-ru-uk.tzf silero_vad.onnx; do
+for model in en-ru-uk.tzf silero_vad.onnx tinylid.bin; do
     gzip -dc "models/$model.gz" > "out/$model"
 done
 cp LICENSE out/TinyASR-LICENSE
@@ -53,9 +53,9 @@ mv "$sherpa"/lib/*.dylib out/
 mv echo/FastAEC/fastaec/models/fastaec_16k.onnx out/echo.onnx
 mv echo/FastAEC/NOTICE out/FastAEC-NOTICE
 cp LICENSE out/Apache-2.0-LICENSE
-clang -O2 -Wall -Wextra -Werror -Iinclude -isystem echo/onnxruntime/include/onnxruntime/core/session \
+clang -O2 -Wall -Wextra -Werror -Iinclude -I"$sherpa/include" -isystem echo/onnxruntime/include/onnxruntime/core/session \
     "$project/native/speech_asr.c" "$project/native/speech_echo.c" target/release/libtinyasr.a \
-    out/libonnxruntime.1.20.1.dylib -Wl,-dead_strip,-rpath,@loader_path -o out/tape-asr
+    out/libonnxruntime.1.20.1.dylib -Lout -lsherpa-onnx-c-api -Wl,-dead_strip,-rpath,@loader_path -o out/tape-asr
 clang -O2 -Wall -Wextra -Werror -I"$sherpa/include" "$project/native/speech_speakers.c" \
     -Lout -lsherpa-onnx-c-api -Wl,-rpath,@loader_path -o out/tape-speakers
 mkdir -p "$project/.speech"

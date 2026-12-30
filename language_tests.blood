@@ -7,21 +7,45 @@ test "interface language defaults to system, fixed choices and invalid settings"
     assert !use_english(language_value("1"), true)
     assert language_value("-1") == "auto"
     assert !use_english("unknown", false)
-    assert initial_settings("root", true).language == "en"
-    assert initial_settings("root", false).language == "ru"
+    assert initial_settings("root").language == "auto"
 }
 
-test "old settings preserve the prompt, recognition and model across language switches" {
-    let prefs = std.json.decode<Settings>(r#"{"root":"meetings","language":"ru+en","ai":{"model":"demo","prompt":"  Мой текст  "}}"#)?
-    assert prefs.ui_language == "auto" && prefs.ai.summary_language == "auto"
-    prefs.ui_language = "en"
-    prefs.ai.english = use_english(prefs.ui_language, false)
-    prefs.ai.summary_language = "ru"
-    let restored = std.json.decode<Settings>(std.json.encode(prefs))?
-    assert restored.ai.prompt == "  Мой текст  " && restored.ai.model == "demo"
-    assert restored.ui_language == "en" && restored.language == "ru+en"
-    assert restored.ai.english && restored.ai.summary_language == "ru"
-    assert tape.llm.template(restored.ai).contains("in Russian")
+test "speech picker and saved settings round-trip independently of the interface" {
+    provide { std.sys.MemFs } {
+        let path = "settings.json"
+        assert settings(path, "meetings")?.language == "auto"
+        std.sys.write_text(path, r#"{"root":"meetings","ui_language":"en"}"#)?
+        assert settings(path, "meetings")?.language == "auto"
+        for (index, language) in [("0", "auto"), ("1", "ru"), ("2", "en"), ("3", "uk")] {
+            assert speech_index(language) == index && speech_value(index) == language
+            let prefs = Settings { root: "meetings", language: speech_value(index), ui_language: "en" }
+            std.sys.write_text(path, std.json.encode(prefs))?
+            assert settings(path, "meetings")?.language == language
+        }
+        assert speech_value("-1") == "auto" && speech_index("invalid") == "0"
+        assert language_value("3") == "auto"
+    }
+}
+
+test "old two-pass and unknown speech modes migrate without changing prompts or models" {
+    provide { std.sys.MemFs } {
+        let path = "settings.json"
+        for code in ["ru+en", "unknown", ""] {
+            let old = Settings { root: "meetings", language: code.clone(), ai: tape.llm.Config { model: "demo", prompt: "  Мой текст  " } }
+            std.sys.write_text(path, std.json.encode(old))?
+            let prefs = settings(path, "meetings")?
+            assert prefs.ui_language == "auto" && prefs.ai.summary_language == "auto"
+            assert prefs.language == "auto"
+            prefs.ui_language = "en"
+            prefs.ai.english = use_english(prefs.ui_language, false)
+            prefs.ai.summary_language = "ru"
+            let restored = std.json.decode<Settings>(std.json.encode(prefs))?
+            assert restored.ai.prompt == "  Мой текст  " && restored.ai.model == "demo"
+            assert restored.ui_language == "en" && restored.language == "auto"
+            assert restored.ai.english && restored.ai.summary_language == "ru"
+            assert tape.llm.template(restored.ai).contains("in Russian")
+        }
+    }
 }
 
 test "display changes do not alter identity or meeting data" {

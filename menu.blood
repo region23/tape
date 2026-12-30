@@ -351,6 +351,26 @@ priv fn sidebar(a: App, title: str, back: i32 = 0, tools: i32 = 0) needs { Deskt
     Desktop.control(1, 102, 238, 487, 500, 48, a.hint, "")
 }
 
+priv fn speech_index(language: str) -> str {
+    match language {
+        "ru" => "1"
+        "en" => "2"
+        "uk" => "3"
+        _ => "0"
+    }
+}
+
+priv fn speech_value(index: str) -> str {
+    if index == "3" { "uk" } else { language_value(index) }
+}
+
+priv fn speech_hint(en: bool, language: str) -> str {
+    if language == "auto" {
+        return tr(en, "Tape определяет язык каждой реплики на устройстве.", "Tape detects the language of each utterance on this device.")
+    }
+    tr(en, "Речь распознаётся локально без подключения к интернету.", "Tape transcribes speech locally, even when offline.")
+}
+
 priv fn ai_page(a: App) needs { Desktop } {
     let en = a.prefs.ai.english
     sidebar(a, "")
@@ -365,11 +385,12 @@ priv fn ai_page(a: App) needs { Desktop } {
     text_at(238, 19, 455, tr(en, "ИИ и распознавание", "AI & speech"), 3, 34)
     text_at(238, 74, 500, tr(en, "Модель распознавания речи", "Speech recognition"), 2)
     Desktop.control(19, 30, 235, 105, 506, 34, tr(en, "Язык распознавания", "Speech language"), "")
-    for name in [tr(en, "Русский", "Russian"), "English", tr(en, "Русский и English · два прохода", "Russian and English · two passes")] {
+    let automatic = tr(en, "Авто · Русский, English, Українська", "Auto · Russian, English, Ukrainian")
+    for name in [automatic, tr(en, "Русский", "Russian"), "English", tr(en, "Українська", "Ukrainian")] {
         Desktop.set(30, "TinyASR   /   $name", true)
     }
-    Desktop.set(30, if a.prefs.language == "ru" { "0" } else if a.prefs.language == "en" { "1" } else { "2" }, false)
-    text_at(238, 145, 500, tr(en, "Речь распознаётся локально без подключения к интернету.", "Tape transcribes speech locally, even when offline."), 1)
+    Desktop.set(30, speech_index(a.prefs.language), false)
+    Desktop.control(1, 195, 238, 145, 500, 35, speech_hint(en, a.prefs.language), "")
     line(238, 187, 500)
     text_at(238, 207, 500, tr(en, "Модель для итогов встречи", "Meeting summary model"), 2)
     text_at(238, 247, 145, "Base URL")

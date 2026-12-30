@@ -1,6 +1,6 @@
 #!/bin/sh
 # Cross-compile Tape's two isolated C adapters for Windows x64 on macOS.
-# Reuses the four existing CPU models. No rustup install or global writes.
+# Reuses the local CPU models. No rustup install or global writes.
 set -eu
 cd "$(dirname "$0")/.."
 project=$PWD
@@ -27,6 +27,7 @@ esac
 shasum -a 256 --strict -c - <<'MODELS'
 78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69  .speech/en-ru-uk.tzf
 f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31  .speech/silero_vad.onnx
+fd4535843d26625a3267b5ca269e145007c62188da718672930bb409653e64bc  .speech/tinylid.bin
 220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079  .speech/segment.onnx
 6928c40c3b5c695352998c261cb6f2250c4e52a991e324c0f63c2e10fe7c31f8  .speech/speaker.onnx
 MODELS
@@ -87,9 +88,10 @@ echo '1 24 "utf8.manifest"' > utf8.rc
 # The archive has no import library for ONNX Runtime. One function is enough.
 printf 'LIBRARY onnxruntime.dll\nEXPORTS\nOrtGetApiBase\n' > onnxruntime.def
 "$bin/llvm-dlltool" -m i386:x86-64 -d onnxruntime.def -l libonnxruntime.a
-"$cc" -O2 -Wall -Wextra -Werror -static -s -mwindows -I"$cache/include" \
+"$cc" -O2 -Wall -Wextra -Werror -static -s -mwindows -I"$cache/include" -I"$sherpa/include" \
     -isystem "$cache/echo/onnxruntime/include/onnxruntime/core/session" \
-    "$project/native/speech_asr.c" "$project/native/speech_echo.c" utf8.o libtinyasr.a libonnxruntime.a -Wl,--gc-sections \
+    "$project/native/speech_asr.c" "$project/native/speech_echo.c" utf8.o libtinyasr.a libonnxruntime.a \
+    "$sherpa/lib/sherpa-onnx-c-api.lib" -Wl,--gc-sections \
     -lkernel32 -lntdll -luserenv -lws2_32 -ldbghelp -lunwind -o tape-asr.exe
 "$cc" -O2 -Wall -Wextra -Werror -static -s -mwindows -I"$sherpa/include" \
     "$project/native/speech_speakers.c" utf8.o "$sherpa/lib/sherpa-onnx-c-api.lib" -o tape-speakers.exe
@@ -99,7 +101,7 @@ cp -p "$cache/echo/FastAEC/NOTICE" "$out/FastAEC-NOTICE"
 cp -p "$cache/LICENSE" "$out/Apache-2.0-LICENSE"
 cp -p "$cache/echo/FastAEC/fastaec/models/fastaec_16k.onnx" "$out/echo.onnx"
 rm -f "$out/echo.gguf" "$out/ggml-LICENSE" "$out/LocalVQE-LICENSE"
-for file in Pyannote-LICENSE en-ru-uk.tzf silero_vad.onnx segment.onnx speaker.onnx; do
+for file in Pyannote-LICENSE en-ru-uk.tzf silero_vad.onnx tinylid.bin segment.onnx speaker.onnx; do
     cp -p "$project/.speech/$file" "$out/"
 done
 echo "Ready: $out. Copy its contents into .speech next to Tape.exe."

@@ -6,7 +6,7 @@ version=$(sed -n 's/^priv const VERSION: str = "\(.*\)"$/\1/p' about.blood)
 [ -n "$version" ] || { echo "No version in about.blood" >&2; exit 1; }
 for file in Tape.exe fixtures/mic.pcm fixtures/remote.pcm .speech/tape-asr.exe .speech/tape-speakers.exe \
     .speech/onnxruntime.dll .speech/sherpa-onnx-c-api.dll .speech/en-ru-uk.tzf .speech/silero_vad.onnx \
-    .speech/segment.onnx .speech/speaker.onnx .speech/echo.onnx; do
+    .speech/tinylid.bin .speech/segment.onnx .speech/speaker.onnx .speech/echo.onnx; do
     test -s "build/windows/$file" || { echo "Missing build/windows/$file, see docs/windows.md" >&2; exit 1; }
 done
 # Compilers may embed the paths of this computer.

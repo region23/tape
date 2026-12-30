@@ -4,7 +4,7 @@ priv fn recognize(wav: str, language: str, owner: bool) -> Option<str> needs { s
     let dir = runtime()
     let heard = hear(dir, wav, language)?
     let turns = if owner { [] } else { voices(dir, wav, heard) }
-    .Some(write(heard, turns, owner, language))
+    .Some(render(heard, turns, owner))
 }
 
 priv fn said(text: str, at: f64) -> Vec<Word> {
@@ -83,6 +83,52 @@ test "preview excludes overlaps and short turns" {
     assert parts[0].start_ms == 6000 && parts[0].end_ms == 14000
 }
 
+test "language changes split silence once and leave the original timebase intact" {
+    let rows: Vec<Utterance> = [
+        Utterance { start: 800, end: 32000, language: "ru", confidence: 0.95 }
+        Utterance { start: 34000, end: 40000, language: "uk", confidence: 0.30 }
+        Utterance { start: 44000, end: 84000, language: "en", confidence: 0.80 }
+        Utterance { start: 88000, end: 124000, language: "en", confidence: 0.97 }
+        Utterance { start: 132000, end: 169000, language: "uk", confidence: 0.98 }
+    ]
+    assert language_plan(rows) == "0 ru\n42000 en\n128000 uk\n\n"
+    assert language_plan([]).is_empty()
+    let raw = "@0\n[{\"text\":\"Привет\",\"start\":0.0,\"end\":1.0}]\n@42000\n[{\"text\":\"Hello\",\"start\":0.125,\"end\":0.25}]\n@128000\n[{\"text\":\"Привіт\",\"start\":0.5,\"end\":0.75}]"
+    let words = parse(raw) ?? []
+    assert words.len() == 3 && words[1].start == 2.75 && words[2].end == 8.75
+    assert (parse(raw.replace("\n", "\r\n")) ?? []).len() == 3
+    assert parse("@invalid").is_none() && parse("@32000\n@16000").is_none()
+}
+
+test "a short greeting follows nearby speech even if the rest of the track changes language" {
+    let spans: Vec<Utterance> = [
+        Utterance { start: 0, end: 10000, language: "ru", confidence: 0.51 }
+        Utterance { start: 11500, end: 25000, language: "uk", confidence: 0.63 }
+        Utterance { start: 27500, end: 75000, language: "ru", confidence: 0.96 }
+        Utterance { start: 95000, end: 190000, language: "uk", confidence: 0.99 }
+    ]
+    assert language_plan(spans) == "0 ru\n85000 uk\n\n"
+    assert following_language(spans, 2).is_none()
+}
+
+test "automatic speech rejects bad intervals and conflicting detector output" {
+    let one = r#"{"start":10,"end":20000,"language":"en","confidence":0.98}"#
+    assert (utterances(one) ?? []).len() == 1
+    assert utterances("$one\n$one").is_none()
+    assert utterances(one.replace("20000", "1")).is_none()
+    assert utterances(one.replace("0.98", "1.5")).is_none()
+    assert utterances(one.replace("\"en\"", "\"xx\"")).is_none()
+    assert utterances("").is_some()
+}
+
+test "auto detects likely loudspeaker bleed before ASR but ignores a short interruption" {
+    let far: Vec<Utterance> = [Utterance { start: 16000, end: 96000, language: "en", confidence: 0.9 }]
+    let echo: Vec<Utterance> = [Utterance { start: 18000, end: 98000, language: "en", confidence: 0.8 }]
+    let answer: Vec<Utterance> = [Utterance { start: 65000, end: 80000, language: "ru", confidence: 0.8 }]
+    assert follows_playback(echo, far)
+    assert !follows_playback(answer, far) && !follows_playback([], far) && !follows_playback(echo, [])
+}
+
 test "unsupported language and optional synthetic integration" {
     provide { std.sys.Host } {
         assert recognize("", "ru,en", false).is_none()
@@ -94,6 +140,7 @@ test "unsupported language and optional synthetic integration" {
             assert remote.contains("Speaker 1") && remote.contains("Speaker 2")
             assert remote.contains("Thursday") && remote.contains("Wednesday")
             assert recognize(std.path.join(dir, "silent.wav"), "ru", true) == .Some("")
+            assert recognize(std.path.join(dir, "silent.wav"), "auto", true) == .Some("")
             assert recognize(wav, "ru,en", false).is_none()
             assert recognize(std.path.join(dir, "missing.wav"), "en", false).is_none()
             // Loudspeakers in a room: louder than the owner, late and distorted.
@@ -119,9 +166,18 @@ test "unsupported language and optional synthetic integration" {
             let mixed = std.path.join(dir, "mixed.wav")
             let ru = recognize(mixed, "ru", true) ?? ""
             let en = recognize(mixed, "en", true) ?? ""
-            let both = recognize(mixed, "ru+en", true) ?? ""
-            assert both.contains("[RU]") && both.contains("[EN]")
+            let both = recognize(mixed, "auto", true) ?? ""
+            std.sys.Stdio.eprintln("Auto\n$both")
+            assert !both.contains("[RU]") && !both.contains("[EN]")
             assert both.contains("четверг") && both.contains("Thursday")
+            assert both.split("Thursday").len() == 2 && both.split("четверг").len() == 2
+            let triple = recognize(std.path.join(dir, "trilingual.wav"), "auto", true) ?? ""
+            std.sys.Stdio.eprintln("Three languages\n$triple")
+            assert triple.contains("четверг") && triple.contains("Thursday") && triple.contains("зустріч")
+            let automatic = recognize_meeting(echoed, far, "auto", done) ?? ""
+            std.sys.Stdio.eprintln("Auto with loudspeakers\n$automatic")
+            assert automatic.contains("четверг") && automatic.contains("презентации")
+            assert automatic.split("презентации").len() == 2
             std.sys.Stdio.eprintln("SYNTHETIC\n${merge(mic, remote)}\nMixed (ru)\n$ru\nMixed (en)\n$en")
             assert ru.contains("четверг") && en.contains("Thursday")
         }

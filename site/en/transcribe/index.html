@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>How to turn a recording into a Markdown transcript — Tape</title>
-<meta name="description" content="Transcribe audio or video locally with Tape 0.1.6 on Mac or Windows. Check speaker names and timestamps, then open the Markdown file. No bot or account required.">
+<meta name="description" content="Transcribe audio or video locally with Tape 0.1.7 on Mac or Windows. Check speaker names and timestamps, then open the Markdown file. No bot or account required.">
 <meta property="og:title" content="How to turn a recording into a Markdown transcript — Tape">
-<meta property="og:description" content="Transcribe audio or video locally with Tape 0.1.6 on Mac or Windows. Check speaker names and timestamps, then open the Markdown file. No bot or account required.">
+<meta property="og:description" content="Transcribe audio or video locally with Tape 0.1.7 on Mac or Windows. Check speaker names and timestamps, then open the Markdown file. No bot or account required.">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Tape">
 <meta property="og:locale" content="en_US">
@@ -41,10 +41,11 @@
   <article>
     <h1>How to turn a recording into a Markdown transcript</h1>
     <p>Have an interview on your phone or an MP4 of a call? Tape can turn the file into a searchable transcript on your computer. You don’t need a bot, an account, or a subscription.</p>
-    <p><a data-local href="../index.html#install">Install Tape</a> on an Apple silicon Mac with macOS 26 or later, or a Windows 11 x64 PC. Start with a short recording you have permission to process. This guide uses Tape 0.1.6.</p>
-    <h2>1. Choose the spoken language</h2>
-    <p>Click the cassette in the menu bar or system tray and open <strong>Settings… → AI &amp; speech</strong>. Choose the language of your recording under <strong>Speech recognition</strong>. For English audio, select <strong>TinyASR / English</strong>.</p>
-    <p>On a fresh install, Tape starts with the interface language for speech recognition. Updating Tape or switching the interface language keeps your saved speech setting.</p>
+    <p><a data-local href="../index.html#install">Install Tape</a> on an Apple silicon Mac with macOS 26 or later, or a Windows 11 x64 PC. Start with a short recording you have permission to process. This guide uses Tape 0.1.7.</p>
+    <h2>1. Check the speech language</h2>
+    <p>Click the cassette in the menu bar or system tray and open <strong>Settings… → AI &amp; speech</strong>. Under <strong>Speech recognition</strong>, choose <strong>Auto · Russian, English, Ukrainian</strong>. If the entire recording is in one language, you can select it manually.</p>
+    <p>In Auto mode, Tape splits speech at pauses. TinyLID detects the language of each segment and TinyASR transcribes it once. Both run on your computer. Check very short replies and phrases where someone switches languages mid-sentence against the audio. Auto can pick the wrong language in those cases.</p>
+    <p>New installations use Auto. If you used the old two-pass setting, updating Tape switches it to Auto. Tape keeps any language you selected manually.</p>
     <p>For local transcription only, leave the <strong>Model</strong> field under <strong>Meeting summary model</strong> empty and click <strong>Save</strong>.</p>
     <p class="soft">If you’ve already authorized a remote model, check this setting before importing. When you connect an external service for summaries, Tape asks for permission to send your instructions and transcripts, including names and timestamps, for future meetings. Audio stays on your computer.</p>
     <h2>2. Import your file</h2>

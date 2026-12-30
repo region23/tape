@@ -37,11 +37,13 @@ Each meeting gets a folder under `Documents/Tape` by default. Play the MP3 in yo
 
 ## Language settings
 
-Tape 0.1.5 lets you choose the interface, speech recognition and summary languages independently.
+Tape lets you choose the interface, speech recognition and summary languages independently.
 
 - **Settings → General → Interface language** follows your system by default. Choose **English** or **Русский**, or switch back to **System default**.
-- **AI & speech → Speech recognition** starts with the interface language on a fresh install. Updating Tape or switching the interface language keeps your saved speech setting. For a bilingual conversation, try **Russian and English · two passes**.
+- **AI & speech → Speech recognition** offers **Auto · Russian, English, Ukrainian**. Tape uses pauses to split speech into segments. On your computer, TinyLID identifies the language of each segment and TinyASR transcribes it once in that language. For meetings in one language, you can select it manually.
 - **AI & speech → Summary prompt… → Summary language** defaults to **Meeting language**, which asks the model to follow the transcript. To get English notes from a Russian meeting, select **English** and click **Save**. The built-in prompt follows the interface language. Tape keeps your custom prompt intact when you switch.
+
+New installations use **Auto**. If you used the old two-pass setting, updating Tape switches it to **Auto**. If you selected Russian, English or Ukrainian manually, Tape keeps your choice.
 
 ## Optional summaries
 
@@ -53,6 +55,7 @@ If you choose a remote server, Tape asks for permission to send it your prompt a
 
 - Tape captures audio from the entire selected app. For a browser, that includes every tab.
 - Muting your microphone in the call leaves Tape's microphone recording active. **Pause Tape** to stop recording both sides.
+- **Auto** can misidentify the language of very short replies or phrases where someone switches languages mid-sentence.
 - This is an early release tested mostly on synthetic speech. Verify names, technical terms and speaker assignments against the audio. Similar voices can be grouped together.
 - Automatic call detection and calendar integration are available on Mac only.
 
