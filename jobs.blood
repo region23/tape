@@ -14,7 +14,10 @@ priv fn running(a: App) -> bool { active(a.phase) || a.phase == .Starting }
 
 // The icon and the menu show a recording first, then processing.
 priv fn shown(a: App) -> Phase {
-    if running(a) || a.step == .Idle { a.phase } else { a.step }
+    if running(a) { return a.phase }
+    if a.step != .Idle { return a.step }
+    if a.phase == .Ready && a.ready_until == 0 { return .Idle }
+    a.phase
 }
 
 // Files of a queued meeting belong to its job until it ends.
@@ -31,9 +34,10 @@ priv fn refresh(a: App) needs { Desktop } {
     show_job(a)
 }
 
-priv fn pipeline(mut a: App, first: Phase, source: str) needs { Desktop } {
+priv fn pipeline(mut a: App, first: Phase, source: str) needs { Desktop, std.sys.Clock } {
+    let en = a.prefs.ai.english
     a.jobs.push(Job { dir: a.dir.clone(), source: source.clone(), first, compare: a.compare_this_call })
-    a.hint = "Встреча обрабатывается. Ход работы виден слева и в меню Tape."
+    a.hint = tr(en, "Встреча обрабатывается. Ход работы виден слева и в меню Tape.", "Processing this meeting. Follow progress on the left or in the Tape menu.")
     set_phase(mut a, .Idle, "")
 }
 
@@ -56,6 +60,7 @@ priv fn job_tick(mut a: App) needs { Machine } {
 }
 
 priv fn run_stages(mut a: App, mut spoken: bool) -> str needs { Machine } {
+    let en = a.prefs.ai.english
     let prefs = a.prefs.clone()
     let first = a.job.first
     let steps: [Phase; 3] = [.Encoding, .Recognition, .Summary]
@@ -64,7 +69,7 @@ priv fn run_stages(mut a: App, mut spoken: bool) -> str needs { Machine } {
         if p == first { started = true }
         if !started { continue }
         if p == .Summary && prefs.ai.model.is_empty() {
-            return if first == .Summary { "Укажите модель в разделе «ИИ и речь»." } else { "" }
+            return if first == .Summary { tr(en, "Укажите модель в разделе «ИИ и речь».", "Select a model under AI & speech.") } else { "" }
         }
         let total: u64 = if p == .Recognition && (try tape.library.read(a.job.dir)) is .Ok(m) && m.source != "import" { 2 } else { 1 }
         // Names go first, so that the notes already have them.
@@ -72,24 +77,24 @@ priv fn run_stages(mut a: App, mut spoken: bool) -> str needs { Machine } {
         a.step = p
         a.step_at = std.sys.Clock.now()
         a.step_seconds = 0
-        a.counted = if p == .Recognition { "0 из $total" } else { "" }
+        a.counted = if p == .Recognition { tr(en, "0 из $total", "0 of $total") } else { "" }
         a.progress = match p {
-            .Encoding => "Проверка дорожек и экспорт MP3"
-            .Recognition => "Готово дорожек · 0 из $total"
-            _ => "Модель · ${prefs.ai.model}"
+            .Encoding => tr(en, "Проверка дорожек и экспорт MP3", "Checking tracks and exporting MP3")
+            .Recognition => tr(en, "Готово дорожек · 0 из $total", "Tracks ready · 0 of $total")
+            _ => tr(en, "Модель · ${prefs.ai.model}", "Model · ${prefs.ai.model}")
         }
         refresh(a)
-        if a.page == 28 { page_changed(mut a) catch { e => return io_message(e) } }
+        if a.page == 28 { page_changed(mut a) catch { e => return io_message(e, a.prefs.ai.english) } }
         if a.demo && !running(a) {
             std.sys.Stdio.eprintln(status(a))
             let name = if p == .Summary { "summary" } else if p == .Recognition { "recognition" } else { "encoding" }
-            if Desktop.visible(0) { snapshot(a, 0, "menu-$name") catch { e => return io_message(e) } }
-            snapshot(a, 2, name) catch { e => return io_message(e) }
-            snapshot(a, 4, "contrast-$name") catch { e => return io_message(e) }
+            if Desktop.visible(0) { snapshot(a, 0, "menu-$name") catch { e => return io_message(e, a.prefs.ai.english) } }
+            snapshot(a, 2, name) catch { e => return io_message(e, a.prefs.ai.english) }
+            snapshot(a, 4, "contrast-$name") catch { e => return io_message(e, a.prefs.ai.english) }
         }
         let key = ""
         if p == .Summary {
-            let .Some(secret) = credential(prefs) else { return "Ключ в ${key_store()} недоступен." }
+            let .Some(secret) = credential(prefs) else { return tr(en, "Ключ в ${key_store(en)} недоступен.", "Key unavailable in ${key_store(en)}.") }
             key = secret
         }
         let dir = a.job.dir.clone()
@@ -103,8 +108,8 @@ priv fn run_stages(mut a: App, mut spoken: bool) -> str needs { Machine } {
                 let n = done.load(.Acquire)
                 if n != count {
                     count = n
-                    a.progress = "Готово дорожек · $n из $total"
-                    a.counted = "$n из $total"
+                    a.progress = tr(en, "Готово дорожек · $n из $total", "Tracks ready · $n of $total")
+                    a.counted = tr(en, "$n из $total", "$n of $total")
                     show_job(a)
                 }
             }
@@ -122,6 +127,7 @@ priv fn run_stages(mut a: App, mut spoken: bool) -> str needs { Machine } {
 }
 
 priv fn work(mut a: App) needs { Machine } {
+    let en = a.prefs.ai.english
     let .Some(job) = a.jobs.try_remove(0) else { return }
     a.job = job
     a.stop_job = false
@@ -130,7 +136,7 @@ priv fn work(mut a: App) needs { Machine } {
     if a.stop_job || a.quit { cancelled(mut a) }
     else {
         finish_meeting(mut a, spoken, error) catch { e => {
-            end_job(mut a, .Error, "Файлы сохранены. ${io_message(e)}")
+            end_job(mut a, .Error, tr(en, "Файлы сохранены. ${io_message(e, a.prefs.ai.english)}", "Files saved. ${io_message(e, a.prefs.ai.english)}"))
         } }
     }
     a.step = .Idle
@@ -140,17 +146,18 @@ priv fn work(mut a: App) needs { Machine } {
 
 // A quit resumes at the next launch. An explicit cancellation does not.
 priv fn cancelled(mut a: App) needs { Machine } {
+    let en = a.prefs.ai.english
     let dir = a.job.dir.clone()
     if a.step == .Recognition && (try tape.library.read(dir)) is .Ok(m) && m.status is "encoded" | "stt_failed" | "no_speech" {
-        tape.library.status(dir, if a.quit { "encoded" } else { "cancelled" }) catch { e => a.hint = io_message(e) }
+        tape.library.status(dir, if a.quit { "encoded" } else { "cancelled" }) catch { e => a.hint = io_message(e, a.prefs.ai.english) }
     }
     if a.quit { return }
-    end_job(mut a, .Idle, "Обработка отменена. Аудио сохранено.")
+    end_job(mut a, .Idle, tr(en, "Обработка отменена. Аудио сохранено.", "Processing cancelled. Audio saved."))
     a.hint = ""
-    page_changed(mut a) catch { e => a.hint = io_message(e) }
+    page_changed(mut a) catch { e => a.hint = io_message(e, a.prefs.ai.english) }
 }
 
-priv fn end_job(mut a: App, p: Phase, message: str) needs { Desktop } {
+priv fn end_job(mut a: App, p: Phase, message: str) needs { Desktop, std.sys.Clock } {
     a.step = .Idle
     a.progress = ""
     if running(a) { refresh(a); Desktop.alert(message); return }
@@ -159,12 +166,13 @@ priv fn end_job(mut a: App, p: Phase, message: str) needs { Desktop } {
 }
 
 priv fn finish_meeting(mut a: App, spoken: bool, error: str) needs { Machine } fails { std.sys.IoError } {
+    let en = a.prefs.ai.english
     let warning = a.job.warning.clone()
     recall(mut a)
     if !error.is_empty() && !spoken { end_job(mut a, .Error, error); if a.dir == a.job.dir { a.hint = error.clone() }; page_changed(mut a)?; return }
     let before = a.job.dir.clone()
     let dir = tape.library.rename_meeting(before) catch { e => {
-        warning = "Папка осталась под прежним именем. ${io_message(e)}"
+        warning = tr(en, "Папка осталась под прежним именем. ${io_message(e, a.prefs.ai.english)}", "Folder name unchanged. ${io_message(e, a.prefs.ai.english)}")
         before.clone()
     } }
     a.job.dir = dir.clone()
@@ -172,7 +180,7 @@ priv fn finish_meeting(mut a: App, spoken: bool, error: str) needs { Machine } f
     let m = tape.library.read(dir)?
     let review = Review {}
     if spoken && !m.speakers.is_empty() {
-        review = new_review(dir, m)?
+        review = new_review(dir, m, en)?
         let distinct = false
         let unassigned = false
         for row in m.speakers {
@@ -180,10 +188,10 @@ priv fn finish_meeting(mut a: App, spoken: bool, error: str) needs { Machine } f
             if row.label.starts_with("Speaker ") && row.label != "Speaker ?" { distinct = true }
         }
         if !distinct && unassigned && error.is_empty() {
-            warning = "Не удалось разделить голоса. Проверьте фрагменты вручную и установку локальных моделей."
+            warning = tr(en, "Не удалось разделить голоса. Проверьте фрагменты вручную и установку локальных моделей.", "Couldn’t separate voices. Review clips manually and check the local model installation.")
         }
         if a.job.compare && a.prefs.voice_match && !a.demo && m.source == "capture" {
-            a.progress = "Сравнение с локальными профилями"
+            a.progress = tr(en, "Сравнение с локальными профилями", "Comparing with local profiles")
             show_job(a)
             let home = a.home.clone()
             let rows = review.rows.clone()
@@ -197,22 +205,22 @@ priv fn finish_meeting(mut a: App, spoken: bool, error: str) needs { Machine } f
     let waiting = error.is_empty() && awaits_names(a, m)
     if a.prefs.cleanup && error.is_empty() && !waiting {
         let required = !a.prefs.ai.model.is_empty()
-        a.progress = "Проверка MP3 перед очисткой"
+        a.progress = tr(en, "Проверка MP3 перед очисткой", "Checking MP3 before cleanup")
         show_job(a)
         let ok = scope {
             let task = fork { (try tape.library.cleanup_audio(dir, required)).is_ok() }
             while !std.tasks.Task.is_finished(task) { job_tick(mut a) }
             std.tasks.Task.join_ok(move task)
         }
-        if !ok { warning = "Не удалось удалить временные дорожки. Проверьте файлы встречи." }
+        if !ok { warning = tr(en, "Не удалось удалить временные дорожки. Проверьте файлы встречи.", "Couldn’t remove temporary tracks. Check the meeting files.") }
     }
     if a.quit { return }
     recall(mut a)
-    let message = if !error.is_empty() { if spoken { "Расшифровка сохранена. $error" } else { error.clone() } }
-        else if waiting { "Назовите спикеров, и Tape подведёт итоги." }
-        else if !warning.is_empty() { "Встреча обработана. $warning" }
-        else if m.summary_file.is_empty() { "Расшифровка готова. Для итогов укажите модель в настройках." }
-        else { "Расшифровка и итоги сохранены." }
+    let message = if !error.is_empty() { if spoken { tr(en, "Расшифровка сохранена. $error", "Transcript saved. $error") } else { error.clone() } }
+        else if waiting { tr(en, "Назовите спикеров, и Tape подведёт итоги.", "Name the speakers to generate a summary.") }
+        else if !warning.is_empty() { tr(en, "Встреча обработана. $warning", "Meeting processed. $warning") }
+        else if m.summary_file.is_empty() { tr(en, "Расшифровка готова. Для итогов укажите модель в настройках.", "Transcript ready. Select a model in Settings for summaries.") }
+        else { tr(en, "Расшифровка и итоги сохранены.", "Transcript and summary saved.") }
     end_job(mut a, if error.is_empty() { .Ready } else { .Error }, message)
     // Never cover a recording, another meeting or a form the user is editing.
     if a.dir != dir || running(a) { page_changed(mut a)?; return }

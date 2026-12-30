@@ -2,14 +2,14 @@ namespace tape
 
 // Display states returned by the host. A snapshot never authorizes recording
 // or event access. Those operations still call Desktop.permission directly.
-priv fn permission_label(status: i32, kind: i32 = 0) -> str {
-    if status <= 0 && (kind == 1 || kind == 2) { return "Нужно для записи" }
+priv fn permission_label(status: i32, kind: i32 = 0, en: bool = false) -> str {
+    if status <= 0 && (kind == 1 || kind == 2) { return tr(en, "Нужно для записи", "Required") }
     match status {
-        1 => "Разрешено"
-        2 => "Запрос…"
-        3 => "Проверка…"
-        4 => "Браузер закрыт"
-        _ => "Нет доступа"
+        1 => tr(en, "Разрешено", "Allowed")
+        2 => tr(en, "Запрос…", "Requesting…")
+        3 => tr(en, "Проверка…", "Checking…")
+        4 => tr(en, "Браузер закрыт", "Browser closed")
+        _ => tr(en, "Нет доступа", "No access")
     }
 }
 
@@ -17,29 +17,29 @@ priv fn can_request(kind: i32, status: i32) -> bool {
     kind != 4 && status <= 0
 }
 
-priv fn permission_hint(kind: i32, status: i32) -> str {
-    if status == 1 { return if kind == 2 { "Tape услышал свой сигнал. Звук приложений записывается." } else { "Доступ разрешён." } }
-    if kind == 2 && status == 2 { return "Проверяем звук. Если macOS спросит, разрешите запись системного аудио." }
-    if status == 2 || status == 3 { return "Ожидаем ответа macOS…" }
+priv fn permission_hint(kind: i32, status: i32, en: bool = false) -> str {
+    if status == 1 { return if kind == 2 { tr(en, "Tape услышал свой сигнал. Звук приложений записывается.", "Test tone detected. Tape can record app audio.") } else { tr(en, "Доступ разрешён.", "Access granted.") } }
+    if kind == 2 && status == 2 { return tr(en, "Проверяем звук. Если macOS спросит, разрешите запись системного аудио.", "Testing audio. Allow system audio recording if macOS asks.") }
+    if status == 2 || status == 3 { return tr(en, "Ожидаем ответа macOS…", "Waiting for macOS…") }
     let pane = match kind {
-        1 => "Микрофон"
-        2 => "Запись экрана и системного аудио"
-        3 => "Календари"
-        _ => "Автоматизация"
+        1 => tr(en, "Микрофон", "Microphone")
+        2 => tr(en, "Запись экрана и системного аудио", "Screen & System Audio Recording")
+        3 => tr(en, "Календари", "Calendars")
+        _ => tr(en, "Автоматизация", "Automation")
     }
-    if status == -2 { return "Откройте «Системные настройки» → «Конфиденциальность и безопасность» → «$pane» и включите Tape." }
-    if kind == 2 { return "Включите Tape в разделе «$pane» и нажмите «Проверить…» ещё раз." }
-    if status == 4 { return "Откройте Chrome или Яндекс Браузер и повторите запрос." }
-    if kind == 5 { return "Включите браузер под строкой Tape в разделе «$pane»." }
-    "Включите Tape в разделе «$pane» в настройках конфиденциальности macOS."
+    if status == -2 { return tr(en, "Откройте «Системные настройки» → «Конфиденциальность и безопасность» → «$pane» и включите Tape.", "Open System Settings → Privacy & Security → $pane and enable Tape.") }
+    if kind == 2 { return tr(en, "Включите Tape в разделе «$pane» и нажмите «Проверить…» ещё раз.", "Enable Tape in $pane and click Test again.") }
+    if status == 4 { return tr(en, "Откройте Chrome или Яндекс Браузер и повторите запрос.", "Open Chrome or Yandex Browser and try again.") }
+    if kind == 5 { return tr(en, "Включите браузер под строкой Tape в разделе «$pane».", "Enable the browser under Tape in $pane.") }
+    tr(en, "Включите Tape в разделе «$pane» в настройках конфиденциальности macOS.", "Enable Tape in $pane in macOS privacy settings.")
 }
 
 priv fn update_permission(mut a: App, kind: i32, status: i32) -> bool {
     let i = kind.to_u64()
     let previous = a.permission_status[i]
     if previous == status { return false }
-    if a.requested_permission == kind && a.hint == permission_hint(kind, previous) {
-        a.hint = permission_hint(kind, status)
+    if a.requested_permission == kind && a.hint == permission_hint(kind, previous, a.prefs.ai.english) {
+        a.hint = permission_hint(kind, status, a.prefs.ai.english)
     }
     a.permission_status[i] = status
     true
@@ -56,15 +56,16 @@ priv fn read_permissions(mut a: App, force: bool) -> bool needs { Desktop } {
 }
 
 priv fn request_permission(mut a: App, kind: i32) needs { Desktop } {
+    let en = a.prefs.ai.english
     if a.demo || !can_request(kind, a.permission_status[kind.to_u64()]) { return }
     let status = Desktop.permission(kind, true)
     if std.os.target() is .Windows {
         let _ = read_permissions(mut a, true)
-        a.hint = "После изменения разрешений обновите статус."
+        a.hint = tr(en, "После изменения разрешений обновите статус.", "Refresh the status after changing permissions.")
     } else {
         a.requested_permission = kind
         a.permission_status[kind.to_u64()] = status
-        a.hint = permission_hint(kind, status)
+        a.hint = permission_hint(kind, status, a.prefs.ai.english)
     }
     // Do not call Desktop.show here. It would take focus back from macOS.
     privacy_page(a)

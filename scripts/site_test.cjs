@@ -41,6 +41,10 @@ async function run(browser) {
     const page = await open(browser, locale, { colorScheme: lang === "en" ? "dark" : "light" });
     await page.goto(url + "?utm_source=test#install", {waitUntil: "commit"});
     await checkLanguage(page, lang, "auto");
+    const intro = await page.innerText(".about");
+    const version = intro.match(/Tape \d+\.\d+\.\d+/)?.[0];
+    assert.ok(version);
+    assert.match(intro, lang === "ru" ? /Язык интерфейса/ : /Interface language/);
     await page.selectOption("#language", other);
     await checkLanguage(page, other, other);
     assert.equal(new URL(page.url()).searchParams.get("utm_source"), "test");
@@ -78,7 +82,13 @@ async function run(browser) {
     await page.click(".guide-link");
     await checkLanguage(page, lang, "auto");
     assert.ok(page.url().endsWith("/transcribe/"));
-    await page.locator("figure img").evaluate(img => img.decode());
+    const guide = await page.innerText("article");
+    assert.ok(guide.includes(version));
+    assert.match(guide, lang === "ru" ? /Язык итогов/ : /Summary language/);
+    if (lang === "en") assert.doesNotMatch(guide, /[а-яё]/i);
+    const menu = page.locator("figure img");
+    assert.equal(await menu.evaluate(img => img.src), page.url() + "menu.png");
+    await menu.evaluate(img => img.decode());
     for (const width of [320, 375, 1280]) {
       await page.setViewportSize({width, height: 900});
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
@@ -128,6 +138,8 @@ async function run(browser) {
 }
 
 (async () => {
+  const menu = locale => fs.readFileSync(path.join(root, locale, "transcribe/menu.png"));
+  assert.ok(!menu("en").equals(menu("")), "Each guide needs its own localized menu");
   const browser = await chromium.launch({args: ["--disable-background-networking", "--disable-webgl"]});
   try { await run(browser); } finally { await browser.close(); }
 })();

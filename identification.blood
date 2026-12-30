@@ -51,7 +51,7 @@ priv fn sample_times(rows: Vec<tape.library.Speaker>, text: str, duration: u64) 
     samples
 }
 
-priv fn new_review(dir: str, m: tape.library.Meeting) -> Review needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn new_review(dir: str, m: tape.library.Meeting, en: bool = false) -> Review needs { std.sys.Fs } fails { std.sys.IoError } {
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(std.path.join_in(std.path.host_flavor(), dir,m.transcript_file), 32_000_000)?
     // Keep distinct voices within easy reach on long calls, even if early
     // overlapping words produce hundreds of individual fragments.
@@ -59,7 +59,7 @@ priv fn new_review(dir: str, m: tape.library.Meeting) -> Review needs { std.sys.
     for s in m.speakers { if !s.label.starts_with("Фрагмент ") { rows.push(s.clone()) } }
     for s in m.speakers { if s.label.starts_with("Фрагмент ") { rows.push(s.clone()) } }
     let samples = sample_times(rows, bytes.to_str() ?? "", m.frames/16)
-    Review { revision: m.transcript_file.clone(), meeting: "${meeting_name(dir, m)}   ·   ${meeting_time(m, "%d.%m.%Y в %H:%M")}", rows,
+    Review { revision: m.transcript_file.clone(), meeting: "${meeting_name(dir, m, en)}   ·   ${meeting_time(m, if en { "%d.%m.%Y at %H:%M" } else { "%d.%m.%Y в %H:%M" }, en)}", rows,
         samples, hints: Vec.filled<str>(m.speakers.len(), "") }
 }
 
@@ -94,14 +94,15 @@ priv fn remember_draft(mut a: App) needs { Desktop } {
 }
 
 priv fn identification_page(a: App) needs { Desktop } {
-    sidebar(a, "Кто говорил?", 99)
+    let en = a.prefs.ai.english
+    sidebar(a, tr(en, "Кто говорил?", "Who spoke?"), 99)
     let n = a.who.rows.len()
     let first = a.who.offset
     let end = std.num.min(first+voice_rows(),n)
     let rows = (end-first).to_i32()
     let scrolled = rows > 5
     text_at(238, 60, 500, a.who.meeting)
-    text_at(238, 83, 500, if a.who.waiting { "Назовите спикеров, и Tape подведёт итоги с этими именами." } else { "Послушайте реплики и укажите имена. Неуверенные оставьте пустыми." }, 1)
+    text_at(238, 83, 500, if a.who.waiting { tr(en, "Назовите спикеров, и Tape подведёт итоги с этими именами.", "Name the speakers to include their names in the summary.") } else { tr(en, "Послушайте реплики и укажите имена. Неуверенные оставьте пустыми.", "Listen to clips and enter names. Leave any you’re unsure of blank.") }, 1)
     if n > 0 { group_box(238, 122, 500, if scrolled { 272 } else { rows*60 }) }
     let x: i32 = if scrolled { 0 } else { 238 }
     let top: i32 = if scrolled { 0 } else { 122 }
@@ -112,42 +113,42 @@ priv fn identification_page(a: App) needs { Desktop } {
         let s = a.who.rows[i]
         let clips = a.who.samples[i]
         let uncertain = s.label.starts_with("Фрагмент ")
-        let label = if uncertain { "Фрагмент" } else { s.label.replace("Speaker ", "Спикер ") }
+        let label = if uncertain { tr(en, "Фрагмент", "Excerpt") } else { speaker_title(s.label, en) }
         if k > 0 { line(x+14, y, 472) }
-        icon_button(3100+k, x+11, y+14, "Послушать · $label", "play.fill")
-        Desktop.enable(3100+k, !clips.is_empty(), "Нет реплик с таймкодами")
+        icon_button(3100+k, x+11, y+14, tr(en, "Послушать · $label", "Listen · $label"), "play.fill")
+        Desktop.enable(3100+k, !clips.is_empty(), tr(en, "Нет реплик с таймкодами", "No timestamped speech"))
         text_at(x+52, y+8, 151, label)
         let hint = a.who.hints[i]
-        let detail = if !hint.is_empty() { "Похож на $hint" }
-            else if s.label == "Микрофон" { "Ваш голос" }
+        let detail = if !hint.is_empty() { tr(en, "Похож на $hint", "Sounds like $hint") }
+            else if s.label == "Микрофон" { tr(en, "Ваш голос", "Your voice") }
             else if !clips.is_empty() { timer(clips[0].start_ms*16) }
-            else { "Нет фрагментов" }
+            else { tr(en, "Нет фрагментов", "No clips") }
         text_at(x+52, y+29, 151, detail, 1)
         if s.label == "Speaker ?" {
-            text_at(x+211, y+19, 268, "Повторите распознавание", 1)
+            text_at(x+211, y+19, 268, tr(en, "Повторите распознавание", "Transcribe again"), 1)
         } else {
             let combo = !a.people.is_empty() || !hint.is_empty()
-            input(3000+k, x+212, y+15, 235, if combo { "Выберите или введите имя" } else { "Введите имя" }, s.name, if combo { 12 } else { 10 })
+            input(3000+k, x+212, y+15, 235, if combo { tr(en, "Выберите или введите имя", "Choose or type a name") } else { tr(en, "Введите имя", "Enter a name") }, s.name, if combo { 12 } else { 10 })
             if !hint.is_empty() { Desktop.set(3000+k, hint, true) }
             for name in a.people { if !name.is_empty() && name != hint { Desktop.set(3000+k, name, true) } }
-            if !uncertain && s.label != "Микрофон" { icon_button(3200+k, x+456, y+14, "Открыть профиль · $label", "person.crop.circle") }
+            if !uncertain && s.label != "Микрофон" { icon_button(3200+k, x+456, y+14, tr(en, "Открыть профиль · $label", "Open profile · $label"), "person.crop.circle") }
         }
     }
     if scrolled { Desktop.group(0, false) }
     let paged = n > voice_rows()
     if paged {
-        icon_button(82, 238, 443, "Предыдущие голоса", "chevron.left")
-        icon_button(83, 278, 443, "Следующие голоса", "chevron.right")
+        icon_button(82, 238, 443, tr(en, "Предыдущие голоса", "Previous voices"), "chevron.left")
+        icon_button(83, 278, 443, tr(en, "Следующие голоса", "Next voices"), "chevron.right")
         Desktop.enable(82, first > 0, "")
         Desktop.enable(83, end < n, "")
     }
-    if n > 0 && !(paged && a.who.waiting) { text_at(if paged { 318 } else { 238 }, 449, 126, if paged { "${first+1}–$end из $n" } else { "Голосов · $n" }, 1) }
+    if n > 0 && !(paged && a.who.waiting) { text_at(if paged { 318 } else { 238 }, 449, 126, if paged { tr(en, "${first+1}–$end из $n", "${first+1}–$end of $n") } else { tr(en, "Голосов · $n", "Voices · $n") }, 1) }
     if a.who.waiting {
-        button(84, 372, 443, 95, "Позже")
-        button(167, 477, 443, 107, "Без имён")
-        Desktop.enable(167, true, "Подвести итоги сейчас, спикеры останутся под номерами")
-    } else { button(84, 477, 443, 105, "Позже") }
-    button(85, 594, 443, 144, "Подтвердить", 6)
+        button(84, 372, 443, 95, tr(en, "Позже", "Later"))
+        button(167, 477, 443, 107, tr(en, "Без имён", "Skip names"))
+        Desktop.enable(167, true, tr(en, "Подвести итоги сейчас, спикеры останутся под номерами", "Summarize now using speaker numbers"))
+    } else { button(84, 477, 443, 105, tr(en, "Позже", "Later")) }
+    button(85, 594, 443, 144, tr(en, "Подтвердить", "Confirm"), 6)
 }
 
 // The notes wait for the names of the people who spoke.
@@ -158,41 +159,44 @@ priv fn awaits_names(a: App, m: tape.library.Meeting) -> bool {
 }
 
 priv fn update_names(mut a: App, names: Vec<tape.library.Speaker>) needs { Machine } fails { std.sys.IoError } {
+    let en = a.prefs.ai.english
     let waiting = awaits_names(a, tape.library.read(a.dir)?)
     if !tape.library.apply_names(a.dir, names)? {
-        a.hint = "Имена не изменились."
+        a.hint = tr(en, "Имена не изменились.", "No names changed.")
         if waiting { pipeline(mut a, .Summary, "") }
         return
     }
     a.who = Review {}
     recall(mut a)
-    a.hint = "Имена сохранены в новой версии расшифровки."
+    a.hint = tr(en, "Имена сохранены в новой версии расшифровки.", "Names saved in a new transcript version.")
     if a.prefs.ai.model.is_empty() { return }
-    if !waiting && a.prefs.ai.remote && !Desktop.confirm("Обновить итоги на внешнем сервере?",
-        "В расшифровке теперь есть подтверждённые имена. Сервер · ${a.prefs.ai.base}", "Обновить") { return }
+    if !waiting && a.prefs.ai.remote && !Desktop.confirm(tr(en, "Обновить итоги на внешнем сервере?", "Update the summary on an external server?"),
+        tr(en, "В расшифровке теперь есть подтверждённые имена. Сервер · ${a.prefs.ai.base}", "The transcript now includes confirmed names. Server · ${a.prefs.ai.base}"), tr(en, "Обновить", "Update")) { return }
     pipeline(mut a, .Summary, "")
 }
 
 priv fn listen(mut a: App, i: u64) needs { Machine } fails { std.sys.IoError } {
+    let en = a.prefs.ai.english
     if i >= a.who.rows.len() { return }
     let s = a.who.rows[i]
-    if locked(a, a.dir) { a.hint = "Встреча обрабатывается. Послушать можно после завершения."; return }
+    if locked(a, a.dir) { a.hint = tr(en, "Встреча обрабатывается. Послушать можно после завершения.", "Processing this meeting. Listen when it’s done."); return }
     tape.library.ensure_tracks(a.dir)?
     let wav = std.path.join_in(std.path.host_flavor(), a.dir, if s.label == "Микрофон" { "mic.wav" } else { "remote.wav" })
     let clips = tape.speech.clips(wav,s.label)
     if clips.is_empty() { clips = a.who.samples[i].clone() }
-    if clips.is_empty() { a.hint = "Нет реплик с таймкодами."; return }
+    if clips.is_empty() { a.hint = tr(en, "Нет реплик с таймкодами.", "No timestamped speech."); return }
     if a.who.current != .Some(i) { a.who.next = 0; a.who.current = .Some(i) }
     let k = a.who.next % clips.len()
     let clip = clips[k]
     if Desktop.preview(wav,clip.start_ms,clip.end_ms) {
-        a.hint = "Реплика ${k+1} из ${clips.len()}   ·   ${timer(clip.start_ms*16)}"
-        if clips.len() > 1 { a.hint.push("   ·   Нажмите ещё раз для следующей.") }
+        a.hint = tr(en, "Реплика ${k+1} из ${clips.len()}   ·   ${timer(clip.start_ms*16)}", "Clip ${k+1} of ${clips.len()}   ·   ${timer(clip.start_ms*16)}")
+        if clips.len() > 1 { a.hint.push(tr(en, "   ·   Нажмите ещё раз для следующей.", "   ·   Click again for the next clip.")) }
         a.who.next += 1
-    } else { a.hint = "Не удалось воспроизвести реплику." }
+    } else { a.hint = tr(en, "Не удалось воспроизвести реплику.", "Couldn’t play the clip.") }
 }
 
 priv fn identify(mut a: App, id: i32) needs { Machine } fails { std.sys.IoError } {
+    let en = a.prefs.ai.english
     remember_draft(mut a)
     if id >= 3100 && id < 3160 {
         listen(mut a, a.who.offset+(id-3100).to_u64())?
@@ -206,12 +210,12 @@ priv fn identify(mut a: App, id: i32) needs { Machine } fails { std.sys.IoError 
     if id == 167 {
         a.who.waiting = false
         a.page = 28
-        if locked(a, a.dir) { a.hint = LOCKED } else { pipeline(mut a, .Summary, "") }
+        if locked(a, a.dir) { a.hint = locked_message(a) } else { pipeline(mut a, .Summary, "") }
     }
-    if id == 85 && locked(a, a.dir) { a.hint = "Встреча обрабатывается. Имена можно сохранить после завершения." }
+    if id == 85 && locked(a, a.dir) { a.hint = tr(en, "Встреча обрабатывается. Имена можно сохранить после завершения.", "Processing this meeting. Save names when it’s done.") }
     else if id == 85 {
         let m = tape.library.read(a.dir)?
-        if a.who.revision != m.transcript_file { a.hint = "Расшифровка изменилась. Проверьте имена ещё раз." }
+        if a.who.revision != m.transcript_file { a.hint = tr(en, "Расшифровка изменилась. Проверьте имена ещё раз.", "The transcript changed. Please check the names again.") }
         else {
             let rows = a.who.rows.clone()
             for s in mut rows { s.confirmed = !s.name.is_empty() }

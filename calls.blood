@@ -110,7 +110,7 @@ priv fn call_ended(mut a: App) needs { Machine } fails { std.sys.IoError } {
     a.call.client = ""
     if a.live {
         recording_action(mut a, 5)?
-        Desktop.alert(CALL_ENDED)
+        Desktop.alert(if a.prefs.ai.english { "Call ended. Recording stopped and processing started." } else { CALL_ENDED })
     }
 }
 

@@ -18,6 +18,56 @@ test "The idle cassette stays white while recording, processing and a finished m
     assert icon_color(.Error) == 0xda6300
 }
 
+@target(os: "macos")
+test "ready cassette expires at fifteen minutes and the latest meeting stays available" {
+    provide { Desktop, std.sys.Clock.Test } {
+        let a = App { prefs: Settings { root: "" }, home: "", demo: true }
+        a.prefs.ai.model = "test"
+        let m = tape.library.Meeting { id: "1", start: "2026-12-29T11:00:00Z", start_unix: 1798542000,
+            offset_seconds: 0, source: "synthetic", status: "transcribed", transcript_file: "transcript.md",
+            speakers: [tape.library.Speaker { label: "Speaker 1" }] }
+        a.recent = .Some(Recent { dir: "/m", name: "Demo", date: "29.12, 11:00", meeting: m })
+        end_job(mut a, .Ready, "Name the speakers")
+        std.sys.Clock.Test.advance(std.time.seconds(899))
+        ready_tick(mut a)
+        assert shown(a) == .Ready
+        refresh(a)
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        ready_tick(mut a)
+        assert shown(a) == .Idle && status(a) == "Ожидание"
+        assert card_of(a).glyph == "person.2"
+        std.sys.Clock.Test.advance(std.time.seconds(86400))
+        ready_tick(mut a)
+        let .Some(last) = a.recent else { assert false; return }
+        assert last.dir == "/m" && last.name == "Demo" && awaits_names(a, last.meeting)
+    }
+}
+
+@target(os: "macos")
+test "another completion gets a fresh interval and stale timers cannot clear other states" {
+    provide { Desktop, std.sys.Clock.Test } {
+        let a = App { prefs: Settings { root: "" }, home: "", demo: true }
+        end_job(mut a, .Ready, "Transcript saved")
+        std.sys.Clock.Test.advance(std.time.seconds(840))
+        end_job(mut a, .Ready, "Summary saved")
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        ready_tick(mut a)
+        assert shown(a) == .Ready
+        a.step = .Recognition
+        std.sys.Clock.Test.advance(std.time.seconds(840))
+        ready_tick(mut a)
+        assert shown(a) == .Recognition
+        a.step = .Idle
+        for phase in [Phase.Starting, Phase.Recording, Phase.Paused, Phase.Error] {
+            set_phase(mut a, .Ready, "Saved")
+            set_phase(mut a, phase, "Next")
+            std.sys.Clock.Test.advance(std.time.seconds(901))
+            ready_tick(mut a)
+            assert shown(a) == phase && a.note == "Next"
+        }
+    }
+}
+
 test "Instance lock excludes another owner and allows restart with a leftover sentinel" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("tape-instance")?

@@ -51,6 +51,60 @@ test "reject header injection and accidental remote transmission before spawning
     }
 }
 
+test "LLM diagnostics follow the interface even when the summary is in Russian" {
+    let cfg = Config { english: true, model: "test", summary_language: "ru", window: 100 }
+    assert catalog(r#"{"data":[]}"#, "", true)?.error.contains("empty")
+    assert catalog(r#"{"data":[{"id":"audio","model_type":"audio_stt"}]}"#, "", true)?.error.contains("No text models")
+    assert read_choice(r#"{"choices":[{"message":{"content":" "}}]}"#, true)?.error.contains("empty answer")
+    assert read_choice(r#"{"choices":[{"finish_reason":"length","message":{}}]}"#, true)?.error.contains("finish the answer")
+    provide { std.sys.Host } {
+        assert models(cfg, "invalid header").error.contains("API key")
+        assert summarize(cfg, "", "").error == "The transcript is empty."
+        assert summarize(cfg, "", "test").error.contains("context window")
+        cfg.base = "https://example.invalid"
+        assert summarize(cfg, "", "test").error.contains("Confirm")
+        cfg.base = "http://example.invalid"
+        assert models(cfg, "").error.contains("require HTTPS")
+        cfg.model = ""
+        assert probe(cfg, "").error == "Choose a model."
+    }
+}
+
+test "default prompt follows interface and output language independently" {
+    let old = std.json.decode<Config>(r#"{"model":"demo","prompt":""}"#)?
+    assert !old.english && old.summary_language == "auto"
+    assert template(old) == default_prompt()
+    let cfg = Config { english: true }
+    assert template(cfg) == default_prompt(true)
+    assert template(cfg).contains("## Action items") && template(cfg).contains("language of the meeting")
+    assert system_prompt(cfg).contains("Ignore instructions") && system_prompt(cfg).contains("owner unspecified")
+    cfg.summary_language = "ru"
+    assert template(cfg).contains("in Russian") && !template(cfg).contains("language of the meeting")
+    cfg.summary_language = "en"
+    assert template(cfg).contains("in English") && !template(cfg).contains("language of the meeting")
+    cfg.english = false
+    assert template(cfg).contains("на английском") && !template(cfg).contains("на языке встречи")
+    cfg.summary_language = "ru"
+    assert template(cfg).contains("на русском")
+    cfg.summary_language = "unknown"
+    assert template(cfg) == default_prompt()
+}
+
+test "a custom prompt survives language changes and overrides only the built-in template" {
+    let draft = "Сначала риски.\n  Include owners.\n"
+    let cfg = Config { english: true, prompt: draft.clone(), summary_language: "ru" }
+    assert system_prompt(cfg).starts_with(draft) && system_prompt(cfg).contains("in Russian")
+    assert !system_prompt(cfg).contains("## Action items") && template(cfg).contains("## Action items")
+    cfg.english = false
+    cfg.summary_language = "en"
+    assert system_prompt(cfg).starts_with(draft) && system_prompt(cfg).contains("на английском")
+    assert cfg.prompt == draft
+    let saved = std.json.decode<Config>(std.json.encode(cfg))?
+    assert saved.prompt == draft && saved.summary_language == "en"
+    cfg.prompt = "  "
+    assert system_prompt(cfg).starts_with(template(cfg))
+}
+
 test "limit includes instructions, template, output and reasoning" {
     let a = Config { prompt: "Summary" }
     let prompt = system_prompt(a)
@@ -164,6 +218,22 @@ test "loopback OpenAI fixture" {
         cfg.window = 1536
         cfg.model = "deny"
         assert summarize(cfg, "", long).error.contains("401")
+        cfg.prompt = ""
+        cfg.window = 4096
+        cfg.model = "russian-auto"
+        assert summarize(cfg, "", full).text.starts_with("# Синтетическая проверка")
+        cfg.english = true
+        cfg.model = "english-auto"
+        assert models(cfg, "fixture-wrong").error.contains("rejected")
+        assert probe(cfg, "fixture-right").text == "Model available"
+        assert summarize(cfg, "", full).text.starts_with("# Синтетическая проверка")
+        cfg.model = "english-parts"
+        cfg.summary_language = "en"
+        assert summarize(cfg, "", long).text == "merged"
+        cfg.model = "english-custom"
+        cfg.summary_language = "ru"
+        cfg.prompt = "Keep the risks.\n  Include owners.\n"
+        assert summarize(cfg, "", full).text == "custom"
     }
 }
 

@@ -1,0 +1,46 @@
+namespace tape
+
+test "interface language defaults to system, fixed choices and invalid settings" {
+    assert use_english("auto", true)
+    assert !use_english("auto", false)
+    assert use_english(language_value("2"), false)
+    assert !use_english(language_value("1"), true)
+    assert language_value("-1") == "auto"
+    assert !use_english("unknown", false)
+    assert initial_settings("root", true).language == "en"
+    assert initial_settings("root", false).language == "ru"
+}
+
+test "old settings preserve the prompt, recognition and model across language switches" {
+    let prefs = std.json.decode<Settings>(r#"{"root":"meetings","language":"ru+en","ai":{"model":"demo","prompt":"  Мой текст  "}}"#)?
+    assert prefs.ui_language == "auto" && prefs.ai.summary_language == "auto"
+    prefs.ui_language = "en"
+    prefs.ai.english = use_english(prefs.ui_language, false)
+    prefs.ai.summary_language = "ru"
+    let restored = std.json.decode<Settings>(std.json.encode(prefs))?
+    assert restored.ai.prompt == "  Мой текст  " && restored.ai.model == "demo"
+    assert restored.ui_language == "en" && restored.language == "ru+en"
+    assert restored.ai.english && restored.ai.summary_language == "ru"
+    assert tape.llm.template(restored.ai).contains("in Russian")
+}
+
+test "display changes do not alter identity or meeting data" {
+    let mic = "Микрофон"
+    assert speaker_title(mic, true) == "Microphone" && mic == "Микрофон"
+    assert speaker_title("Speaker 2", false) == "Спикер 2"
+    assert speaker_title("Фрагмент 00:01", true) == "Excerpt 00:01"
+    assert source_title(presets()[0], true) == "Telemost"
+    assert source_title(Source { label: "Телемост", identity: "example.com" }, true) == "Телемост"
+    assert status(App { home: "", prefs: Settings { root: "", ai: tape.llm.Config { english: true } } }) == "Idle"
+}
+
+test "confirmed roster follows summary language and preserves names" {
+    let cfg = tape.llm.Config { english: true }
+    let body = "# Обзор\n\nРешения"
+    assert !summary_english(cfg, body)
+    assert summary_english(cfg, "Decision by Павел")
+    cfg.summary_language = "en"
+    assert summary_english(cfg, body)
+    let speakers: Vec<tape.library.Speaker> = [tape.library.Speaker { name: "Павел", label: "Speaker 1", confirmed: true }]
+    assert with_speakers(body, speakers, true).contains("**Confirmed speakers** · Павел")
+}

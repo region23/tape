@@ -9,6 +9,16 @@
 #include <commctrl.h>
 #include <tlhelp32.h>
 
+static bool tape_english;
+
+bool tape_system_english(void) {
+    return PRIMARYLANGID(GetUserDefaultUILanguage()) != LANG_RUSSIAN;
+}
+
+void tape_localize(bool english) {
+    tape_english = english;
+}
+
 static HWND owner(void) {
     return IsWindowVisible(tape_windows[1]) ? tape_windows[1] : NULL;
 }
@@ -46,7 +56,7 @@ int tape_login(int command) {
 size_t choose_path(int tag,char *out,size_t cap) {
     WCHAR path[32768]={0};
     if (tag==-2) {
-        BROWSEINFOW b={.hwndOwner=owner(),.lpszTitle=L"Папка встреч",.ulFlags=BIF_RETURNONLYFSDIRS|BIF_NEWDIALOGSTYLE};
+        BROWSEINFOW b={.hwndOwner=owner(),.lpszTitle=tape_english ? L"Meetings folder" : L"Папка встреч",.ulFlags=BIF_RETURNONLYFSDIRS|BIF_NEWDIALOGSTYLE};
         PIDLIST_ABSOLUTE folder=SHBrowseForFolderW(&b);
         if (!folder) return 0;
         BOOL ok=SHGetPathFromIDListW(folder,path);
@@ -54,7 +64,9 @@ size_t choose_path(int tag,char *out,size_t cap) {
         if (!ok) return 0;
     } else {
         OPENFILENAMEW p={.lStructSize=sizeof(p),.hwndOwner=owner(),.lpstrFile=path,.nMaxFile=ARRAYSIZE(path),
-            .lpstrFilter=tag==-3 ? L"Приложения\0*.exe\0" : L"Аудио и видео\0*.wav;*.mp3;*.m4a;*.mp4;*.mov;*.ogg;*.flac;*.aac;*.opus;*.aiff;*.aif;*.m4v;*.3gp;*.mkv;*.webm;*.avi;*.wmv;*.wma;*.asf;*.ts;*.mts;*.m2ts;*.mpg;*.mpeg\0",
+            .lpstrFilter=tag==-3 ? (tape_english ? L"Apps\0*.exe\0" : L"Приложения\0*.exe\0") :
+                tape_english ? L"Audio and video\0*.wav;*.mp3;*.m4a;*.mp4;*.mov;*.ogg;*.flac;*.aac;*.opus;*.aiff;*.aif;*.m4v;*.3gp;*.mkv;*.webm;*.avi;*.wmv;*.wma;*.asf;*.ts;*.mts;*.m2ts;*.mpg;*.mpeg\0" :
+                L"Аудио и видео\0*.wav;*.mp3;*.m4a;*.mp4;*.mov;*.ogg;*.flac;*.aac;*.opus;*.aiff;*.aif;*.m4v;*.3gp;*.mkv;*.webm;*.avi;*.wmv;*.wma;*.asf;*.ts;*.mts;*.m2ts;*.mpg;*.mpeg\0",
             .Flags=OFN_EXPLORER|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_FILEMUSTEXIST|OFN_DONTADDTORECENT};
         if (!GetOpenFileNameW(&p)) return 0;
     }
@@ -106,7 +118,7 @@ void tape_end_children(void) {
 bool tape_confirm(SLICE(title),SLICE(detail),SLICE(yes)) {
     WCHAR *s=WIDE(title), *text=WIDE(detail), *ok=WIDE(yes);
     int choice=IDCANCEL;
-    TASKDIALOG_BUTTON buttons[]={{IDCANCEL,L"Отмена"},{IDYES,ok}};
+    TASKDIALOG_BUTTON buttons[]={{IDCANCEL,tape_english ? L"Cancel" : L"Отмена"},{IDYES,ok}};
     TASKDIALOGCONFIG c={.cbSize=sizeof(c),.hwndParent=owner(),.pszWindowTitle=L"Tape",.pszMainInstruction=s,
         .pszContent=text,.cButtons=2,.pButtons=buttons,.nDefaultButton=IDCANCEL,.dwFlags=TDF_ALLOW_DIALOG_CANCELLATION};
     HMODULE controls=GetModuleHandleW(L"comctl32.dll");

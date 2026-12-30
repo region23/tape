@@ -57,7 +57,7 @@
     <div class="about">
       <p class="soft">Tape records calls and turns speech into text on your computer. Your audio stays on your device. No account required.</p>
       <p class="soft">Use Tape with Zoom, Teams, Telegram, Yandex Telemost, MTS Link, eXpress, or calls in your browser. You can add other apps too.</p>
-      <p class="soft small">Tape 0.1.4 has a Russian interface. The English interface shown here and a language switcher are planned for the next release.</p>
+      <p class="soft small">Tape 0.1.5 is available in English and Russian. It follows your system language by default. Switch under Settings → General → Interface language.</p>
       <div id="install">
         <div class="bar" hidden>
           <span role="group" aria-label="Operating system"><button type="button" data-os="mac">Mac</button><button type="button" data-os="windows">Windows</button></span>
@@ -82,7 +82,8 @@
       <h2>Record from the menu bar or system tray</h2>
       <p>On Windows, first select your calling app under Recording. When the call starts, get everyone’s consent and click Record. On a Mac, you can turn on automatic call detection so Tape asks before recording.</p>
       <p>Tape captures all audio from the selected app. For a browser, that includes every tab. Your microphone is recorded separately, even when you mute yourself in the call. Pause Tape to stop recording both tracks.</p>
-      <p>Recording stops after 15 minutes of silence. Tape transcribes English and Russian in the background, so you can record your next call right away.</p>
+      <p>Recording stops after 15 minutes of silence. Tape transcribes in the background, so you can record your next call right away.</p>
+      <p>On a fresh install, speech recognition starts in the interface language. Choose English, Russian or both under AI &amp; speech. Tape keeps your selection when you update.</p>
     </div>
   </section>
 
@@ -102,7 +103,8 @@
 
   <section>
     <h2>Summaries and files</h2>
-    <p class="text">To get summaries, connect a local model through oMLX, Ollama, or LM Studio, or choose an OpenAI-compatible service. With your permission, Tape sends only text to the external service, including the transcript and your instructions. You can edit the prompt to shape the summary. Recording and transcription work without a language model.</p>
+    <p class="text">To get summaries, connect a local model through oMLX, Ollama, or LM Studio, or choose an OpenAI-compatible service. With your permission, Tape sends only text to the external service, including the transcript and your instructions. Recording and transcription work without a language model.</p>
+    <p class="text">Need English notes from a meeting held in Russian? Go to AI &amp; speech → Summary prompt… and set Summary language to English. You can also choose Russian or keep the default, Meeting language. The built-in prompt follows the interface language. You can write your own prompt in any language.</p>
     <p class="text">Each meeting has its own folder with MP3 audio and Markdown files for the transcript and summary. You can open them in your favorite apps even if you uninstall Tape. You can also import existing audio and video recordings.</p>
     <a class="guide-link" data-local href="transcribe/index.html">How to turn an audio or video file into a Markdown transcript <span aria-hidden="true">→</span></a>
   </section>

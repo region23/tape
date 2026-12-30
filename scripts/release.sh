@@ -11,7 +11,9 @@ TAPE_SIGN=$(security find-identity -v -p codesigning | sed -n 's/.*\([0-9A-F]\{4
 [ -n "$TAPE_SIGN" ] || fail "No Developer ID Application certificate in the keychain."
 export TAPE_SIGN
 xcrun notarytool history --keychain-profile "$profile" >/dev/null || fail "Run: xcrun notarytool store-credentials $profile"
-scripts/macos.sh
+TAPE_VARIANT=release scripts/macos.sh
+actual=$(plutil -extract CFBundleShortVersionString raw build/Tape.app/Contents/Info.plist)
+[ "$actual" = "$version" ] || fail "Bundle version $actual does not match $version."
 out="build/release/$version"
 mkdir -p "$out"
 ditto -c -k --keepParent build/Tape.app "$out/notarize.zip"

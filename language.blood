@@ -1,0 +1,60 @@
+namespace tape
+
+// Only translate interface literals. Meeting titles, custom prompts, names
+// and the speaker IDs used by saved transcripts are never rewritten.
+priv fn tr(en: bool, russian: str, english: str) -> str {
+    if en { english.clone() } else { russian.clone() }
+}
+
+priv fn use_english(language: str, system_english: bool) -> bool {
+    match language {
+        "ru" => false
+        "en" => true
+        _ => system_english
+    }
+}
+
+priv fn language_value(index: str) -> str {
+    match index {
+        "1" => "ru"
+        "2" => "en"
+        _ => "auto"
+    }
+}
+
+priv fn language_picker(id: i32, x: i32, y: i32, width: i32, label: str, automatic: str, value: str) needs { Desktop } {
+    Desktop.control(19, id, x, y, width, 34, label, "")
+    for name in [automatic.clone(), "Русский", "English"] { Desktop.set(id, name, true) }
+    Desktop.set(id, if value == "ru" { "1" } else if value == "en" { "2" } else { "0" }, false)
+}
+
+priv fn speaker_title(label: str, en: bool) -> str {
+    if en {
+        if label == "Микрофон" { return "Microphone" }
+        return label.replace("Фрагмент ", "Excerpt ")
+    }
+    label.replace("Speaker ", "Спикер ")
+}
+
+priv fn source_title(src: Source, en: bool) -> str {
+    if en {
+        if src.identity == "https://telemost.yandex.ru" && src.label == "Телемост" { return "Telemost" }
+        if src.identity == MTS_LINK && src.label == "МТС Линк" { return "MTS Link" }
+        if src.identity == TELEMOST && src.label == "Телемост, приложение" { return "Telemost app" }
+        if src.identity == MTS_APP && src.label == "МТС Линк, приложение" { return "MTS Link app" }
+    }
+    src.label.clone()
+}
+
+// The roster is appended locally. In automatic mode follow the language
+// of the returned notes even if it differs from the interface.
+priv fn summary_english(cfg: tape.llm.Config, body: str) -> bool {
+    if cfg.summary_language != "auto" { return use_english(cfg.summary_language, cfg.english) }
+    let latin: u64 = 0
+    let cyrillic: u64 = 0
+    for ch in body.chars() {
+        if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') { latin += 1 }
+        if (ch >= 'А' && ch <= 'я') || ch == 'Ё' || ch == 'ё' { cyrillic += 1 }
+    }
+    if latin == cyrillic { cfg.english } else { latin > cyrillic }
+}

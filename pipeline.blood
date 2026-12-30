@@ -6,6 +6,7 @@ priv struct Settings {
     ai: tape.llm.Config = tape.llm.Config {}
     keyed: bool = false
     language: str = "ru"
+    ui_language: str = "auto"
     sources: Vec<Source> = []
     automatic: bool = false
     notifications: bool = false
@@ -21,13 +22,13 @@ priv struct Settings {
 
 priv bundle Files = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process }
 
-priv fn io_message(e: std.sys.IoError) -> str {
-    if e.path == "ffmpeg" { return "FFmpeg не смог обработать звук. Проверьте установку и формат файла." }
+priv fn io_message(e: std.sys.IoError, en: bool = false) -> str {
+    if e.path == "ffmpeg" { return tr(en, "FFmpeg не смог обработать звук. Проверьте установку и формат файла.", "FFmpeg couldn’t process audio. Check the installation and file format.") }
     match e.kind {
-        .Denied | .NotPermitted => "Нет доступа к файлу. Проверьте разрешения и папку."
-        .NotFound => "Не найден файл или программа. Проверьте путь и установку FFmpeg."
-        .WouldBlock => "Запись занята другим процессом."
-        _ => "Ошибка чтения или записи. Проверьте файлы и свободное место."
+        .Denied | .NotPermitted => tr(en, "Нет доступа к файлу. Проверьте разрешения и папку.", "File access denied. Check permissions and folder.")
+        .NotFound => tr(en, "Не найден файл или программа. Проверьте путь и установку FFmpeg.", "File or app missing. Check the path and FFmpeg installation.")
+        .WouldBlock => tr(en, "Запись занята другим процессом.", "Another process is using this recording.")
+        _ => tr(en, "Ошибка чтения или записи. Проверьте файлы и свободное место.", "Read or write error. Check files and free space.")
     }
 }
 
@@ -43,31 +44,33 @@ priv fn encode_audio(dir: str, root: str, source: str) -> tape.llm.Reply
     tape.llm.Reply { text: tape.library.import_audio(root, source)? }
 }
 
-priv fn recognize_audio(dir: str, language: str, done: Atomic<u64>) -> tape.llm.Reply
+priv fn recognize_audio(dir: str, selected_language: str, done: Atomic<u64>, en: bool = false) -> tape.llm.Reply
     needs { Files } fails { std.sys.IoError }
 {
     let m = tape.library.read(dir)?
+    // The two packaged test tracks are always synthesized in Russian.
+    let language = if m.source == "synthetic" { "ru" } else { selected_language.clone() }
     tape.library.ensure_tracks(dir)?
     let remote = std.path.join_in(std.path.host_flavor(), dir, "remote.wav")
     let text = if m.source == "import" { tape.speech.recognize_with_clips(remote, language) }
         else { tape.speech.recognize_meeting(std.path.join_in(std.path.host_flavor(), dir, "mic.wav"), remote, language, done) }
     let .Some(raw) = text else {
         tape.library.status(dir, "stt_failed")?
-        return problem("Не удалось запустить распознавание речи. Проверьте локальные модели и дорожки WAV.")
+        return problem(tr(en, "Не удалось запустить распознавание речи. Проверьте локальные модели и дорожки WAV.", "Couldn’t start transcription. Check local models and WAV tracks."))
     }
     done.store(if m.source != "import" { 2 } else { 1 }, .Release)
     let words = separate_unknown(raw)
     if words.is_empty() {
         tape.library.status(dir, "no_speech")?
-        return problem("Речь не обнаружена. Аудио сохранено.")
+        return problem(tr(en, "Речь не обнаружена. Аудио сохранено.", "No speech detected. Audio saved."))
     }
     tape.library.save_transcript(dir, "$words\n", "TinyASR API 10 · en-ru-uk INT4 · $language")?
-    tape.llm.Reply { text: "Расшифровка готова" }
+    tape.llm.Reply { text: tr(en, "Расшифровка готова", "Transcript ready") }
 }
 
 // Keep the verified roster separate from model-generated attributions. A
 // confirmed speaker is not automatically responsible for any particular task.
-priv fn with_speakers(body: str, rows: Vec<tape.library.Speaker>) -> str {
+priv fn with_speakers(body: str, rows: Vec<tape.library.Speaker>, en: bool = false) -> str {
     let labels: Vec<str> = []
     let seen: Set<str> = []
     for row in rows {
@@ -80,41 +83,49 @@ priv fn with_speakers(body: str, rows: Vec<tape.library.Speaker>) -> str {
     }
     if labels.is_empty() { return body.clone() }
     let names = std.text.join(labels, ", ")
-    "$body\n\n**Подтверждённые спикеры** · $names"
+    tr(en, "$body\n\n**Подтверждённые спикеры** · $names", "$body\n\n**Confirmed speakers** · $names")
 }
 
 priv fn summarize_audio(dir: str, cfg: tape.llm.Config, key: str) -> tape.llm.Reply
     needs { Files } fails { std.sys.IoError }
 {
+    let en = cfg.english
     let m = tape.library.read(dir)?
-    if m.transcript_file.is_empty() { return problem("Сначала распознайте речь.") }
+    if m.transcript_file.is_empty() { return problem(tr(en, "Сначала распознайте речь.", "Transcribe the audio first.")) }
     let raw = std.sys.Fs.read_regular_bounded_nofollow(std.path.join_in(std.path.host_flavor(), dir, m.transcript_file), 32_000_000)?
-    let .Ok(text) = try raw.to_str() else { return problem("Для расшифровки нужен UTF-8.") }
+    let .Ok(text) = try raw.to_str() else { return problem(tr(en, "Для расшифровки нужен UTF-8.", "The transcript must use UTF-8.")) }
     let reply = tape.llm.summarize(cfg, key, text)
     if !reply.error.is_empty() {
         tape.library.status(dir, "summary_failed")?
         return reply
     }
-    let body = with_speakers(reply.text,m.speakers)
+    let body = with_speakers(reply.text, m.speakers, summary_english(cfg, reply.text))
     tape.library.save_summary(dir, "$body\n", cfg.model)?
-    tape.llm.Reply { text: "Итоги готовы" }
+    tape.llm.Reply { text: tr(en, "Итоги готовы", "Summary ready") }
 }
 
 priv fn process(p: Phase, dir: str, source: str, prefs: Settings, key: str, done: Atomic<u64>) -> tape.llm.Reply
     needs { Files }
 {
+    let en = prefs.ai.english
     try {
         match p {
             .Encoding => encode_audio(dir, prefs.root, source)?
-            .Recognition => recognize_audio(dir, prefs.language, done)?
+            .Recognition => recognize_audio(dir, prefs.language, done, en)?
             .Summary => summarize_audio(dir, prefs.ai, key)?
-            _ => problem("Неизвестный этап")
+            _ => problem(tr(en, "Неизвестный этап", "Unknown step"))
         }
-    } catch { e => problem(io_message(e)) }
+    } catch { e => problem(io_message(e, en)) }
 }
 
-priv fn settings(path: str, root: str) -> Settings needs { std.sys.Fs } fails { std.sys.IoError } {
-    if !std.sys.Fs.exists(path)? { return Settings { root: root.clone(), sources: presets(), catalog: 3 } }
+priv fn initial_settings(root: str, english: bool) -> Settings {
+    // Choose a useful first speech model once. Later UI switches must not
+    // change the language used to recognize an existing user's meetings.
+    Settings { root: root.clone(), language: if english { "en" } else { "ru" }, sources: presets(), catalog: 3 }
+}
+
+priv fn settings(path: str, root: str, english: bool = false) -> Settings needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { return initial_settings(root, english) }
     let data = std.sys.Fs.read_regular_bounded_nofollow(path, 524288)?
     let .Ok(text) = try data.to_str() else { fail std.sys.IoError { path: path.clone(), kind: .Invalid } }
     let .Ok(prefs) = try std.json.decode<Settings>(text) else { fail std.sys.IoError { path: path.clone(), kind: .Invalid } }
@@ -149,17 +160,17 @@ priv fn settings(path: str, root: str) -> Settings needs { std.sys.Fs } fails { 
 }
 
 // A damaged file must not keep the app from starting. Put it aside untouched.
-priv fn load_settings(path: str, root: str, mut damaged: str) -> Settings
+priv fn load_settings(path: str, root: str, mut damaged: str, english: bool = false) -> Settings
     needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError }
 {
-    settings(path, root) catch {
+    settings(path, root, english) catch {
         std.sys.IoError { kind: .Invalid, .. } => {
             damaged = "settings-damaged-${std.sys.Clock.wall().ns / 1_000_000_000}.json"
             let parent = std.path.parent_in(std.path.host_flavor(), path) catch {
                 NotFound { .. } => fail std.sys.IoError { path: path.clone(), kind: .Invalid }
             }
             std.sys.Fs.rename(path, std.path.join_in(std.path.host_flavor(), parent, damaged))?
-            Settings { root: root.clone(), sources: presets(), catalog: 3 }
+            initial_settings(root, english)
         }
         e => fail e
     }

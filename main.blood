@@ -2,15 +2,24 @@ namespace tape
 
 priv bundle Machine = { Files, Desktop, std.sys.Stdio, std.tasks.Tasks }
 
-priv fn set_phase(mut a: App, p: Phase, message: str) needs { Desktop } {
+priv fn set_phase(mut a: App, p: Phase, message: str) needs { Desktop, std.sys.Clock } {
     a.input_gap = false
     if p != .Recording { a.meters = Meters {} }
     a.phase = p
+    // Include sleep in the 15 minutes. A redraw or opening the menu never restarts it.
+    a.ready_until = if p == .Ready { std.sys.Clock.wall().ns + std.time.seconds(15 * 60).ns } else { 0 }
     a.note = message.clone()
     refresh(a)
 }
 
-priv fn failed(mut a: App, message: str) needs { Desktop } {
+// Leave the result and any pending speaker review intact in the sidebar.
+priv fn ready_tick(mut a: App) needs { Desktop, std.sys.Clock } {
+    if a.ready_until == 0 || std.sys.Clock.wall().ns < a.ready_until { return }
+    a.ready_until = 0
+    if a.phase == .Ready && a.step == .Idle { refresh(a) }
+}
+
+priv fn failed(mut a: App, message: str) needs { Desktop, std.sys.Clock } {
     a.call.client = ""
     if a.live { Desktop.capture_stop(); a.live = false }
     set_phase(mut a, .Error, message)
@@ -21,6 +30,7 @@ priv fn failed(mut a: App, message: str) needs { Desktop } {
 // Something broke while recording. Keep what was captured, process it and say so:
 // a changed icon alone is easy to miss in the middle of a call.
 priv fn interrupted(mut a: App, message: str) needs { Machine } {
+    let en = a.prefs.ai.english
     let dir = if a.frames > 0 { a.dir.clone() } else { "" }
     a.call.client = ""
     if a.live { Desktop.capture_stop(); a.live = false }
@@ -28,8 +38,8 @@ priv fn interrupted(mut a: App, message: str) needs { Machine } {
     if !dir.is_empty() {
         if (try tape.library.stop(dir)).is_ok() {
             a.jobs.push(Job { dir, compare: a.compare_this_call, warning: message.clone() })
-            text.push(" Записанная часть сохранена и обрабатывается.")
-        } else { text.push(" Tape обработает записанную часть при следующем запуске.") }
+            text.push(tr(en, " Записанная часть сохранена и обрабатывается.", " The recorded part was saved and is being processed."))
+        } else { text.push(tr(en, " Tape обработает записанную часть при следующем запуске.", " Tape will process the recorded part next time it starts.")) }
     }
     a.hint = text.clone()
     set_phase(mut a, .Error, text)
@@ -42,13 +52,15 @@ priv fn fault(mut a: App, message: str) needs { Machine } {
 }
 
 priv fn voice_consent(prefs: Settings) -> str {
+    let en = prefs.ai.english
     if !prefs.voice_match { return "" }
-    "\n\nВключено сравнение с локальными голосовыми профилями. Подтвердите, что все участники отдельно согласились на сравнение голосов."
+    tr(en, "\n\nВключено сравнение с локальными голосовыми профилями. Подтвердите, что все участники отдельно согласились на сравнение голосов.", "\n\nLocal voice matching is on. Confirm that each participant has separately agreed to voice matching.")
 }
 
 // The call that is going on now, then the chosen application. With neither, ask
 // here: a jump to the settings looks as if the button does nothing.
 priv fn recording_target(mut a: App) -> Option<Use> needs { Machine } fails { std.sys.IoError } {
+    let en = a.prefs.ai.english
     if !(std.os.target() is .Windows) {
         // A refused call is still held there, and it may be the one wanted now.
         let held = a.call.gate.clone()
@@ -58,8 +70,8 @@ priv fn recording_target(mut a: App) -> Option<Use> needs { Machine } fails { st
         if found is .Some(u) && (weight(u) > 2 || a.prefs.selected_app.is_empty()) { return found }
     }
     if a.prefs.selected_app.is_empty() {
-        if !Desktop.confirm("Какое приложение записать?",
-            "Tape не видит идущего звонка. Выберите приложение, в котором проходит встреча. Если она в браузере, выберите браузер.", "Выбрать…") { return .None }
+        if !Desktop.confirm(tr(en, "Какое приложение записать?", "Which app should Tape record?"),
+            tr(en, "Tape не видит идущего звонка. Выберите приложение, в котором проходит встреча. Если она в браузере, выберите браузер.", "Tape hasn’t detected a call. Choose the meeting app. For a web meeting, choose your browser."), tr(en, "Выбрать…", "Choose…")) { return .None }
         let app = field(-3)
         if app.is_empty() { return .None }
         a.prefs.selected_app = app
@@ -69,6 +81,7 @@ priv fn recording_target(mut a: App) -> Option<Use> needs { Machine } fails { st
 }
 
 priv fn start_capture(mut a: App, live: bool, bundle: str = "", page: str = "") needs { Machine } fails { std.sys.IoError } {
+    let en = a.prefs.ai.english
     let bundle_id = bundle.clone()
     let site = page.clone()
     a.awaiting = false
@@ -86,11 +99,12 @@ priv fn start_capture(mut a: App, live: bool, bundle: str = "", page: str = "") 
             bundle_id = target.bundle.clone()
             if target.site is .Some(s) { site = s.identity.clone() }
         }
-        if !Desktop.confirm("Записать микрофон и весь звук приложения?",
-            "${app_name(bundle_id)}${if site.is_empty() { "" } else { " · $site" }}\n\nБудут слышны все звонки, вкладки и уведомления этого приложения. Закройте лишнее. Микрофон пишется, даже если он выключен в самом звонке. Подтвердите, что участники предупреждены и согласны.${voice_consent(a.prefs)}", "Согласен, записать") { return }
-        if !bundle.is_empty() && !still_calling(a, bundle) { a.hint = "Звонок завершён или изменился."; return }
+        let consent = tr(en, "Будут слышны все звонки, вкладки и уведомления этого приложения. Закройте лишнее. Микрофон пишется, даже если он выключен в самом звонке. Подтвердите, что участники предупреждены и согласны.", "All calls, tabs and notifications in this app will be audible. Close anything private. Tape records your microphone even if muted in the call. Confirm everyone has been informed and agreed to recording.")
+        if !Desktop.confirm(tr(en, "Записать микрофон и весь звук приложения?", "Record the microphone and all audio from this app?"),
+            "${app_name(bundle_id)}${if site.is_empty() { "" } else { " · $site" }}\n\n$consent${voice_consent(a.prefs)}", tr(en, "Согласен, записать", "I agree, record")) { return }
+        if !bundle.is_empty() && !still_calling(a, bundle) { a.hint = tr(en, "Звонок завершён или изменился.", "The call ended or changed."); return }
         if Desktop.capture_start(bundle_id) != 1 {
-            failed(mut a, "Запустите выбранное приложение и проверьте доступ к микрофону.")
+            failed(mut a, tr(en, "Запустите выбранное приложение и проверьте доступ к микрофону.", "Start the selected app and check microphone access."))
             return
         }
     }
@@ -108,6 +122,7 @@ priv fn start_capture(mut a: App, live: bool, bundle: str = "", page: str = "") 
 }
 
 priv fn tick(mut a: App) needs { Machine } fails { std.sys.IoError } {
+    let en = a.prefs.ai.english
     if !a.live && a.phase == .Paused { return }
     let count: u64 = 0
     if a.live {
@@ -118,11 +133,11 @@ priv fn tick(mut a: App) needs { Machine } fails { std.sys.IoError } {
         if n == -2 {
             a.live = false
             finish(mut a)?
-            Desktop.alert("Приложение закрыто. Запись остановлена.")
+            Desktop.alert(tr(en, "Приложение закрыто. Запись остановлена.", "App closed. Recording stopped."))
             return
         }
         if n < 0 {
-            interrupted(mut a, "Захват звука прервался.")
+            interrupted(mut a, tr(en, "Захват звука прервался.", "Audio capture was interrupted."))
             return
         }
         track_loss(mut a, Desktop.capture_missing())
@@ -154,7 +169,7 @@ priv fn tick(mut a: App) needs { Machine } fails { std.sys.IoError } {
         Desktop.capture_stop()
         a.live = false
         finish(mut a)?
-        Desktop.alert("15 минут тишины. Запись остановлена, встреча обрабатывается.")
+        Desktop.alert(tr(en, "15 минут тишины. Запись остановлена, встреча обрабатывается.", "15 minutes of silence. Recording stopped and processing started."))
         return
     }
     let redraw = !Desktop.reduce() || a.frames / 16000 != (a.frames + count) / 16000
@@ -175,8 +190,9 @@ priv fn credential(prefs: Settings) -> Option<str> needs { Desktop } {
 }
 
 // Only for the short model check in the settings.
-priv fn pump(mut a: App) needs { Desktop } {
+priv fn pump(mut a: App) needs { Desktop, std.sys.Clock } {
     let action = Desktop.poll(60)
+    ready_tick(mut a)
     if action == 1 { toggle_menu(a) }
     if action == 6 { Desktop.open(a.prefs.root) }
     if action == -1 { a.quit = true }
@@ -311,6 +327,7 @@ priv fn launch() -> u8 needs { Machine } fails { std.sys.IoError } {
         std.sys.Stdio.eprintln("Tape [--sources | --smoke DIR | --smoke-llm DIR [MODEL PORT [CONTEXT]]]")
         return 2
     }
+    let en = Desktop.system_english()
     let windows = std.os.target() is .Windows
     let base = std.sys.Env.var(if windows { "USERPROFILE" } else { "HOME" }) ?? ""
     if base.is_empty() { return 1 }
@@ -319,14 +336,19 @@ priv fn launch() -> u8 needs { Machine } fails { std.sys.IoError } {
     let home = if demo { args.get_cloned(1) ?? "" } else { support.clone() }
     if home.is_empty() { return 2 }
     let .Some(instance) = claim_instance(support)? else {
-        std.sys.Stdio.eprintln("Tape уже запущен. Нажмите кассету в строке меню.")
+        std.sys.Stdio.eprintln(tr(en, "Tape уже запущен. Нажмите кассету в строке меню.", "Tape is already running. Click the cassette icon."))
         return if demo { 3 } else { 0 }
     }
     defer std.sys.Fs.Lock.release(move instance)
     let damaged = ""
     let documents = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), base, "Documents"), "Tape")
+    let path = std.path.join_in(std.path.host_flavor(), home, "settings.json")
     let prefs = if demo { Settings { root: std.path.join_in(std.path.host_flavor(), home, "meetings"), sources: presets(), catalog: 3 } }
-        else { load_settings(std.path.join_in(std.path.host_flavor(), home, "settings.json"), documents, mut damaged)? }
+        else { load_settings(path, documents, mut damaged, en)? }
+    en = if demo { std.sys.Env.var("TAPE_SMOKE_LANG") == .Some("en") } else { use_english(prefs.ui_language, en) }
+    if demo && en { prefs.language = "en" }
+    prefs.ai.english = en
+    Desktop.localize(en)
     if mode == "--smoke-llm" {
         let port = std.num.parse_u64(args.get_cloned(3) ?? "19371") ?? 0
         if port < 1 || port > 65535 { return 2 }
@@ -342,7 +364,7 @@ priv fn launch() -> u8 needs { Machine } fails { std.sys.IoError } {
     let a = App { prefs, home, demo }
     if mode == "--sources" { a.page = 21 }
     if !damaged.is_empty() {
-        a.hint = "Файл настроек повреждён. Tape начал с настроек по умолчанию, прежний файл сохранён как $damaged."
+        a.hint = tr(en, "Файл настроек повреждён. Tape начал с настроек по умолчанию, прежний файл сохранён как $damaged.", "Damaged settings. Tape restored defaults and saved the original file as $damaged.")
     }
     let exe = std.sys.Process.self_path() ?? ""
     let bundled = tape.speech.bundle_runtime(exe)
@@ -356,9 +378,9 @@ priv fn launch() -> u8 needs { Machine } fails { std.sys.IoError } {
 priv fn ui_step(mut a: App) needs { Machine } {
     login_tick(mut a)
     privacy_tick(mut a)
-    player_tick(mut a) catch { e => fault(mut a, io_message(e)) }
-    if awaited(mut a) { start_capture(mut a, true) catch { e => fault(mut a, io_message(e)) } }
-    call_tick(mut a) catch { e => fault(mut a, io_message(e)) }
+    player_tick(mut a) catch { e => fault(mut a, io_message(e, a.prefs.ai.english)) }
+    if awaited(mut a) { start_capture(mut a, true) catch { e => fault(mut a, io_message(e, a.prefs.ai.english)) } }
+    call_tick(mut a) catch { e => fault(mut a, io_message(e, a.prefs.ai.english)) }
     if !a.input_gap && a.live && a.phase is .Starting | .Recording {
         if std.sys.Clock.now() >= a.at + 2_500_000_000 {
             a.input_gap = true
@@ -370,7 +392,8 @@ priv fn ui_step(mut a: App) needs { Machine } {
         else if a.playing || (a.page == 23 && Desktop.visible(1)) { 100 }
         else { 350 }
     let action = Desktop.poll(delay)
-    handle(mut a, action) catch { e => fault(mut a, io_message(e)) }
+    ready_tick(mut a)
+    handle(mut a, action) catch { e => fault(mut a, io_message(e, a.prefs.ai.english)) }
 }
 
 priv fn run_ui(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
@@ -380,7 +403,7 @@ priv fn run_ui(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
     resume(mut a)
     if !a.hint.is_empty() || a.page == 21 {
         let hint = a.hint.clone()
-        settings_page(mut a, a.page) catch { e => failed(mut a, io_message(e)) }
+        settings_page(mut a, a.page) catch { e => failed(mut a, io_message(e, a.prefs.ai.english)) }
         if !hint.is_empty() { Desktop.set(102, hint, false) }
     }
     while !a.quit {
@@ -394,11 +417,13 @@ priv fn run_ui(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
 pub fn main() -> u8 {
     provide { Desktop, std.sys.Host, std.tasks.PoolTasks } {
         launch() catch { e => {
-            let text = io_message(e)
+            let en = Desktop.system_english()
+            Desktop.localize(en)
+            let text = io_message(e, en)
             std.sys.Stdio.eprintln(text)
             // A Finder launch has no terminal. Do not fail without a word.
             if std.os.args().is_empty() && Desktop.start() == 1 {
-                let _ = Desktop.confirm("Tape не запустился", "$text\n\n${e.path}", "Закрыть")
+                let _ = Desktop.confirm(tr(en, "Tape не запустился", "Tape couldn’t start"), "$text\n\n${e.path}", tr(en, "Закрыть", "Close"))
             }
             1
         } }

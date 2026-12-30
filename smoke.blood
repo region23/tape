@@ -26,7 +26,7 @@ priv fn drain(mut a: App) needs { Machine } { while !a.jobs.is_empty() { work(mu
 priv fn smoke_job(mut a: App) needs { Machine } {
     let _ = Desktop.poll(20)
     smoke_overlap(mut a) catch { e => {
-        std.sys.Stdio.eprintln("overlap · ${io_message(e)}")
+        std.sys.Stdio.eprintln("overlap · ${io_message(e, a.prefs.ai.english)}")
         a.rehearsal = -1
     } }
 }
@@ -59,6 +59,7 @@ priv fn smoke_overlap(mut a: App) needs { Machine } fails { std.sys.IoError } {
 // Only the local Python fixture provides this second, authenticated catalogue.
 // Exercise the actual secure field, keyboard retry and in-memory model menu.
 priv fn smoke_catalog(mut a: App) -> bool needs { Machine } fails { std.sys.IoError } {
+    let en = a.prefs.ai.english
     let base = a.prefs.ai.base.clone()
     a.prefs.ai.base = "$base/auth"
     Desktop.set(110, a.prefs.ai.base, false)
@@ -75,7 +76,7 @@ priv fn smoke_catalog(mut a: App) -> bool needs { Machine } fails { std.sys.IoEr
     if field(151).is_empty() { return false }
     Desktop.set(111, "fixture-wrong", false)
     click(mut a, 31)?
-    if !a.hint.contains("отклонил") || !a.models.is_empty() || !a.catalog_base.is_empty() { return false }
+    if !a.hint.contains(tr(en, "отклонил", "rejected")) || !a.models.is_empty() || !a.catalog_base.is_empty() { return false }
     if field(111) != "fixture-wrong" || field(112) != "test-auth" || !field(151).is_empty() { return false }
     a.prefs.ai.base = base
     a.hint = ""
@@ -87,6 +88,7 @@ priv fn smoke_catalog(mut a: App) -> bool needs { Machine } fails { std.sys.IoEr
 // Runs through the same actions as the status item. No TCC prompts, calendar,
 // real devices, user settings or stored credentials. Only the fixture port.
 priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
+    let en = a.prefs.ai.english
     std.sys.Fs.make_dir_all(a.home)?
     Desktop.appearance(false)
     click(mut a, 1)?
@@ -110,6 +112,14 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
     snapshot(a, 4, "contrast")?
     click(mut a, 11)?
     snapshot(a, 1, "general")?
+    // Exercise both native selectors through the ordinary action handler.
+    if field(191) != "0" { return 1 }
+    Desktop.set(191, if en { "1" } else { "2" }, false)
+    handle(mut a, 191)?
+    if a.prefs.ai.english == en || field(191) == "0" { return 1 }
+    Desktop.set(191, if en { "2" } else { "1" }, false)
+    handle(mut a, 191)?
+    if a.prefs.ai.english != en || a.prefs.language != tr(en, "ru", "en") { return 1 }
     if std.os.target() is .MacOs {
         a.login = 2
         general_page(a)
@@ -152,9 +162,14 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
     Desktop.set(112, "draft", false)
     click(mut a, 34)?
     snapshot(a, 1, "prompt")?
-    Desktop.set(115, "Черновик\nвторая строка", false)
+    Desktop.set(192, "2", false)
+    handle(mut a, 192)?
+    if !field(115).contains(tr(en, "на английском языке", "in English")) { return 1 }
+    Desktop.set(115, tr(en, "Черновик\nвторая строка", "Draft\nsecond line"), false)
+    Desktop.set(192, "1", false)
+    handle(mut a, 192)?
     click(mut a, 36)?
-    if field(112) != "draft" || field(115) != "Черновик\nвторая строка" { return 1 }
+    if field(112) != "draft" || field(115) != tr(en, "Черновик\nвторая строка", "Draft\nsecond line") { return 1 }
     Desktop.appearance(true)
     click(mut a, 20)?
     click(mut a, 22)?
@@ -304,21 +319,29 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
         }
         settings_page(mut a,26)?
         snapshot(a,1,"review-many")?
-        Desktop.set(3007,"Черновик",false)
+        Desktop.set(3007,tr(en, "Черновик", "Draft"),false)
         remember_draft(mut a)
         settings_page(mut a,26)?
-        if field(3007) != "Черновик" { return 1 }
+        if field(3007) != tr(en, "Черновик", "Draft") { return 1 }
         a.who = original
         settings_page(mut a,26)?
     }
     click(mut a, 84)?
     click(mut a, 1)?
     snapshot(a, 0, "menu-ready")?
+    // Move only the demo deadline. The actual views and speaker action stay live.
+    if shown(a) != .Ready || a.ready_until == 0 { return 1 }
+    a.ready_until -= std.time.seconds(900).ns
+    ready_tick(mut a)
+    if shown(a) != .Idle || !Desktop.visible(0) || a.recent.is_none() { return 1 }
+    snapshot(a, 2, "idle-after-ready")?
+    snapshot(a, 0, "menu-after-ready")?
+    if !same_image(a, "idle", "idle-after-ready")? || same_image(a, "menu-ready", "menu-after-ready")? { return 1 }
     click(mut a, 5001)?
     if a.page != 26 || !Desktop.visible(1) { return 1 }
     click(mut a, 1)?
     let m = tape.library.read(a.dir)?
-    if m.source != "synthetic" || m.frames != a.frames || m.transcript_file.is_empty() { return 1 }
+    if m.source != "synthetic" || m.frames != a.frames || m.transcript_file.is_empty() || !m.asr_model.ends_with(" · ru") { return 1 }
     let isolated = for row in m.speakers {
         if row.label.starts_with("Speaker ") && row.label != "Speaker ?" { break true }
     } else { false }
@@ -339,7 +362,7 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
     if a.page != 24 { return 1 }
     snapshot(a, 1, "result")?
     // The test guest has no sound device, so there the player is only reported.
-    let plays = smoke_player(mut a) catch { e => { std.sys.Stdio.eprintln(io_message(e)); false } }
+    let plays = smoke_player(mut a) catch { e => { std.sys.Stdio.eprintln(io_message(e, a.prefs.ai.english)); false } }
     std.sys.Stdio.eprintln("player · $plays · ${a.hint}")
     if !plays {
         if !(std.os.target() is .Windows) { return 1 }
@@ -351,30 +374,33 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
     click(mut a, 173)?
     let now = m.start_unix
     a.events = overlaps([
-        Event { id: "one", title: "Тест продукта", start: now-600, end: now+300, origin: "", participants: ["Алексей", "Нина"] }
-        Event { id: "two", title: "Проверка звука", start: now, end: now+1800, origin: "", participants: ["Николай"] }
+        Event { id: "one", title: tr(en, "Тест продукта", "Product testing"), start: now-600, end: now+300, origin: "", participants: [tr(en, "Алексей", "Alex"), tr(en, "Нина", "Nina")] }
+        Event { id: "two", title: tr(en, "Проверка звука", "Audio check"), start: now, end: now+1800, origin: "", participants: [tr(en, "Николай", "Nick")] }
     ],now,"")
     settings_page(mut a,24)?
     snapshot(a, 1, "calendar")?
     click(mut a, 2000)?
     if a.page != 26 || a.people.len() != 2 || !field(3000).is_empty() { return 1 }
     snapshot(a, 1, "invited")?
-    Desktop.set(3000, "Алексей", false)
+    Desktop.set(3000, tr(en, "Алексей", "Alex"), false)
     click(mut a, 85)?
     drain(mut a)
     if a.phase != .Ready { std.sys.Stdio.eprintln(a.hint); return 1 }
     let revised = tape.library.read(a.dir)?
     if revised.calendar_event != "one" || revised.transcript_file == m.transcript_file ||
-        !(std.sys.Fs.read_text(std.path.join_in(std.path.host_flavor(), a.dir, revised.transcript_file)) ?? "").contains("**Алексей**:") ||
+        !(std.sys.Fs.read_text(std.path.join_in(std.path.host_flavor(), a.dir, revised.transcript_file)) ?? "").contains(tr(en, "**Алексей**:", "**Alex**:")) ||
         !std.sys.Fs.exists(std.path.join_in(std.path.host_flavor(), a.dir,m.transcript_file))? { return 1 }
     if !a.prefs.ai.model.is_empty() && (revised.summary_file.is_empty() || revised.summary_file == m.summary_file) { return 1 }
     if !revised.summary_file.is_empty() {
         let path = std.path.join_in(std.path.host_flavor(),a.dir,revised.summary_file)
-        if !(std.sys.Fs.read_text(path) ?? "").contains("**Подтверждённые спикеры** · Алексей") { return 1 }
+        // The local model can answer in either language, independently of the UI.
+        let notes = std.sys.Fs.read_text(path) ?? ""
+        let name = tr(en, "Алексей", "Alex")
+        if !notes.ends_with("**Подтверждённые спикеры** · $name\n") && !notes.ends_with("**Confirmed speakers** · $name\n") { return 1 }
     }
     if a.page != 28 { return 1 }
     click(mut a, 4001)?
-    if field(3000) != "Алексей" { return 1 }
+    if field(3000) != tr(en, "Алексей", "Alex") { return 1 }
     click(mut a, 3201)?
     if a.page != 25 { return 1 }
     click(mut a, 70)?
@@ -483,8 +509,8 @@ priv fn smoke_parallel(mut a: App) -> bool needs { Machine } fails { std.sys.IoE
     a.rehearsal == 11 && tape.library.read(a.dir)?.status == "cancelled" && a.jobs.is_empty()
 }
 
-priv fn cast(names: Vec<str>) -> Vec<tape.library.Speaker> {
-    let list = [tape.library.Speaker { label: "Микрофон", name: "Анна", confirmed: true }]
+priv fn cast(names: Vec<str>, en: bool = false) -> Vec<tape.library.Speaker> {
+    let list = [tape.library.Speaker { label: "Микрофон", name: tr(en, "Анна", "Anna"), confirmed: true }]
     for i in 0..names.len() { list.push(tape.library.Speaker { label: "Speaker ${i+1}", name: names[i].clone(), confirmed: !names[i].is_empty() }) }
     list
 }
@@ -507,21 +533,22 @@ priv fn staged(root: str, title: str, start: str, minutes: u64, speakers: Vec<ta
 
 // The real pages with invented meetings, for the site and the README.
 priv fn smoke_site(mut a: App) needs { Machine } fails { std.sys.IoError } {
+    let en = a.prefs.ai.english
     let root = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), a.home, "Documents"), "Tape")
     a.prefs.root = root.clone()
     reset_meeting(mut a)
     a.note = ""
     a.phase = .Idle
-    let fresh = staged(root, "Демо для заказчика", "2026-12-29T17:00:00+03:00", 38, [], false)?
-    let open = staged(root, "Планёрка отдела", "2026-12-29T11:00:00+03:00", 47, cast(["", "", ""]), false)?
-    let card = staged(root, "Бюджет на январь", "2026-12-28T15:30:00+03:00", 42, cast(["Вера", "Борис"]), true)?
-    for (title, start) in [("Макет карточки товара", "2026-12-28T12:00:00+03:00"), ("Собеседование с аналитиком", "2026-12-25T16:00:00+03:00")
-        ("Обращения в поддержку", "2026-12-25T10:30:00+03:00"), ("Созвон с подрядчиком", "2026-12-24T14:00:00+03:00")
-        ("Планы на квартал", "2026-12-23T11:00:00+03:00")] { let _ = staged(root, title, start, 30, cast(["Вера"]), true)? }
+    let fresh = staged(root, tr(en, "Демо для заказчика", "Customer demo"), "2026-12-29T17:00:00+03:00", 38, [], false)?
+    let open = staged(root, tr(en, "Планёрка отдела", "Team meeting"), "2026-12-29T11:00:00+03:00", 47, cast(["", "", ""], en), false)?
+    let card = staged(root, tr(en, "Бюджет на январь", "January budget"), "2026-12-28T15:30:00+03:00", 42, cast([tr(en, "Вера", "Vera"), tr(en, "Борис", "Boris")], en), true)?
+    for (title, start) in [(tr(en, "Макет карточки товара", "Product card layout"), "2026-12-28T12:00:00+03:00"), (tr(en, "Собеседование с аналитиком", "Analyst interview"), "2026-12-25T16:00:00+03:00")
+        (tr(en, "Обращения в поддержку", "Support tickets"), "2026-12-25T10:30:00+03:00"), (tr(en, "Созвон с подрядчиком", "Contractor call"), "2026-12-24T14:00:00+03:00")
+        (tr(en, "Планы на квартал", "Quarterly plans"), "2026-12-23T11:00:00+03:00")] { let _ = staged(root, title, start, 30, cast([tr(en, "Вера", "Vera")], en), true)? }
     a.step = .Recognition
     a.job = Job { dir: fresh }
-    a.counted = "1 из 2"
-    a.progress = "Готово дорожек · 1 из 2"
+    a.counted = tr(en, "1 из 2", "1 of 2")
+    a.progress = tr(en, "Готово дорожек · 1 из 2", "Tracks ready · 1 of 2")
     a.step_seconds = 41
     settings_page(mut a, 28)?
     snapshot(a, 1, "site-meetings")?
@@ -537,15 +564,15 @@ priv fn smoke_site(mut a: App) needs { Machine } fails { std.sys.IoError } {
     a.heard = ""
     a.playing = false
     a.dir = open.clone()
-    a.people = ["Анна", "Борис", "Вера", "Глеб"]
+    a.people = [tr(en, "Анна", "Anna"), tr(en, "Борис", "Boris"), tr(en, "Вера", "Vera"), tr(en, "Глеб", "Greg")]
     let m = tape.library.read(open)?
-    a.who = Review { revision: m.transcript_file, meeting: "Планёрка отдела   ·   29.12.2026 в 11:00", rows: cast(["Борис", "Вера", ""]), hints: ["", "", "", ""] }
+    a.who = Review { revision: m.transcript_file, meeting: tr(en, "Планёрка отдела   ·   29.12.2026 в 11:00", "Team meeting   ·   29 Dec 2026 at 11:00"), rows: cast([tr(en, "Борис", "Boris"), tr(en, "Вера", "Vera"), ""], en), hints: ["", "", "", ""] }
     for at in [4000u64, 12000, 95000, 341000] { a.who.samples.push([tape.speech.Clip { start_ms: at, end_ms: at+6000 }]) }
     settings_page(mut a, 26)?
     snapshot(a, 1, "site-names")?
     a.phase = .Recording
     a.live = true
-    a.app = TELEMOST
+    a.app = if en { "com.apple.Safari" } else { TELEMOST }
     a.frames = 1457 * 16000
     a.prefs.automatic = true
     a.meters = Meters {}

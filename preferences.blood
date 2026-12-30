@@ -7,6 +7,7 @@ priv fn persist_settings(a: App) needs { std.sys.Fs } fails { std.sys.IoError } 
 }
 
 priv fn settings_page(mut a: App, target: i32) needs { Machine } fails { std.sys.IoError } {
+    let en = a.prefs.ai.english
     let page = target
     if a.page != page { a.offset = 0; a.site_edit = .None; a.advanced = false; a.profile_edit = "" }
     a.page = page
@@ -16,7 +17,7 @@ priv fn settings_page(mut a: App, target: i32) needs { Machine } fails { std.sys
         reset_meeting(mut a)
         a.page = 28
         page = 28
-        a.hint = "Папка прошлой встречи удалена или перемещена."
+        a.hint = tr(en, "Папка прошлой встречи удалена или перемещена.", "The previous meeting folder was deleted or moved.")
     }
     if page >= 24 && page <= 26 && a.dir.is_empty() {
         a.dir = tape.library.latest(a.prefs.root, false)?
@@ -25,7 +26,7 @@ priv fn settings_page(mut a: App, target: i32) needs { Machine } fails { std.sys
     if page != 24 { a.renaming = false }
     match page {
         21 => recording_page(a)
-        22 => ai_page(a)
+        22 => { a.summary_draft = a.prefs.ai.summary_language.clone(); ai_page(a) }
         27 => about_page(a)
         23 => {
             let _ = read_permissions(mut a, false)
@@ -39,7 +40,7 @@ priv fn settings_page(mut a: App, target: i32) needs { Machine } fails { std.sys
             let m = tape.library.read(a.dir)?
             if m.speakers.is_empty() { a.page = 28; meetings_page(mut a)? }
             else {
-                if a.who.revision != m.transcript_file { a.who = new_review(a.dir, m)? }
+                if a.who.revision != m.transcript_file { a.who = new_review(a.dir, m, en)? }
                 a.who.waiting = awaits_names(a, m)
                 identification_page(a)
             }
@@ -55,6 +56,7 @@ priv fn settings_page(mut a: App, target: i32) needs { Machine } fails { std.sys
 }
 
 priv fn save_ai(mut a: App, action: i32) -> bool needs { Machine } fails { std.sys.IoError } {
+    let en = a.prefs.ai.english
     let cfg = a.prefs.ai.clone()
     cfg.base = field(110).trim()
     let draft = field(112)
@@ -63,34 +65,35 @@ priv fn save_ai(mut a: App, action: i32) -> bool needs { Machine } fails { std.s
     if action == 31 || a.catalog_base != cfg.base {
         a.models.clear()
         a.catalog_base = ""
-        Desktop.set(153, "Модель", false)
+        Desktop.set(153, tr(en, "Модель", "Model"), false)
         Desktop.set(112, "", true)
         Desktop.set(112, draft, false)
     }
     // The standard text is not kept, so its later improvements arrive.
+    cfg.summary_language = language_value(field(192))
     let prompt = field(115)
-    cfg.prompt = if prompt.trim() == tape.llm.default_prompt() { "" } else { prompt }
+    cfg.prompt = if prompt.trim() == tape.llm.template(cfg) { "" } else { prompt }
     let changed = cfg.base != a.prefs.ai.base
     if a.demo && changed { return false }
-    let .Ok(url) = try std.url.parse(cfg.base) else { a.hint = "Проверьте URL."; return false }
+    let .Ok(url) = try std.url.parse(cfg.base) else { a.hint = tr(en, "Проверьте URL.", "Check the URL."); return false }
     if !url.userinfo.is_empty() || url.query.is_some() || url.fragment.is_some() || url.host.is_empty()
         || cfg.base.contains("@") || cfg.base.contains("\\") || cfg.base.contains("\n") || cfg.base.contains("\r") || url.port == .Some(0) {
-        a.hint = "Укажите адрес API без логина, ключа или параметров."
+        a.hint = tr(en, "Укажите адрес API без логина, ключа или параметров.", "Enter the API address without a login, key or parameters.")
         return false
     }
     let local = url.host == "localhost" || url.host == "[::1]" || url.host == "127.0.0.1"
-    if url.scheme != "https" && !(local && url.scheme == "http") { a.hint = "Для удалённого сервера нужен HTTPS."; return false }
+    if url.scheme != "https" && !(local && url.scheme == "http") { a.hint = tr(en, "Для удалённого сервера нужен HTTPS.", "Remote servers require HTTPS."); return false }
     if !local && (changed || !cfg.remote) {
-        if !Desktop.confirm("Разрешить передачу текста на ${url.host}?",
-            "Сервер будет получать расшифровки с таймкодами, инструкцию для следующих встреч. Аудио и голосовые профили останутся на этом устройстве.", "Разрешить") {
-            a.hint = "Сервер не изменён."
+        if !Desktop.confirm(tr(en, "Разрешить передачу текста на ${url.host}?", "Allow sending text to ${url.host}?"),
+            tr(en, "Сервер будет получать расшифровки с таймкодами, инструкцию для следующих встреч. Аудио и голосовые профили останутся на этом устройстве.", "This server will receive timestamped transcripts and instructions for future meetings. Audio and voice profiles stay on this device."), tr(en, "Разрешить", "Allow")) {
+            a.hint = tr(en, "Сервер не изменён.", "Server unchanged.")
             return false
         }
     }
     cfg.remote = !local
     let key = if a.demo && action == 33 { "" } else { field(111).trim() }
     if !tape.llm.valid_key(key) {
-        a.hint = "Вставьте только API-ключ без пробелов и префикса Bearer."
+        a.hint = tr(en, "Вставьте только API-ключ без пробелов и префикса Bearer.", "Paste only the API key without spaces or the Bearer prefix.")
         return false
     }
     let keyed = tape.llm.use_saved_key(a.prefs.keyed, a.prefs.ai.base, cfg.base, key)
@@ -98,7 +101,7 @@ priv fn save_ai(mut a: App, action: i32) -> bool needs { Machine } fails { std.s
         if !key.is_empty() {
             let scratch = Vec.filled<u8>(1,0)
             if Desktop.secret(1, cfg.base, key, mut scratch.items.slice_mut(0,1)) != 0 {
-                a.hint = "Не удалось сохранить ключ в ${key_store()}."
+                a.hint = tr(en, "Не удалось сохранить ключ в ${key_store(en)}.", "Couldn’t save key in ${key_store(en)}.")
                 return false
             }
             keyed = true
@@ -108,20 +111,20 @@ priv fn save_ai(mut a: App, action: i32) -> bool needs { Machine } fails { std.s
         a.prefs.keyed = keyed
         a.prefs.ai = cfg
         persist_settings(a)?
-        a.hint = "Настройки сохранены."
+        a.hint = tr(en, "Настройки сохранены.", "Settings saved.")
         return true
     }
     // Refresh and probe do not overwrite a working endpoint or a previous key.
     let secret = key.clone()
     if keyed {
         let .Some(saved) = credential(a.prefs) else {
-            a.hint = "Ключ в ${key_store()} недоступен. Вставьте API-ключ и нажмите Enter."
+            a.hint = tr(en, "Ключ в ${key_store(en)} недоступен. Вставьте API-ключ и нажмите Enter.", "Key unavailable in ${key_store(en)}. Paste your API key and press Enter.")
             Desktop.focus(111, action, 0)
             return false
         }
         secret = saved
     }
-    Desktop.set(102, if action == 31 { "Загружаем список моделей…" } else { "Проверяем подключение…" }, false)
+    Desktop.set(102, if action == 31 { tr(en, "Загружаем список моделей…", "Loading models…") } else { tr(en, "Проверяем подключение…", "Testing connection…") }, false)
     let buttons: Vec<i32> = [20, 21, 22, 23, 27, 28, 29, 30, 31, 32, 33, 34, 35]
     for id in buttons { Desktop.enable(id, false, "") }
     let response = scope {
@@ -134,21 +137,21 @@ priv fn save_ai(mut a: App, action: i32) -> bool needs { Machine } fails { std.s
     for id in buttons { Desktop.enable(id, true, "") }
     if a.quit || !Desktop.visible(1) { return false }
     if field(110).trim() != cfg.base || field(111).trim() != key || field(112).trim() != cfg.model {
-        a.hint = "Параметры изменились. Обновите список моделей или повторите проверку."
+        a.hint = tr(en, "Параметры изменились. Обновите список моделей или повторите проверку.", "Settings changed. Refresh models or test again.")
         return false
     }
     if response.unauthorized {
         if action != 31 {
             a.models.clear()
             a.catalog_base = ""
-            Desktop.set(153, "Модель", false)
+            Desktop.set(153, tr(en, "Модель", "Model"), false)
             Desktop.set(112, "", true)
             Desktop.set(112, draft, false)
         }
-        a.hint = if keyed { "HTTP 401. Сервер отклонил сохранённый ключ. Проверьте адрес или вставьте новый API-ключ и нажмите Enter." }
-            else if !key.is_empty() { "HTTP 401. Сервер отклонил ключ. Проверьте адрес и API-ключ, затем нажмите Enter." }
-            else if local { "HTTP 401. Вставьте ключ сервера и нажмите Enter. В oMLX ключи находятся в разделе «Безопасность»." }
-            else { "HTTP 401. Сервер требует авторизацию. Вставьте его API-ключ и нажмите Enter." }
+        a.hint = if keyed { tr(en, "HTTP 401. Сервер отклонил сохранённый ключ. Проверьте адрес или вставьте новый API-ключ и нажмите Enter.", "HTTP 401. Saved key rejected. Check the URL or paste a new API key and press Enter.") }
+            else if !key.is_empty() { tr(en, "HTTP 401. Сервер отклонил ключ. Проверьте адрес и API-ключ, затем нажмите Enter.", "HTTP 401. Key rejected. Check the URL and API key, then press Enter.") }
+            else if local { tr(en, "HTTP 401. Вставьте ключ сервера и нажмите Enter. В oMLX ключи находятся в разделе «Безопасность».", "HTTP 401. Paste a server key and press Enter. Find oMLX keys under Security.") }
+            else { tr(en, "HTTP 401. Сервер требует авторизацию. Вставьте его API-ключ и нажмите Enter.", "HTTP 401. Authentication required. Paste the server’s API key and press Enter.") }
         Desktop.focus(111, action, 0)
         return false
     }
@@ -156,19 +159,19 @@ priv fn save_ai(mut a: App, action: i32) -> bool needs { Machine } fails { std.s
     if action == 31 {
         a.catalog_base = cfg.base.clone()
         a.models = response.models
-        Desktop.set(153, "Модель (${a.models.len()})", false)
+        Desktop.set(153, tr(en, "Модель (${a.models.len()})", "Models (${a.models.len()})"), false)
         for model in a.models { Desktop.set(112, model, true) }
         if cfg.model.is_empty() && a.models.len() == 1 {
             Desktop.set(112, a.models[0], false)
-            a.hint = "Выбрана единственная модель. Проверьте подключение и сохраните настройки."
+            a.hint = tr(en, "Выбрана единственная модель. Проверьте подключение и сохраните настройки.", "Only one model found. Test the connection and save.")
         } else if !cfg.model.is_empty() && !a.models.contains(cfg.model) {
-            a.hint = "Введённого имени нет в списке. Проверьте его или выберите модель из списка."
+            a.hint = tr(en, "Введённого имени нет в списке. Проверьте его или выберите модель из списка.", "Model name not listed. Check it or select one from the list.")
         } else {
-            a.hint = "Доступно моделей · ${a.models.len()}. Выберите модель и сохраните настройки."
-            if response.hidden > 0 { a.hint = "Показаны только модели для текста. Выберите одну и сохраните настройки." }
+            a.hint = tr(en, "Доступно моделей · ${a.models.len()}. Выберите модель и сохраните настройки.", "Available models · ${a.models.len()}. Choose one and save.")
+            if response.hidden > 0 { a.hint = tr(en, "Показаны только модели для текста. Выберите одну и сохраните настройки.", "Showing text models only. Choose one and save.") }
         }
         if response.context > 0 {
-            a.hint = "Контекст модели · ${response.context} токенов, Tape учтёт его сам. Сохраните настройки."
+            a.hint = tr(en, "Контекст модели · ${response.context} токенов, Tape учтёт его сам. Сохраните настройки.", "Model context · ${response.context} tokens. Tape uses it automatically. Click Save.")
         }
     } else {
         Desktop.set(151, "✓  ${response.text}", false)
@@ -182,12 +185,13 @@ priv fn permitted() -> bool needs { Desktop } {
 }
 
 priv fn edit_sources(mut a: App, id: i32) needs { Desktop } {
+    let en = a.prefs.ai.english
     if id == 9 || id == 10 {
-        if std.os.target() is .Windows && !a.prefs.automatic { a.hint = "В Windows доступен ручной запуск записи."; return }
+        if std.os.target() is .Windows && !a.prefs.automatic { a.hint = tr(en, "В Windows доступен ручной запуск записи.", "Start recording manually on Windows."); return }
         if a.prefs.automatic { a.prefs.automatic = false; return }
         a.prefs.automatic = true
         a.hint = if !a.demo && !permitted() {
-            "Автозапись включена, но не хватает разрешений. Проверьте раздел «Приватность»."
+            tr(en, "Автозапись включена, но не хватает разрешений. Проверьте раздел «Приватность».", "Auto-record is on but needs permissions. Check Privacy.")
         } else { "" }
         // Optional: calls are found without tab addresses too.
         if !a.demo { let _ = Desktop.permission(5, true) }
@@ -216,16 +220,16 @@ priv fn edit_sources(mut a: App, id: i32) needs { Desktop } {
         if part == 2 {
             // Deleting a row does not exclude an application that Tape knows itself.
             let known = src.app && known_kind(src.identity).is_some() && !(std.os.target() is .Windows)
-            let more = if known { " Tape узнаёт это приложение и без списка. Чтобы он его не предлагал, выключите строку, а не удаляйте." } else { "" }
-            if !a.demo && !Desktop.confirm("Удалить источник «${src.label}»?", "Существующие записи останутся в папке встреч.$more", "Удалить") { return }
+            let more = if known { tr(en, " Tape узнаёт это приложение и без списка. Чтобы он его не предлагал, выключите строку, а не удаляйте.", " Tape also recognizes this app automatically. To silence prompts, turn off its switch.") } else { "" }
+            if !a.demo && !Desktop.confirm(tr(en, "Удалить источник «${source_title(src, en)}»?", "Remove source “${source_title(src, en)}”?"), tr(en, "Существующие записи останутся в папке встреч.$more", "Existing recordings will stay in the meetings folder.$more"), tr(en, "Удалить", "Remove")) { return }
             let _ = a.prefs.sources.try_remove(slot)
             if a.offset > 0 && a.offset >= a.prefs.sources.len() { a.offset -= rows }
-            a.hint = "Источник удалён."
+            a.hint = tr(en, "Источник удалён.", "Source removed.")
             return
         }
         if part == 0 {
-            if !src.enabled && src.identity.is_empty() { a.hint = "Нажмите на карандаш и выберите приложение."; return }
-            if std.os.target() is .Windows { a.hint = "В Windows доступен ручной запуск записи."; return }
+            if !src.enabled && src.identity.is_empty() { a.hint = tr(en, "Нажмите на карандаш и выберите приложение.", "Click the pencil and choose an app."); return }
+            if std.os.target() is .Windows { a.hint = tr(en, "В Windows доступен ручной запуск записи.", "Start recording manually on Windows."); return }
             a.prefs.sources[slot].enabled = !src.enabled
             return
         }
@@ -233,7 +237,7 @@ priv fn edit_sources(mut a: App, id: i32) needs { Desktop } {
     }
     let src = if id == 46 {
         let .Some(site) = website(field(120)) else {
-            a.hint = "Укажите домен или HTTPS-адрес. Знак * допустим только в конце после косой черты."
+            a.hint = tr(en, "Укажите домен или HTTPS-адрес. Знак * допустим только в конце после косой черты.", "Enter a domain or HTTPS URL. Use * only after the final slash.")
             return
         }
         site.enabled = !(std.os.target() is .Windows)
@@ -245,23 +249,24 @@ priv fn edit_sources(mut a: App, id: i32) needs { Desktop } {
     }
     for i in 0..count {
         let other = a.prefs.sources[i]
-        if i != slot && src.identity == other.identity && src.path == other.path { a.hint = "Источник уже есть в списке."; return }
+        if i != slot && src.identity == other.identity && src.path == other.path { a.hint = tr(en, "Источник уже есть в списке.", "Source already listed."); return }
     }
     if update {
         let old = a.prefs.sources[slot].clone()
         if src.identity == old.identity || old.label == "eXpress" { src.label = old.label.clone() }
         if src.identity == old.identity && src.path == old.path { src.enabled = old.enabled }
         a.prefs.sources[slot] = src
-        a.hint = "Изменения сохранены."
+        a.hint = tr(en, "Изменения сохранены.", "Changes saved.")
     } else {
         a.prefs.sources.push(src)
         a.offset = slot / rows * rows
-        a.hint = "Источник добавлен."
+        a.hint = tr(en, "Источник добавлен.", "Source added.")
     }
     a.site_edit = .None
 }
 
 priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sys.IoError } {
+    let en = a.prefs.ai.english
     a.hint = ""
     if a.page == 26 {
         if (id >= 82 && id <= 85) || id == 167 || (id >= 3100 && id < 3300) { identify(mut a, id)?; return }
@@ -278,12 +283,32 @@ priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sy
         settings_page(mut a, next)?
         return
     }
-    if id == 30 {
-        Desktop.set(102, "Нажмите «Сохранить», чтобы применить изменения.", false)
+    if id == 191 && a.page == 20 {
+        a.prefs.ui_language = language_value(field(191))
+        a.prefs.ai.english = use_english(a.prefs.ui_language, Desktop.system_english())
+        Desktop.localize(a.prefs.ai.english)
+        recall(mut a)
+        refresh(a)
+        persist_settings(a)?
+        settings_page(mut a, 20)?
+        return
+    }
+    if id == 192 && a.page == 22 {
+        let cfg = a.prefs.ai.clone()
+        cfg.summary_language = a.summary_draft.clone()
+        let standard = field(115).trim() == tape.llm.template(cfg)
+        a.summary_draft = language_value(field(192))
+        cfg.summary_language = a.summary_draft.clone()
+        if standard { Desktop.set(115, tape.llm.template(cfg), false) }
+    }
+    if id == 30 || id == 192 {
+        Desktop.set(102, tr(en, "Нажмите «Сохранить», чтобы применить изменения.", "Click Save to apply changes."), false)
         return
     } else if id == 37 {
-        Desktop.set(115, tape.llm.default_prompt(), false)
-        Desktop.set(102, "Нажмите «Сохранить», чтобы применить изменения.", false)
+        let cfg = a.prefs.ai.clone()
+        cfg.summary_language = language_value(field(192))
+        Desktop.set(115, tape.llm.template(cfg), false)
+        Desktop.set(102, tr(en, "Нажмите «Сохранить», чтобы применить изменения.", "Click Save to apply changes."), false)
         return
     } else if id == 34 || id == 36 {
         a.advanced = id == 34
@@ -298,19 +323,19 @@ priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sy
             return
         }
     } else if id == 35 {
-        if !a.demo && Desktop.confirm("Удалить сохранённый ключ?", a.prefs.ai.base, "Удалить") {
+        if !a.demo && Desktop.confirm(tr(en, "Удалить сохранённый ключ?", "Delete saved key?"), a.prefs.ai.base, tr(en, "Удалить", "Remove")) {
             let scratch = Vec.filled<u8>(1,0)
             if Desktop.secret(2, a.prefs.ai.base, "", mut scratch.items.slice_mut(0,1)) == 0 {
                 a.prefs.keyed = false
                 persist_settings(a)?
-                a.hint = "Ключ удалён."
-            } else { a.hint = "Не удалось удалить ключ." }
+                a.hint = tr(en, "Ключ удалён.", "Key deleted.")
+            } else { a.hint = tr(en, "Не удалось удалить ключ.", "Couldn’t delete key.") }
         } else { return }
     } else if id == 40 {
         let app = field(-3)
         if !app.is_empty() { a.prefs.selected_app = app; persist_settings(a)? }
     } else if id == 45 {
-        Desktop.choices(45, 41, "Добавить сайт…", "Добавить приложение…", a.demo)
+        Desktop.choices(45, 41, tr(en, "Добавить сайт…", "Add site…"), tr(en, "Добавить приложение…", "Add app…"), a.demo)
         return
     } else if id == 9 || id == 10 || (id >= 41 && id <= 47) || (id >= 1000 && id < 1180) {
         let before = std.json.encode(a.prefs)
@@ -327,7 +352,7 @@ priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sy
         return
     } else if id == 58 {
         if !a.prefs.calendar_match && (a.demo || a.permission_status[3] != 1) {
-            a.hint = "Сначала разрешите Tape чтение календаря."
+            a.hint = tr(en, "Сначала разрешите Tape чтение календаря.", "Allow calendar access first.")
         } else {
             a.prefs.calendar_match = !a.prefs.calendar_match
             if !a.prefs.calendar_match { a.events.clear(); a.people.clear() }
@@ -338,8 +363,8 @@ priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sy
             a.prefs.voice_match = false
             a.compare_this_call = false
             a.who.hints = Vec.filled<str>(a.who.rows.len(), "")
-        } else if !a.demo && Desktop.confirm("Предлагать имена по голосу?",
-            "Только для встреч с явным согласием всех участников на сравнение голосов. Перед каждой встречей убедитесь в согласии. Tape сравнит реплики локально. Новые профили не создаются.", "Включить") { a.prefs.voice_match = true }
+        } else if !a.demo && Desktop.confirm(tr(en, "Предлагать имена по голосу?", "Suggest names by voice?"),
+            tr(en, "Только для встреч с явным согласием всех участников на сравнение голосов. Перед каждой встречей убедитесь в согласии. Tape сравнит реплики локально. Новые профили не создаются.", "Use this only when all participants explicitly consent to voice matching. Check before every meeting. Tape compares clips locally and creates no new profiles."), tr(en, "Включить", "Enable")) { a.prefs.voice_match = true }
         persist_settings(a)?
     } else if id >= 91 && id <= 96 {
         about_action(mut a, id)?
@@ -348,8 +373,8 @@ priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sy
         change_login(mut a, id)
         return
     } else if id == 80 {
-        if a.prefs.cleanup || (!a.demo && Desktop.confirm("Удалять временные дорожки?",
-            "После проверки MP3 и текстов исходные дорожки следующих записей будут удаляться. Для повторной обработки останется MP3.", "Включить")) {
+        if a.prefs.cleanup || (!a.demo && Desktop.confirm(tr(en, "Удалять временные дорожки?", "Delete temporary tracks?"),
+            tr(en, "После проверки MP3 и текстов исходные дорожки следующих записей будут удаляться. Для повторной обработки останется MP3.", "For future recordings, Tape will delete original tracks after verifying MP3 and text files. The MP3 remains available for reprocessing."), tr(en, "Включить", "Enable"))) {
             a.prefs.cleanup = !a.prefs.cleanup
             persist_settings(a)?
         }
@@ -369,9 +394,9 @@ priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sy
         if !dir.is_empty() { a.prefs.root = dir; reset_meeting(mut a); persist_settings(a)? }
     } else if id == 56 {
         let dir = tape.library.latest(a.prefs.root, true)?
-        if dir.is_empty() { a.hint = "Незавершённых записей нет." }
-        else if locked(a, dir) { a.hint = "Последняя запись уже обрабатывается." }
-        else if Desktop.confirm("Восстановить запись?", "$dir\n\nУбедитесь, что запись уже не идёт.", "Восстановить") {
+        if dir.is_empty() { a.hint = tr(en, "Незавершённых записей нет.", "No unfinished recordings.") }
+        else if locked(a, dir) { a.hint = tr(en, "Последняя запись уже обрабатывается.", "Already processing the latest recording.") }
+        else if Desktop.confirm(tr(en, "Восстановить запись?", "Recover recording?"), tr(en, "$dir\n\nУбедитесь, что запись уже не идёт.", "$dir\n\nMake sure the recording has stopped."), tr(en, "Восстановить", "Recover")) {
             reset_meeting(mut a)
             a.dir = dir
             a.page = 24

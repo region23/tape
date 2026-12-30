@@ -299,6 +299,33 @@ static NSColor *doneColor(void) {
 #define TEXT(x) const char *x, size_t x##N
 #define STR(x) [[NSString alloc] initWithBytes:x length:x##N encoding:NSUTF8StringEncoding]
 
+static bool tapeEnglish;
+
+bool tape_system_english(void) {
+    @autoreleasepool {
+        NSString *first = NSLocale.preferredLanguages.firstObject;
+        return ![[first componentsSeparatedByString:@"-"].firstObject.lowercaseString isEqualToString:@"ru"];
+    }
+}
+
+void tape_localize(bool english) {
+    tapeEnglish = english;
+    if (!target) return;
+    @autoreleasepool {
+        NSMenu *bar = [NSMenu new];
+        NSMenuItem *app = [NSMenuItem new], *edit = [NSMenuItem new];
+        [bar addItem:app]; [bar addItem:edit];
+        app.submenu = [[NSMenu alloc] initWithTitle:@"Tape"];
+        [app.submenu addItemWithTitle:(tapeEnglish ? @"Quit Tape" : @"Выйти из Tape") action:@selector(terminate:) keyEquivalent:@"q"];
+        edit.submenu = [[NSMenu alloc] initWithTitle:(tapeEnglish ? @"Edit" : @"Правка")];
+        [edit.submenu addItemWithTitle:(tapeEnglish ? @"Cut" : @"Вырезать") action:@selector(cut:) keyEquivalent:@"x"];
+        [edit.submenu addItemWithTitle:(tapeEnglish ? @"Copy" : @"Скопировать") action:@selector(copy:) keyEquivalent:@"c"];
+        [edit.submenu addItemWithTitle:(tapeEnglish ? @"Paste" : @"Вставить") action:@selector(paste:) keyEquivalent:@"v"];
+        [edit.submenu addItemWithTitle:(tapeEnglish ? @"Select All" : @"Выбрать всё") action:@selector(selectAll:) keyEquivalent:@"a"];
+        NSApp.mainMenu = bar;
+    }
+}
+
 int tape_start(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -335,17 +362,7 @@ int tape_start(void) {
         panel.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;
         panel.toolbar = [[NSToolbar alloc] initWithIdentifier:@"Tape"];
         panel.contentView = [TapeCanvas new];
-        NSMenu *bar = [NSMenu new];
-        NSMenuItem *app = [NSMenuItem new], *edit = [NSMenuItem new];
-        [bar addItem:app]; [bar addItem:edit];
-        app.submenu = [[NSMenu alloc] initWithTitle:@"Tape"];
-        [app.submenu addItemWithTitle:@"Выйти из Tape" action:@selector(terminate:) keyEquivalent:@"q"];
-        edit.submenu = [[NSMenu alloc] initWithTitle:@"Правка"];
-        [edit.submenu addItemWithTitle:@"Вырезать" action:@selector(cut:) keyEquivalent:@"x"];
-        [edit.submenu addItemWithTitle:@"Скопировать" action:@selector(copy:) keyEquivalent:@"c"];
-        [edit.submenu addItemWithTitle:@"Вставить" action:@selector(paste:) keyEquivalent:@"v"];
-        [edit.submenu addItemWithTitle:@"Выбрать всё" action:@selector(selectAll:) keyEquivalent:@"a"];
-        NSApp.mainMenu = bar;
+        tape_localize(tapeEnglish);
         [NSApp finishLaunching];
         return item.button.window != nil;
     }
@@ -704,8 +721,8 @@ void tape_wave(int tag, const uint8_t *levels, size_t count, bool silent) {
         if (wave.silent == silent && wave.levels.length == count && !memcmp(wave.levels.bytes,levels,count)) return;
         wave.levels = [NSData dataWithBytes:levels length:count];
         wave.silent = silent;
-        wave.accessibilityValue = silent ? @"Звук не поступает" : @"";
-        wave.toolTip = silent ? [wave.accessibilityLabel stringByAppendingString:@" · Звук не поступает"] : wave.accessibilityLabel;
+        wave.accessibilityValue = silent ? (tapeEnglish ? @"No audio" : @"Звук не поступает") : @"";
+        wave.toolTip = silent ? [wave.accessibilityLabel stringByAppendingString:(tapeEnglish ? @" · No audio" : @" · Звук не поступает")] : wave.accessibilityLabel;
         wave.needsDisplay = YES;
     }
 }
@@ -782,7 +799,7 @@ bool tape_confirm(TEXT(title), TEXT(detail), TEXT(yes)) {
     @autoreleasepool {
         NSAlert *a = [NSAlert new];
         a.messageText = STR(title); a.informativeText = STR(detail);
-        [a addButtonWithTitle:@"Отмена"]; [a addButtonWithTitle:STR(yes)];
+        [a addButtonWithTitle:(tapeEnglish ? @"Cancel" : @"Отмена")]; [a addButtonWithTitle:STR(yes)];
         [NSApp activateIgnoringOtherApps:YES];
         return [a runModal] == NSAlertSecondButtonReturn;
     }

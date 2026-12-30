@@ -3,6 +3,8 @@ namespace tape
 // The platform boundary is deliberately imperative. Only the native host touches
 // controls. All coordinates, content, event IDs and state are specified in Blood.
 priv extern service Desktop {
+    fn system_english() -> bool = "tape_system_english"
+    fn localize(english: bool) = "tape_localize"
     fn start() -> i32 = "tape_start"
     fn edit_command(submit: bool) -> bool = "tape_edit_command"
     fn click(id: i32) -> bool = "tape_click"

@@ -1,0 +1,6 @@
+"NSMicrophoneUsageDescription" = "Record your microphone track when you choose to record a meeting.";
+"NSAudioCaptureUsageDescription" = "Record audio from the selected app on a separate meeting track.";
+"NSAppleEventsUsageDescription" = "Detect meetings and when they end using open tab URLs. URLs are not stored.";
+"NSCalendarsFullAccessUsageDescription" = "Suggest matching events and participant names when you request it.";
+"NSCalendarsUsageDescription" = "Look up events at the start of the recording when you request it.";
+"NSDocumentsFolderUsageDescription" = "Save meeting audio and text in the folder you choose.";

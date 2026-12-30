@@ -21,17 +21,19 @@ priv fn close_player(mut a: App) needs { Desktop } {
 }
 
 priv fn player_row(a: App, m: tape.library.Meeting, y: i32) needs { Desktop } {
+    let en = a.prefs.ai.english
     let total = m.frames / 16
     let open = !a.heard.is_empty() && a.heard == a.dir
     let at = if open { std.num.max(Desktop.player(PLAYER_AT, "", 0), 0).to_u64() } else { 0 }
     Desktop.control(1, 175, 344, y+11, 160, 21, player_time(at, total), "")
-    Desktop.control(30, 176, 294, y+33, 346, 20, "Место в записи", "${slider_of(at, total)}")
-    icon_button(177, 652, y+15, "Остановить", "stop.fill")
+    Desktop.control(30, 176, 294, y+33, 346, 20, tr(en, "Место в записи", "Playback position"), "${slider_of(at, total)}")
+    icon_button(177, 652, y+15, tr(en, "Остановить", "Stop"), "stop.fill")
     if !open { Desktop.enable(177, false, "") }
-    button(166, 692, y+15, 32, if a.playing { "Пауза" } else { "Слушать" }, 24, if a.playing { "pause.fill" } else { "play.fill" })
+    button(166, 692, y+15, 32, if a.playing { tr(en, "Пауза", "Pause") } else { tr(en, "Слушать", "Play") }, 24, if a.playing { "pause.fill" } else { "play.fill" })
 }
 
 priv fn player_action(mut a: App, id: i32, m: tape.library.Meeting) needs { Desktop } {
+    let en = a.prefs.ai.english
     if id == 177 { close_player(mut a); return }
     let total = m.frames / 16
     let target = moment_of(std.num.parse_u64(field(176)) ?? 0, total)
@@ -40,11 +42,11 @@ priv fn player_action(mut a: App, id: i32, m: tape.library.Meeting) needs { Desk
         else { let _ = Desktop.player(if a.playing { PLAYER_PAUSE } else { PLAYER_RESUME }, "", 0) }
     } else {
         // Windows cannot rename the folder of an open file.
-        if std.os.target() is .Windows && locked(a, a.dir) { a.hint = LOCKED; return }
+        if std.os.target() is .Windows && locked(a, a.dir) { a.hint = locked_message(a); return }
         let leaf = std.path.file_name_in(std.path.host_flavor(), a.dir) ?? ""
         if Desktop.player(PLAYER_OPEN, std.path.join_in(std.path.host_flavor(), a.dir, "$leaf.mp3"), if id == 176 { target } else { 0 }) < 0 {
             close_player(mut a)
-            a.hint = "Не удалось открыть MP3. Проверьте файл в папке встречи."
+            a.hint = tr(en, "Не удалось открыть MP3. Проверьте файл в папке встречи.", "Couldn’t open MP3. Check the file in the meeting folder.")
             return
         }
         a.heard = a.dir.clone()

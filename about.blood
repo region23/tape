@@ -1,7 +1,7 @@
 namespace tape
 
 // The only place with the version. The build script copies it to the bundle.
-priv const VERSION: str = "0.1.4"
+priv const VERSION: str = "0.1.5"
 priv const SITE: str = "https://tape.makeitbeta.ru"
 priv const CHANNEL: str = "https://t.me/pavlenkodev"
 priv const SOURCE: str = "https://github.com/region23/tape"
@@ -9,28 +9,29 @@ priv const LATEST: str = "https://api.github.com/repos/region23/tape/releases/la
 priv const DAY: u64 = 86_400_000_000_000
 
 priv fn about_page(a: App) needs { Desktop } {
-    sidebar(a, "О программе")
+    let en = a.prefs.ai.english
+    sidebar(a, tr(en, "О программе", "About"))
     text_at(238, 74, 500, "Tape $VERSION", 2)
-    text_at(238, 101, 500, "Записывает встречи, расшифровывает их и готовит итоги. Аудио и голосовые профили остаются на этом устройстве.", 1, 39)
+    text_at(238, 101, 500, tr(en, "Записывает встречи, расшифровывает их и готовит итоги. Аудио и голосовые профили остаются на этом устройстве.", "Record meetings, transcribe speech and write summaries. Audio and voice profiles stay on this device."), 1, 39)
     line(238, 157, 500)
-    text_at(238, 178, 230, "Обновления", 2)
+    text_at(238, 178, 230, tr(en, "Обновления", "Updates"), 2)
     if a.update.is_empty() {
-        button(91, 562, 172, 176, "Проверить сейчас")
-        text_at(238, 208, 500, if std.os.target() is .Windows { "Scoop обновляет Tape командой scoop update tape." }
-            else { "Чтобы обновить Tape: brew update && brew upgrade --cask tape" }, 1)
+        button(91, 562, 172, 176, tr(en, "Проверить сейчас", "Check now"))
+        text_at(238, 208, 500, if std.os.target() is .Windows { tr(en, "Scoop обновляет Tape командой scoop update tape.", "To update Tape with Scoop, run scoop update tape.") }
+            else { tr(en, "Чтобы обновить Tape: brew update && brew upgrade --cask tape", "To update Tape, run brew update && brew upgrade --cask tape") }, 1)
     } else {
-        button(93, 562, 172, 176, "Что нового…", 6)
-        text_at(238, 208, 500, if std.os.target() is .Windows { "Доступна версия ${a.update}. Выполните scoop update tape" }
-            else { "Доступна версия ${a.update}: brew update && brew upgrade --cask tape" }, 0)
+        button(93, 562, 172, 176, tr(en, "Что нового…", "What's new…"), 6)
+        text_at(238, 208, 500, if std.os.target() is .Windows { tr(en, "Доступна версия ${a.update}. Выполните scoop update tape", "Version ${a.update} available. Run scoop update tape") }
+            else { tr(en, "Доступна версия ${a.update}: brew update && brew upgrade --cask tape", "Version ${a.update} available. Run brew update && brew upgrade --cask tape") }, 0)
     }
-    text_at(238, 245, 433, "Сообщать о новых версиях")
-    toggle(92, 696, 243, "Сообщать о новых версиях", a.prefs.updates)
-    text_at(238, 271, 500, "Раз в день Tape запрашивает у GitHub номер последней версии. Данные о вас и встречах не передаются.", 1, 39)
+    text_at(238, 245, 433, tr(en, "Сообщать о новых версиях", "Notify me about updates"))
+    toggle(92, 696, 243, tr(en, "Сообщать о новых версиях", "Notify me about updates"), a.prefs.updates)
+    text_at(238, 271, 500, tr(en, "Раз в день Tape запрашивает у GitHub номер последней версии. Данные о вас и встречах не передаются.", "Once a day Tape checks GitHub for the latest version. No personal or meeting data is sent."), 1, 39)
     line(238, 325, 500)
-    button(94, 230, 337, 500, "Сайт · tape.makeitbeta.ru", 7, "globe")
-    button(95, 230, 373, 500, "Телеграм-канал автора · t.me/pavlenkodev", 7, "paperplane")
-    button(96, 230, 409, 500, "Исходный код и лицензии · github.com/region23/tape", 7, "chevron.left.forwardslash.chevron.right")
-    text_at(238, 455, 500, "© 2026 pavlenkodev · Лицензия MIT", 1)
+    button(94, 230, 337, 500, tr(en, "Сайт · tape.makeitbeta.ru", "Website · tape.makeitbeta.ru"), 7, "globe")
+    button(95, 230, 373, 500, tr(en, "Телеграм-канал автора · t.me/pavlenkodev", "Developer’s Telegram · t.me/pavlenkodev"), 7, "paperplane")
+    button(96, 230, 409, 500, tr(en, "Исходный код и лицензии · github.com/region23/tape", "Source and licenses · github.com/region23/tape"), 7, "chevron.left.forwardslash.chevron.right")
+    text_at(238, 455, 500, tr(en, "© 2026 pavlenkodev · Лицензия MIT", "© 2026 pavlenkodev · MIT license"), 1)
 }
 
 priv fn release(tag: str) -> Option<[u64; 3]> {
@@ -80,6 +81,7 @@ priv fn latest_release() -> Option<str> needs { std.sys.Process, std.sys.Env } {
 
 // A daily check keeps the whole app live. A manual one shows its progress.
 priv fn check_updates(mut a: App, manual: bool) needs { Machine } {
+    let en = a.prefs.ai.english
     a.update_checked = std.sys.Clock.now()
     let found = scope {
         let task = fork { latest_release() }
@@ -92,8 +94,8 @@ priv fn check_updates(mut a: App, manual: bool) needs { Machine } {
     }
     if found is .Some(tag) { a.update = newer(tag, VERSION) }
     if manual {
-        a.hint = if found.is_none() { "Не удалось проверить обновления. Попробуйте позже или откройте страницу проекта." }
-            else if a.update.is_empty() { "Установлена последняя версия." } else { "" }
+        a.hint = if found.is_none() { tr(en, "Не удалось проверить обновления. Попробуйте позже или откройте страницу проекта.", "Couldn’t check for updates. Try again later or visit the project page.") }
+            else if a.update.is_empty() { tr(en, "Установлена последняя версия.", "You’re up to date.") } else { "" }
     } else if !a.update.is_empty() && !running(a) {
         if Desktop.visible(0) { menu(a) }
         if Desktop.visible(1) && a.page == 27 { about_page(a) }
@@ -106,11 +108,12 @@ priv fn updates_due(a: App) -> bool needs { std.sys.Clock } {
 }
 
 priv fn about_action(mut a: App, id: i32) needs { Machine } fails { std.sys.IoError } {
+    let en = a.prefs.ai.english
     match id {
         91 => {
             if a.demo { return }
             Desktop.enable(91, false, "")
-            Desktop.set(102, "Проверяем обновления…", false)
+            Desktop.set(102, tr(en, "Проверяем обновления…", "Checking for updates…"), false)
             check_updates(mut a, true)
         }
         92 => {

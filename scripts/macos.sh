@@ -11,12 +11,14 @@ for dep in tape-asr tape-speakers en-ru-uk.tzf silero_vad.onnx segment.onnx spea
 done
 command -v ffmpeg >/dev/null || { echo "Missing FFmpeg with libmp3lame." >&2; exit 1; }
 app="$PWD/build/Tape.app"
+if [ "${TAPE_VARIANT:-}" = preview ]; then app="$PWD/build/preview/Tape.app"; fi
 dst="$app/Contents"
 rm -rf "$app"
 mkdir -p "$dst/MacOS" "$dst/Resources/.speech" "$dst/Resources/fixtures"
 blood build -o "$dst/MacOS/Tape"
 plutil -lint native/Info.plist
 cp native/Info.plist "$dst/"
+cp -R native/en.lproj native/ru.lproj "$dst/Resources/"
 version=$(sed -n 's/^priv const VERSION: str = "\(.*\)"$/\1/p' about.blood)
 plutil -replace CFBundleShortVersionString -string "$version" "$dst/Info.plist"
 plutil -replace CFBundleVersion -string "$version" "$dst/Info.plist"
