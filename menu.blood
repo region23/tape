@@ -299,7 +299,7 @@ priv fn show_job(a: App) needs { Desktop } {
     Desktop.set(160, c.title, false)
     Desktop.set(163, c.look, false)
     Desktop.set(164, "${c.look} ${c.glyph}", false)
-    // Beside the cancel button there is room only for the numbers.
+    // The line is short: only the numbers fit.
     if busy { Desktop.set(165, if a.step == .Recognition && !a.counted.is_empty() { "${a.counted} · ${job_time(a)}" } else { job_time(a) }, false) }
     else { Desktop.set(161, c.detail, false) }
 }
@@ -327,8 +327,8 @@ priv fn sidebar(a: App, title: str, back: i32 = 0, tools: i32 = 0) needs { Deskt
     Desktop.control(29, 163, 12, 366, 188, 82, "", "gray")
     Desktop.control(29, 164, 22, 377, 28, 28, "", "gray info")
     Desktop.control(0, 160, 58, 372, 136, 21, "", "")
-    Desktop.control(1, 165, 58, 395, 104, 21, "", "")
-    icon_button(162, 164, 390, "Отменить обработку", "xmark")
+    Desktop.control(1, 165, 58, 393, 136, 21, "", "")
+    Desktop.control(31, 162, 58, 416, 80, 24, "Отменить", "")
     Desktop.control(1, 161, 58, 395, 136, 48, " ", "")
     show_job(a)
     if back > 0 { icon_button(back, 232, 20, if back == 99 { "Все встречи" } else if back == 170 { "К встрече" } else { "Все голоса встречи" }, "chevron.left") }
