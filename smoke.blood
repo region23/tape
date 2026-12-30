@@ -342,6 +342,7 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
     click(mut a, 1)?
     let m = tape.library.read(a.dir)?
     if m.source != "synthetic" || m.frames != a.frames || m.transcript_file.is_empty() || !m.asr_model.ends_with(" · ru") { return 1 }
+    if m.title != tr(en, "Тест", "Test") { return 1 }
     let isolated = for row in m.speakers {
         if row.label.starts_with("Speaker ") && row.label != "Speaker ?" { break true }
     } else { false }
@@ -455,7 +456,7 @@ priv fn smoke_window(mut a: App) -> bool needs { Machine } fails { std.sys.IoErr
     let root = a.prefs.root.clone()
     let dir = a.dir.clone()
     a.prefs.root = std.path.join_in(std.path.host_flavor(), a.home, "many")
-    for _ in 0..14 { let _ = tape.library.begin_synthetic(a.prefs.root)? }
+    for _ in 0..14 { let _ = tape.library.begin_synthetic(a.prefs.root, tr(a.prefs.ai.english, "Тест", "Test"))? }
     settings_page(mut a, 28)?
     snapshot(a, 1, "meetings-many")?
     Desktop.resize(1040, 720)

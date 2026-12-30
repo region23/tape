@@ -151,7 +151,7 @@ priv fn tick(mut a: App) needs { Machine } fails { std.sys.IoError } {
     } else {
         count = std.num.min((std.sys.Clock.now() - a.at) / 62500, 16000)
         if count == 0 { return }
-        if a.frames == 0 { a.dir = tape.library.begin_synthetic(a.prefs.root)? }
+        if a.frames == 0 { a.dir = tape.library.begin_synthetic(a.prefs.root, tr(en, "Тест", "Test"))? }
         let fixtures = std.sys.Env.var("TAPE_FIXTURES_DIR") ?? "build/fixtures"
         let mic = std.path.join_in(std.path.host_flavor(), fixtures, "mic.pcm")
         let remote = std.path.join_in(std.path.host_flavor(), fixtures, "remote.pcm")

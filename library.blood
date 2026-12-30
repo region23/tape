@@ -130,10 +130,10 @@ pub fn begin(root: str, title: str) -> str
     create(root, title, "capture")?
 }
 
-pub fn begin_synthetic(root: str) -> str
+pub fn begin_synthetic(root: str, title: str = "Тест") -> str
     needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError }
 {
-    create(root, "Тест", "synthetic")?
+    create(root, title, "synthetic")?
 }
 
 pub fn latest(root: str, unfinished: bool) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
