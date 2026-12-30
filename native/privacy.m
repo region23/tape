@@ -7,6 +7,8 @@
 #import <UserNotifications/UserNotifications.h>
 
 static EKEventStore *store;
+bool tape_hears_itself(void); // capture.m
+static NSString *const Sound = @"SystemAudioHeard";
 enum { OpenFailed = -2, Settings = -1, Granted = 1, Requesting = 2, Checking = 3, Closed = 4 };
 
 // Reading tab addresses needs a separate Automation consent for each browser.
@@ -31,7 +33,8 @@ static int accessStatus(int kind) {
         AVAuthorizationStatus s = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
         return s == AVAuthorizationStatusAuthorized ? 1 : s == AVAuthorizationStatusNotDetermined ? 0 : -1;
     }
-    if (kind == 2) return CGPreflightScreenCaptureAccess();
+    // macOS cannot be asked about this one. Remember that the test tone was heard.
+    if (kind == 2) return [NSUserDefaults.standardUserDefaults boolForKey:Sound];
     if (kind == 3) {
         EKAuthorizationStatus s = [EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent];
         if (s == EKAuthorizationStatusFullAccess) return 1;
@@ -120,18 +123,17 @@ int tape_permission(int kind, bool ask) {
         }
         if (!privacyPane(kind)) return OpenFailed;
         PermissionView *p = &permissions[kind];
-        bool direct = p->requested && kind == 2;
-        if (p->status == Requesting && !direct) return Requesting;
+        if (p->status == Requesting) return Requesting;
         p->requested = true;
         p->checking = false;
         p->status = Requesting;
         p->fastUntil = NSProcessInfo.processInfo.systemUptime + 30;
         unsigned generation = ++p->generation;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            int status = accessStatus(kind);
+            int status = kind == 2 ? 0 : accessStatus(kind);
             if (status == Closed) {
                 dispatch_async(dispatch_get_main_queue(), ^{ if (p->generation == generation) p->status = Closed; });
-            } else if (status || direct) {
+            } else if (status) {
                 completeRequest(kind, generation, status == Granted, status != Granted);
             } else if (kind == 1) {
                 [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
@@ -147,8 +149,9 @@ int tape_permission(int kind, bool ask) {
                     completeRequest(kind, generation, granted, false);
                 }];
             } else {
-                // CG does not prompt again after denial. Open its exact TCC pane.
-                bool granted = CGRequestScreenCaptureAccess();
+                // macOS asks once. After a refusal the tone stays silent: open the pane.
+                bool granted = tape_hears_itself();
+                [NSUserDefaults.standardUserDefaults setBool:granted forKey:Sound];
                 completeRequest(kind, generation, granted, !granted);
             }
         });
@@ -170,6 +173,31 @@ void tape_alert(const char *text, size_t n) {
     }
 }
 
+// Calendars often know an invited person only by the address.
+static NSString *person(NSString *name, NSURL *url) {
+    name = [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (name.length) return name;
+    if (![url.scheme.lowercaseString isEqual:@"mailto"]) return nil;
+    NSString *address = [url.absoluteString substringFromIndex:7];
+    address = [address componentsSeparatedByString:@"?"].firstObject;
+    address = address.stringByRemovingPercentEncoding ?: address;
+    return [address containsString:@"@"] ? address : nil;
+}
+
+// The organizer is not always among the attendees. Rooms do not speak.
+static NSArray<NSString *> *people(NSArray<EKParticipant *> *attendees, EKParticipant *organizer) {
+    NSMutableOrderedSet<NSString *> *names = [NSMutableOrderedSet new];
+    NSMutableSet<NSURL *> *known = [NSMutableSet new];
+    for (EKParticipant *a in [attendees ?: @[] arrayByAddingObjectsFromArray:organizer ? @[organizer] : @[]]) {
+        if (a.participantType == EKParticipantTypeRoom || a.participantType == EKParticipantTypeResource) continue;
+        if (a.URL && [known containsObject:a.URL]) continue;
+        if (a.URL) [known addObject:a.URL];
+        NSString *name = person(a.name, a.URL);
+        if (name) [names addObject:name];
+    }
+    return names.array;
+}
+
 size_t tape_events(int64_t start, char *out, size_t cap) {
     @autoreleasepool {
         if (tape_permission(3, false) != 1) return 0;
@@ -179,14 +207,12 @@ size_t tape_events(int64_t start, char *out, size_t cap) {
         NSMutableArray *result = [NSMutableArray new];
         for (EKEvent *e in [store eventsMatchingPredicate:range]) {
             if (e.isAllDay || e.status == EKEventStatusCanceled || !e.eventIdentifier) continue;
-            NSMutableArray *names = [NSMutableArray new];
-            for (EKParticipant *a in e.attendees) if (a.name.length) [names addObject:a.name];
             NSString *origin = @"";
             if ([e.URL.scheme.lowercaseString isEqual:@"https"] && e.URL.host)
                 origin = [@"https://" stringByAppendingString:e.URL.host.lowercaseString];
             [result addObject:@{@"id":e.eventIdentifier, @"title":e.title ?: @"",
                 @"origin":origin, @"start":@((int64_t)e.startDate.timeIntervalSince1970),
-                @"end":@((int64_t)e.endDate.timeIntervalSince1970), @"participants":names}];
+                @"end":@((int64_t)e.endDate.timeIntervalSince1970), @"participants":people(e.attendees, e.organizer)}];
         }
         NSData *bytes = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];
         if (bytes.length > cap) return 0;
@@ -228,10 +254,10 @@ int tape_secret(int mode, const char *base, size_t bn, const char *key, size_t k
     }
 }
 
-static AVAudioPlayer *player;
+static AVAudioPlayer *player, *meeting;
 bool tape_preview(const char *path, size_t n, uint64_t start, uint64_t end) {
     @autoreleasepool {
-        [player stop];
+        [player stop]; [meeting stop]; meeting = nil;
         if (!n) { player = nil; return true; }
         NSString *s = [[NSString alloc] initWithBytes:path length:n encoding:NSUTF8StringEncoding];
         AVAudioPlayer *clip = [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:s] error:nil];
@@ -241,5 +267,23 @@ bool tape_preview(const char *path, size_t n, uint64_t start, uint64_t end) {
         if (![clip play]) return false;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MIN(end-start, 8000)*NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{ [clip stop]; });
         return true;
+    }
+}
+
+// The MP3 of the open meeting. The scenario plays it without sound.
+int64_t tape_player(int command, const char *path, size_t n, uint64_t ms) {
+    @autoreleasepool {
+        if (command == 1) {
+            [player stop]; player = nil;
+            [meeting stop];
+            NSString *s = [[NSString alloc] initWithBytes:path length:n encoding:NSUTF8StringEncoding];
+            meeting = [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:s] error:nil];
+            for (NSString *arg in NSProcessInfo.processInfo.arguments) if ([arg hasPrefix:@"--smoke"]) meeting.volume = 0;
+        }
+        if (!meeting) return -1;
+        if (command == 1 || command == 4) meeting.currentTime = MIN(ms/1000.,MAX(0,meeting.duration-.1));
+        if (command == 2) [meeting pause];
+        if ((command == 1 || command == 3) && ![meeting play]) return -1;
+        return command == 5 ? meeting.playing : (int64_t)(meeting.currentTime*1000);
     }
 }

@@ -27,12 +27,18 @@ int main(void) {
             assert([tab_script(bundle) compileAndReturnError:&error]);
             printf("%s: tab script compiles\n", bundle.UTF8String);
         }
-        assert(tape_call_state("com.example.unknown",19) == -1);
-        assert(!signed_client(getpid(),@"com.google.Chrome"));
-        assert(!signed_client(getpid(),@"com.example.unknown"));
-        assert(belongs_to(getpid(),getppid()) && !belongs_to(getppid(),getpid()));
-        char out[8];
-        assert(tape_call_tabs("com.example.unknown",19,out,sizeof out) == -1);
-        puts("Synthetic tab addresses and client identity passed");
+        // Children and WebKit helpers belong to the application on screen.
+        assert(!evidence(@"com.microsoft.teams2.modulehost") && evidence(@"com.microsoft.teams2.helper") && evidence(@""));
+        assert(!owner(1) && !regular_app(getpid()));
+        for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications)
+            if (app.activationPolicy == NSApplicationActivationPolicyRegular && app.bundleIdentifier.length)
+                assert([owner(app.processIdentifier) isEqual:app.bundleIdentifier]);
+        char out[16384], small[8];
+        int n = tape_call_scan(out,sizeof out);
+        assert(n >= 0);
+        for (NSString *line in [[[NSString alloc] initWithBytes:out length:n encoding:NSUTF8StringEncoding] componentsSeparatedByString:@"\n"])
+            assert(!line.length || (line.length > 2 && [@"246" containsString:[line substringToIndex:1]] && [line characterAtIndex:1] == ' '));
+        assert(tape_call_tabs("com.example.unknown",19,small,sizeof small) == -1);
+        puts("Synthetic tab addresses and process ownership passed");
     }
 }

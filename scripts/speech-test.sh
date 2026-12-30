@@ -21,6 +21,13 @@ ffmpeg -loglevel error -i en.wav -i daniel.wav \
 ffmpeg -loglevel error -f lavfi -i anullsrc=r=16000:cl=mono -t 3 -fflags +bitexact silent.wav
 ffmpeg -loglevel error -i ru.wav -i en.wav -filter_complex '[0:a][1:a]concat=n=2:v=0:a=1' \
     -ar 16000 -ac 1 -fflags +bitexact mixed.wav
+# The other side talks over the owner through loudspeakers in a room.
+/usr/bin/say -v Milena -o far.aiff 'Нужно закончить подготовку презентации для заказчика. Финансовый отдел просит уменьшить расходы на рекламу в январе. Отправьте список вопросов до конца рабочего дня.'
+ffmpeg -loglevel error -i far.aiff -af 'aresample=16000,asetrate=13120,aresample=16000,atempo=1.2195,apad' \
+    -t 14 -ar 16000 -ac 1 -fflags +bitexact echo-remote.wav
+ffmpeg -loglevel error -i echo-remote.wav -i ru.wav -filter_complex \
+    '[0:a]volume=2,asoftclip=type=tanh,aecho=0.9:0.9:23|41|67:0.4|0.3|0.2,adelay=80:all=1[e];[1:a]adelay=4000:all=1,volume=0.7[m];[e][m]amix=inputs=2:normalize=0,apad' \
+    -t 14 -ar 16000 -ac 1 -fflags +bitexact echo-mic.wav
 TAPE_SPEECH_FIXTURES="$work" TAPE_SPEECH_DIR="$project/.speech" \
     blood test --engine native --show-output --timeout 120
 cd "$project"

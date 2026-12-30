@@ -1,0 +1,176 @@
+namespace tape
+
+// Every recorded meeting in one table. An icon is green when its part is done
+// and grey when it is not. A grey icon starts that part.
+priv const MEETING_ACTIONS: i32 = 8
+priv const DONE: i32 = 26
+priv const TODO: i32 = 27
+priv const BUSY: i32 = 28
+priv const MEETING_GLYPHS: [str; 3] = ["doc.text", "person.2", "list.clipboard"]
+
+// The Windows host has no scrolled lists.
+priv fn meeting_rows() -> u64 { if std.os.target() is .Windows { 8 } else { 60 } }
+
+priv struct Cell { kind: i32, tip: str, on: bool = true }
+
+// Separate voices matter. Short unassigned fragments may stay without a name.
+priv fn voices(speakers: Vec<tape.library.Speaker>) -> (u64, u64) {
+    let named: u64 = 0
+    let all: u64 = 0
+    let loose: u64 = 0
+    let loose_named: u64 = 0
+    for s in speakers {
+        if s.label == "Speaker ?" { continue }
+        if s.label.starts_with("Speaker ") { all += 1; if s.confirmed { named += 1 } }
+        else { loose += 1; if s.confirmed { loose_named += 1 } }
+    }
+    if all > 0 { (named, all) } else { (loose_named, loose) }
+}
+
+priv fn interrupted_meeting(m: tape.library.Meeting) -> bool { m.status is "recording" | "stopped" | "encoding" }
+
+// The stage that runs or waits for this meeting. Idle when there is none.
+priv fn stage_of(a: App, dir: str) -> Phase {
+    if a.step != .Idle && a.job.dir == dir { return a.step }
+    for job in a.jobs { if job.dir == dir { return job.first } }
+    .Idle
+}
+
+priv fn cells(a: App, dir: str, m: tape.library.Meeting) -> Vec<Cell> {
+    let step = stage_of(a, dir)
+    let text = !m.transcript_file.is_empty()
+    let transcript = if step is .Encoding | .Recognition { Cell { kind: BUSY, tip: "${short_stage(step)}…" } }
+        else if text { Cell { kind: DONE, tip: "Открыть расшифровку" } }
+        else if interrupted_meeting(m) { Cell { kind: TODO, tip: "Запись прервана. Восстановить и распознать…" } }
+        else if m.status == "no_speech" { Cell { kind: TODO, tip: "Речь не найдена. Распознать ещё раз" } }
+        else { Cell { kind: TODO, tip: "Распознать речь" } }
+    let summary = if step == .Summary { Cell { kind: BUSY, tip: "Готовим итоги…" } }
+        else if !m.summary_file.is_empty() { Cell { kind: DONE, tip: "Открыть итоги" } }
+        else if !text { Cell { kind: TODO, tip: "Для итогов нужна расшифровка", on: false } }
+        else if a.prefs.ai.model.is_empty() { Cell { kind: TODO, tip: "Выбрать модель для итогов…" } }
+        else if m.status == "summary_failed" { Cell { kind: TODO, tip: "Итоги не получились. Подвести ещё раз" } }
+        else if awaits_names(a, m) { Cell { kind: TODO, tip: "Подвести итоги, не дожидаясь имён спикеров" } }
+        else { Cell { kind: TODO, tip: "Подвести итоги" } }
+    let (named, all) = voices(m.speakers)
+    let speakers = if all == 0 { Cell { kind: TODO, tip: "Спикеры появятся после распознавания", on: false } }
+        else if named == all { Cell { kind: DONE, tip: "Спикеры подтверждены · $all" } }
+        else { Cell { kind: TODO, tip: "Выбрать спикеров · подтверждено $named из $all" } }
+    [transcript, speakers, summary]
+}
+
+priv fn meeting_time(m: tape.library.Meeting, format: str) -> str {
+    let .Ok(t) = try std.time.parse_rfc3339(m.start) else { return "Без даты" }
+    std.time.format_civil(std.time.at_offset(t, m.offset_seconds), format)
+}
+
+priv fn meeting_name(dir: str, m: tape.library.Meeting) -> str needs { std.sys.Fs } {
+    let name = tape.library.title(dir, m) ?? ""
+    if !name.is_empty() { name } else if m.source == "import" { "Импорт" } else if m.source == "synthetic" { "Тест записи" } else { "Без названия" }
+}
+
+priv fn meetings_page(mut a: App) needs { Desktop, std.sys.Fs } fails { std.sys.IoError } {
+    sidebar(a, "Встречи")
+    icon_button(86, 706, 19, "Открыть запись Tape из другой папки…", "folder.badge.plus")
+    let list = tape.library.list(a.prefs.root)?
+    let n = list.len()
+    a.shown.clear()
+    if n == 0 {
+        text_at(238, 74, 500, "Здесь появятся ваши встречи", 2)
+        text_at(238, 106, 500, "Запишите встречу или импортируйте аудио из меню Tape.", 1)
+        return
+    }
+    if a.offset >= n { a.offset = 0 }
+    let end = std.num.min(a.offset+meeting_rows(), n)
+    let rows = (end-a.offset).to_i32()
+    let scrolled = rows > 8
+    group_box(238, 62, 500, 38 + if scrolled { 376 } else { rows*44 })
+    text_at(252, 71, 104, "Дата", 1)
+    text_at(364, 71, 150, "Встреча", 1)
+    line(238, 100, 500)
+    if n > meeting_rows() {
+        text_at(530, 71, 104, "${a.offset+1}–$end из $n", 1)
+        icon_button(97, 654, 65, "Более новые", "chevron.left")
+        icon_button(98, 692, 65, "Более старые", "chevron.right")
+        Desktop.enable(97, a.offset > 0, "")
+        Desktop.enable(98, end < n, "")
+    }
+    let x: i32 = if scrolled { 0 } else { 238 }
+    let top: i32 = if scrolled { 0 } else { 100 }
+    if scrolled { Desktop.scroll(156, 238, 101, 499, 374, rows*44) }
+    for i in a.offset..end {
+        let row = (i-a.offset).to_i32()
+        let y = top + row*44
+        let id = 4000 + row*MEETING_ACTIONS
+        let item = list[i]
+        let name = meeting_name(item.dir, item.meeting)
+        a.shown.push(item.dir.clone())
+        if row > 0 { line(x+14, y, 472) }
+        // The date and the name open the card.
+        button(id+5, x+14, y+6, 106, meeting_time(item.meeting, "%d.%m.%y %H:%M"), 31, "dim")
+        button(id+4, x+126, y+6, 212, name, 31)
+        let state = cells(a, item.dir, item.meeting)
+        for k in 0..3 {
+            let c = state[k]
+            button(id+k.to_i32(), x+346+36*k.to_i32(), y+6, 32, c.tip, c.kind, MEETING_GLYPHS[k])
+            if !c.on { Desktop.enable(id+k.to_i32(), false, c.tip) }
+        }
+        icon_button(id+3, x+454, y+6, "Открыть папку встречи", "folder")
+    }
+    if scrolled { Desktop.group(0, false) }
+}
+
+// Drafts, invited people and previews belong to one meeting.
+priv fn select_meeting(mut a: App, dir: str) needs { Desktop } {
+    if a.dir == dir { return }
+    close_player(mut a)
+    reset_meeting(mut a)
+    a.dir = dir.clone()
+}
+
+// The calendar event is already chosen. Offer its people without a new search.
+priv fn invited(mut a: App, m: tape.library.Meeting) needs { Desktop } {
+    if a.demo || !a.people.is_empty() || m.calendar_event.is_empty() || Desktop.permission(3, false) != 1 { return }
+    for e in calendar_events(m.start_unix) ?? [] {
+        if e.id == m.calendar_event && e.start - EARLY <= m.start_unix && m.start_unix < e.end { a.people = e.participants.clone() }
+    }
+}
+
+priv fn meetings_action(mut a: App, id: i32) needs { Machine } {
+    if id == 97 { if a.offset >= meeting_rows() { a.offset -= meeting_rows() }; return }
+    if id == 98 { a.offset += meeting_rows(); return }
+    let row = ((id-4000) / MEETING_ACTIONS).to_u64()
+    if row >= a.shown.len() { return }
+    let dir = a.shown[row].clone()
+    let _ = meeting_action(mut a, dir, (id-4000) % MEETING_ACTIONS)
+}
+
+// The table and the menu offer the same actions. True when the next step is a
+// page of the settings window.
+priv fn meeting_action(mut a: App, dir: str, part: i32) -> bool needs { Machine } {
+    let .Ok(m) = try tape.library.read(dir) else { a.hint = "Папка этой встречи удалена или перемещена."; return false }
+    let place = a.offset
+    if part == 3 { Desktop.open(dir); return false }
+    if part == 0 && !m.transcript_file.is_empty() && !(stage_of(a, dir) is .Encoding | .Recognition) {
+        Desktop.open(std.path.join_in(std.path.host_flavor(), dir, m.transcript_file))
+        return false
+    }
+    if part == 2 && !m.summary_file.is_empty() && stage_of(a, dir) != .Summary {
+        Desktop.open(std.path.join_in(std.path.host_flavor(), dir, m.summary_file))
+        return false
+    }
+    if (part == 0 || part == 2) && locked(a, dir) { a.hint = LOCKED; return false }
+    if part == 0 && interrupted_meeting(m) &&
+        !Desktop.confirm("Восстановить запись?", "$dir\n\nУбедитесь, что запись уже не идёт.", "Восстановить") { return false }
+    select_meeting(mut a, dir)
+    match part {
+        0 => { pipeline(mut a, if interrupted_meeting(m) { .Encoding } else { .Recognition }, ""); a.offset = place }
+        2 => {
+            if a.prefs.ai.model.is_empty() { a.page = 22; a.offset = 0; return true }
+            pipeline(mut a, .Summary, "")
+            a.offset = place
+        }
+        1 => { invited(mut a, m); a.offset = 0; a.page = 26 }
+        _ => { a.offset = 0; a.page = 24 }
+    }
+    part != 0 && part != 2
+}

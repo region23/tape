@@ -83,13 +83,22 @@ XML
 echo '1 24 "utf8.manifest"' > utf8.rc
 "$windres" utf8.rc -O coff -o utf8.o
 # Avoid a console flashing on each subprocess. The parent supplies pipes.
+"$project/scripts/echo.sh" "$cache/echo"
+# The archive has no import library for ONNX Runtime. One function is enough.
+printf 'LIBRARY onnxruntime.dll\nEXPORTS\nOrtGetApiBase\n' > onnxruntime.def
+"$bin/llvm-dlltool" -m i386:x86-64 -d onnxruntime.def -l libonnxruntime.a
 "$cc" -O2 -Wall -Wextra -Werror -static -s -mwindows -I"$cache/include" \
-    "$project/native/speech_asr.c" utf8.o libtinyasr.a \
+    -isystem "$cache/echo/onnxruntime/include/onnxruntime/core/session" \
+    "$project/native/speech_asr.c" "$project/native/speech_echo.c" utf8.o libtinyasr.a libonnxruntime.a -Wl,--gc-sections \
     -lkernel32 -lntdll -luserenv -lws2_32 -ldbghelp -lunwind -o tape-asr.exe
 "$cc" -O2 -Wall -Wextra -Werror -static -s -mwindows -I"$sherpa/include" \
     "$project/native/speech_speakers.c" utf8.o "$sherpa/lib/sherpa-onnx-c-api.lib" -o tape-speakers.exe
 cp -p tape-asr.exe tape-speakers.exe "$sherpa"/lib/*.dll "$out/"
 cp -p "$cache/LICENSE" "$out/TinyASR-LICENSE"
+cp -p "$cache/echo/FastAEC/NOTICE" "$out/FastAEC-NOTICE"
+cp -p "$cache/LICENSE" "$out/Apache-2.0-LICENSE"
+cp -p "$cache/echo/FastAEC/fastaec/models/fastaec_16k.onnx" "$out/echo.onnx"
+rm -f "$out/echo.gguf" "$out/ggml-LICENSE" "$out/LocalVQE-LICENSE"
 for file in Pyannote-LICENSE en-ru-uk.tzf silero_vad.onnx segment.onnx speaker.onnx; do
     cp -p "$project/.speech/$file" "$out/"
 done

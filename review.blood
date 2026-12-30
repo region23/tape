@@ -1,106 +1,162 @@
 namespace tape
 
-priv fn meeting_page(a: App) needs { Desktop, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
-    sidebar(a, "Последняя запись")
-    icon_button(86, 706, 19, "Выбрать другую папку с записью Tape…", "folder.badge.plus")
-    if a.dir.is_empty() {
-        text_at(238, 74, 500, "В этой папке пока нет встреч", 2)
-        text_at(238, 106, 500, "Запишите встречу или импортируйте аудио из меню Tape.", 1)
-        return
+// One step of the way from the sound to the notes. The mark is green when the
+// step is done, blue while it runs and grey when nothing has been done yet.
+priv struct Step {
+    glyph: str
+    name: str
+    detail: str
+    look: str = "gray"
+    id: i32 = 0
+    label: str = ""
+    again: i32 = 0 // Small button beside the main one.
+    again_glyph: str = "arrow.clockwise"
+    tip: str = ""
+}
+
+priv fn meeting_steps(a: App, m: tape.library.Meeting) -> Vec<Step> {
+    let step = stage_of(a, a.dir)
+    let busy = step != .Idle
+    let text = !m.transcript_file.is_empty()
+    let broken = interrupted_meeting(m)
+    let sound = if step == .Encoding { Step { glyph: "waveform", name: "Звук", detail: "Сохраняем…", look: "blue" } }
+        else if broken { Step { glyph: "waveform", name: "Звук", detail: "Запись прервана", look: "orange", id: 61, label: "Восстановить…" } }
+        else { Step { glyph: "waveform", name: "Звук", detail: "", look: "green", id: 166 } }
+    let transcript = Step { glyph: "doc.text", name: "Расшифровка", detail: "Ещё не готова" }
+    if step == .Recognition { transcript.look = "blue"; transcript.detail = "Распознаём речь…" }
+    else if text {
+        transcript.look = "green"
+        transcript.detail = "Готова"
+        transcript.id = 89
+        transcript.label = "Открыть"
+        transcript.again = 61
+        transcript.tip = "Распознать заново"
+    } else if !broken && !busy {
+        if m.status == "no_speech" { transcript.detail = "Речь не найдена" }
+        if m.status == "stt_failed" { transcript.look = "orange"; transcript.detail = "Не получилась" }
+        transcript.id = 61
+        transcript.label = "Распознать"
     }
+    let (named, all) = voices(m.speakers)
+    let speakers = Step { glyph: "person.2", name: "Спикеры", detail: "Появятся после расшифровки" }
+    if all > 0 {
+        speakers.detail = if named == all { "Все подтверждены · $all" } else if named == 0 { "Ещё не названы · $all" } else { "Подтверждено $named из $all" }
+        if named == all { speakers.look = "green" }
+        speakers.id = 68
+        speakers.label = if named == 0 { "Назвать…" } else { "Изменить…" }
+    }
+    let notes = Step { glyph: "list.clipboard", name: "Итоги", detail: "Появятся после расшифровки" }
+    if step == .Summary { notes.look = "blue"; notes.detail = "Готовим…" }
+    else if !m.summary_file.is_empty() {
+        notes.look = "green"
+        notes.detail = "Готовы"
+        notes.id = 90
+        notes.label = "Открыть"
+        if !a.prefs.ai.model.is_empty() { notes.again = 62; notes.tip = "Подвести заново" }
+    } else if text && a.prefs.ai.model.is_empty() {
+        notes.detail = "Модель не выбрана"
+        notes.id = 69
+        notes.label = "Выбрать…"
+    } else if text {
+        notes.detail = if awaits_names(a, m) { "Ждут имён спикеров" } else { "Ещё не готовы" }
+        if m.status == "summary_failed" { notes.look = "orange"; notes.detail = "Не получились" }
+        notes.id = 62
+        notes.label = "Подвести"
+    }
+    let steps = [sound, transcript, speakers, notes]
+    if !(std.os.target() is .Windows) && m.source == "capture" {
+        let event = Step { glyph: "calendar", name: "Календарь", detail: "Событие не выбрано", id: 64, label: "Найти…" }
+        if !m.calendar_event.is_empty() {
+            event.look = "green"
+            event.detail = if m.title.is_empty() { "Событие выбрано" } else { m.title.clone() }
+            event.label = "Сменить…"
+            event.again = 65
+            event.again_glyph = "xmark"
+            event.tip = "Убрать связь с календарём"
+        }
+        steps.push(event)
+    }
+    steps
+}
+
+priv fn meeting_page(a: App) needs { Desktop, std.sys.Fs } fails { std.sys.IoError } {
     let m = tape.library.read(a.dir)?
-    let date = if (try std.time.parse_rfc3339(m.start)) is .Ok(t) {
-        std.time.format_civil(std.time.at_offset(t, m.offset_seconds), "%d.%m.%Y в %H:%M")
-    } else { "Дата неизвестна" }
-    let source = if m.source == "import" { "Импорт" } else if m.source == "synthetic" { "Тест записи" } else { "Встреча" }
-    text_at(238, 74, 456, "$date   ·   ${timer(m.frames)}   ·   $source", 2)
-    text_at(238, 101, 456, short_path(a.dir), 1)
-    icon_button(60, 706, 82, "Открыть папку этой записи", "folder")
-    let title = m.title.clone()
-    if title.is_empty() && !m.summary_file.is_empty() {
-        let path = std.path.join_in(std.path.host_flavor(), a.dir, m.summary_file)
-        if (try std.sys.Fs.read_regular_bounded_nofollow(path, 8388608)) is .Ok(bytes) {
-            let summary = bytes.to_str() ?? ""
-            for row in summary.lines() {
-                if !row.trim().is_empty() {
-                    let t = row.replace("#", "").trim()
-                    title = t[..t.floor_char_boundary(std.num.min(110, t.len()))].clone()
-                    break
-                }
-            }
-        }
-    }
-    if a.events.len() == 1 && m.calendar_event.is_empty() && m.title.is_empty() { title = a.events[0].title.clone() }
-    text_at(238, 143, 82, "Название")
-    input(130, 330, 138, 276, "Короткое название", title)
-    button(63, 618, 137, 120, "Сохранить", 6)
-    let transcribed = !m.transcript_file.is_empty()
-    // Results first, repeated processing below them.
-    let d: i32 = if transcribed { 42 } else { 0 }
-    if transcribed {
-        button(89, 238, 185, 244, "Открыть расшифровку", 4, "doc.text")
-        button(90, 494, 185, 244, "Открыть итоги", 4, "text.badge.checkmark")
-        if m.summary_file.is_empty() { Desktop.enable(90, false, "Итогов пока нет") }
-    }
-    button(61, 238, 185+d, 244, if transcribed { "Распознать снова" } else { "Распознать речь" })
-    if a.prefs.ai.model.is_empty() {
-        button(69, 494, 185+d, 244, "Настроить итоги…")
-    } else if transcribed {
-        button(62, 494, 185+d, 244, if m.summary_file.is_empty() { "Подвести итоги" } else { "Повторить итоги" })
-    }
-    line(238, 234+d, 500)
-    if (std.os.target() is .Windows || m.source != "capture") && !(a.demo && !a.events.is_empty()) {
-        text_at(238, 254+d, 300, "Спикеры", 2)
-        if m.speakers.is_empty() {
-            text_at(238, 286+d, 500, "Нет распознанных голосов.", 1)
-        } else {
-            text_at(238, 286+d, 300, "Голосов в расшифровке · ${m.speakers.len()}", 1)
-            button(68, 558, 266+d, 180, "Имена спикеров…")
-        }
-        lock_buttons(a)
-        return
-    }
-    text_at(238, 256+d, 150, "Календарь", 2)
-    button(64, 407, 250+d, 150, "Найти встречу")
-    if !a.events.is_empty() || !m.calendar_event.is_empty() {
-        button(65, 569, 250+d, 169, "Не из календаря")
-    }
-    if a.events.is_empty() {
-        let detail = if m.calendar_event.is_empty() {
-            "Поиск покажет события на момент начала записи. Выберите встречу, чтобы увидеть имена приглашённых в разделе «Спикеры»."
-        } else { "Запись связана с событием. Чтобы обновить список приглашённых, снова найдите и выберите встречу." }
-        text_at(238, 294+d, 500, detail, 1, 58)
+    if !a.events.is_empty() { events_page(a, m); return }
+    let name = meeting_name(a.dir, m)
+    sidebar(a, if a.renaming { "" } else { name }, 99, 76)
+    if a.renaming {
+        input(130, 272, 21, 380, "Название встречи", tape.library.title(a.dir, m)?)
+        button(63, 662, 20, 32, "Сохранить название", 24, "checkmark")
+        icon_button(173, 706, 20, "Отмена", "xmark")
+        Desktop.focus(130, 63, 173)
     } else {
-        for i in a.offset..std.num.min(a.offset+EVENT_ROWS, a.events.len()) {
-            let e = a.events[i]
-            let t = std.time.Timestamp { ns: e.start * 1000000000 }
-            let time = std.time.format_civil(std.time.at_offset(t, m.offset_seconds), "%H:%M")
-            let row = (i-a.offset).to_i32()
-            let glyph = if e.id == m.calendar_event { "checkmark.circle.fill" } else { "calendar" }
-            button(2000 + row, 238, 288+d + 36*row, 500, "$time   ${e.title}", 7, glyph)
-        }
-        if a.offset > 0 { icon_button(66, 238, 446, "Предыдущие события", "chevron.left") }
-        if a.offset + EVENT_ROWS < a.events.len() { icon_button(67, 280, 446, "Следующие события", "chevron.right") }
+        icon_button(171, 668, 20, "Переименовать", "pencil")
+        icon_button(60, 706, 20, "Открыть папку встречи", "folder")
     }
-    if !m.speakers.is_empty() { button(68, 558, 446, 180, "Имена спикеров…") }
+    let source = if m.source == "import" { "импорт" } else if m.source == "synthetic" { "тест записи" } else { "запись звонка" }
+    text_at(272, 56, 420, "${meeting_time(m, "%d.%m.%Y в %H:%M")} · $source", 1)
+    let steps = meeting_steps(a, m)
+    group_box(238, 96, 500, steps.len().to_i32()*62)
+    let next = true // Only the nearest unfinished step is blue.
+    for i in 0..steps.len() {
+        let s = steps[i]
+        let y = 96 + i.to_i32()*62
+        if i > 0 { line(294, y, 430) }
+        Desktop.control(29, 0, 252, y+16, 30, 30, "", "${s.look} ${s.glyph}")
+        text_at(296, y+11, if s.id == 166 { 44 } else { 240 }, s.name)
+        if s.id == 166 { player_row(a, m, y); continue }
+        text_at(296, y+32, 260, s.detail, 1)
+        if s.again > 0 { icon_button(s.again, 566, y+15, s.tip, s.again_glyph) }
+        let first = next && s.id > 0 && s.look != "green" && s.id != 64
+        if s.id > 0 { button(s.id, 604, y+15, 120, s.label, if first { 6 } else { 4 }) }
+        if first || s.look == "blue" { next = false }
+    }
     lock_buttons(a)
 }
 
-priv const EVENT_ROWS: u64 = 3
+// Several meetings may overlap in the calendar. The question takes the page.
+priv fn events_page(a: App, m: tape.library.Meeting) needs { Desktop, std.sys.Fs } {
+    sidebar(a, "Какая это встреча?", 170)
+    text_at(272, 56, 466, "${meeting_name(a.dir, m)} · ${meeting_time(m, "%d.%m.%Y в %H:%M")}", 1)
+    let end = std.num.min(a.offset+EVENT_ROWS, a.events.len())
+    let rows = (end-a.offset).to_i32()
+    group_box(238, 96, 500, rows*46)
+    for i in a.offset..end {
+        let e = a.events[i]
+        let t = std.time.Timestamp { ns: e.start * 1000000000 }
+        let time = std.time.format_civil(std.time.at_offset(t, m.offset_seconds), "%H:%M")
+        let row = (i-a.offset).to_i32()
+        let y = 96 + 46*row
+        if row > 0 { line(252, y, 472) }
+        button(2000 + row, 243, y+7, 490, "$time   ${e.title}", 7, if e.id == m.calendar_event { "checkmark.circle.fill" } else { "calendar" })
+    }
+    let y = 108 + rows*46
+    text_at(238, y, 500, "Из события Tape возьмёт название и имена приглашённых.", 1)
+    button(65, 238, y+34, 180, "Не из календаря")
+    if a.events.len() > EVENT_ROWS {
+        icon_button(66, 668, y+34, "Предыдущие события", "chevron.left")
+        icon_button(67, 706, y+34, "Следующие события", "chevron.right")
+        Desktop.enable(66, a.offset > 0, "")
+        Desktop.enable(67, end < a.events.len(), "")
+    }
+    lock_buttons(a)
+}
+
+priv const EVENT_ROWS: u64 = 5
 priv const LOCKED: str = "Встреча обрабатывается. Дождитесь завершения."
 
 priv fn lock_buttons(a: App) needs { Desktop } {
     if !locked(a, a.dir) { return }
-    for id in [61i32, 62, 63, 64, 65, 68, 2000, 2001, 2002] { Desktop.enable(id, false, LOCKED) }
+    for id in [61i32, 62, 63, 64, 65, 68, 171, 2000, 2001, 2002, 2003, 2004] { Desktop.enable(id, false, LOCKED) }
 }
 
-priv fn speakers_page(a: App) needs { Desktop, std.sys.Fs } fails { std.sys.IoError } {
-    sidebar(a, "Спикеры")
+// One voice of one meeting. The names are chosen here, the profiles are shared.
+priv fn voice_page(a: App) needs { Desktop, std.sys.Fs } fails { std.sys.IoError } {
+    let m = tape.library.read(a.dir)?
+    sidebar(a, "Голос", 68)
     let profiles = tape.profiles.list(a.home)?
-    if !a.dir.is_empty() {
-        let m = tape.library.read(a.dir)?
+    {
         if a.speaker < m.speakers.len() {
-            button(68, 238, 248, 180, "Все голоса…", 7, "person.2")
             let s = m.speakers[a.speaker]
             let caption = s.label.replace("Speaker ", "Спикер ")
             text_at(238, 80, 320, "$caption   ·   ${a.speaker+1} из ${m.speakers.len()}", 2)
@@ -126,33 +182,43 @@ priv fn speakers_page(a: App) needs { Desktop, std.sys.Fs } fails { std.sys.IoEr
                 }
             } else { text_at(238, 124, 500, "Голоса не удалось разделить. Этим репликам нельзя назначить имя.", 1, 44) }
         } else { text_at(238, 80, 500, "Для этой записи пока нет распознанных голосов.") }
-    } else { text_at(238, 80, 500, "Здесь появятся спикеры после распознавания первой встречи.") }
-    line(238, 284, 500)
-    text_at(238, 294, 500, "Локальные профили", 2)
-    if profiles.is_empty() {
-        text_at(238, 321, 500, "Пока нет сохранённых голосов.")
-    } else if !a.profile_edit.is_empty() {
-        input(142, 238, 328, 412, "Имя профиля", a.profile_edit)
-        icon_button(78, 660, 327, "Отмена", "xmark")
-        button(77, 706, 327, 32, "Сохранить имя", 24, "checkmark")
-    } else {
-        input(141, 238, 328, 412, "Выберите профиль", "", 12)
-        for name in profiles { Desktop.set(141, name, true) }
-        icon_button(76, 660, 327, "Изменить имя профиля", "pencil")
-        icon_button(75, 706, 327, "Удалить профиль…", "trash")
     }
-    text_at(238, 368, 500, "Для сохранения голоса прослушайте реплику, подтвердите имя и получите согласие спикера. Совпадение голосов — только подсказка.", 1, 57)
-    text_at(238, 435, 500, "Профили хранятся на этом устройстве без шифрования.", 1)
+    text_at(238, 260, 500, "Для сохранения голоса прослушайте реплику, подтвердите имя и получите согласие спикера. Совпадение голосов — только подсказка.", 1, 57)
+}
+
+// Profiles remembered with consent serve every meeting.
+priv fn profiles_page(a: App) needs { Desktop, std.sys.Fs } fails { std.sys.IoError } {
+    sidebar(a, "Голоса")
+    let profiles = tape.profiles.list(a.home)?
+    text_at(238, 74, 500, "Общая база для всех встреч", 2)
+    if profiles.is_empty() {
+        text_at(238, 112, 500, "Пока нет сохранённых голосов.")
+    } else if !a.profile_edit.is_empty() {
+        input(142, 238, 112, 412, "Имя профиля", a.profile_edit)
+        icon_button(78, 660, 111, "Отмена", "xmark")
+        button(77, 706, 111, 32, "Сохранить имя", 24, "checkmark")
+    } else {
+        input(141, 238, 112, 412, "Выберите профиль", "", 12)
+        for name in profiles { Desktop.set(141, name, true) }
+        icon_button(76, 660, 111, "Изменить имя профиля", "pencil")
+        icon_button(75, 706, 111, "Удалить профиль…", "trash")
+    }
+    text_at(238, 163, 500, "Tape предлагает эти имена, когда слышит похожий голос. Чтобы добавить голос, откройте спикеров нужной встречи и нажмите на значок человека рядом с именем.", 1, 57)
+    text_at(238, 232, 500, "Профили хранятся на этом устройстве без шифрования.", 1)
+}
+
+priv fn calendar_events(start: i64) -> Option<Vec<Event>> needs { Desktop } {
+    let data = Vec.filled<u8>(1048576,0)
+    let n = Desktop.events(start, mut data.items.slice_mut(0,1048576))
+    let body = std.text.from_utf8_slice(data.view_of()[..n]) ?? ""
+    (try std.json.decode<Vec<Event>>(body)).ok()
 }
 
 priv fn find_events(mut a: App) needs { Desktop, std.sys.Fs } fails { std.sys.IoError } {
     let m = tape.library.read(a.dir)?
     if a.demo || m.source != "capture" { a.hint = "Календарь доступен только для записи встречи."; return }
     if Desktop.permission(3, false) != 1 { a.hint = "Запросите разрешение в разделе «Приватность»."; return }
-    let data = Vec.filled<u8>(1048576,0)
-    let n = Desktop.events(m.start_unix, mut data.items.slice_mut(0,1048576))
-    let body = std.text.from_utf8_slice(data.view_of()[..n]) ?? ""
-    let .Ok(events) = try std.json.decode<Vec<Event>>(body) else { a.hint = "Не удалось получить события."; return }
+    let .Some(events) = calendar_events(m.start_unix) else { a.hint = "Не удалось получить события."; return }
     a.events = overlaps(events, m.start_unix, a.origin)
     a.offset = 0
     a.hint = if a.events.is_empty() { "Нет событий на это время." } else if a.events.len() == 1 { "Проверьте предложенное событие и нажмите на него для привязки." } else { "Выберите событие или укажите, что встречи нет в календаре." }
@@ -170,6 +236,7 @@ priv fn review_action(mut a: App, id: i32) needs { Machine } fails { std.sys.IoE
         let _ = Desktop.preview("",0,0)
         reset_meeting(mut a)
         a.dir = path
+        a.page = 24
         return
     }
     if id == 76 {
@@ -201,7 +268,9 @@ priv fn review_action(mut a: App, id: i32) needs { Machine } fails { std.sys.IoE
         return
     }
     if a.dir.is_empty() { return }
-    if (id >= 61 && id <= 65 || id >= 71 && id <= 74 || id >= 2000) && locked(a, a.dir) { a.hint = LOCKED; return }
+    if (id >= 61 && id <= 65 || id >= 71 && id <= 74 || id >= 2000 || id == 171) && locked(a, a.dir) { a.hint = LOCKED; return }
+    // Windows cannot rename the folder of an open file.
+    if std.os.target() is .Windows && (id == 63 || id == 65 || id >= 2000) { close_player(mut a) }
     let m = tape.library.read(a.dir)?
     match id {
         89 | 90 => {
@@ -209,36 +278,46 @@ priv fn review_action(mut a: App, id: i32) needs { Machine } fails { std.sys.IoE
             if !name.is_empty() { Desktop.open(std.path.join_in(std.path.host_flavor(), a.dir, name)) }
         }
         60 => Desktop.open(a.dir)
+        166 | 176 | 177 => player_action(mut a, id, m)
+        170 => { a.events.clear(); a.offset = 0 }
+        171 => a.renaming = true
+        173 => a.renaming = false
         61 => {
+            if interrupted_meeting(m) {
+                if a.demo || Desktop.confirm("Восстановить запись?", "${a.dir}\n\nУбедитесь, что запись уже не идёт.", "Восстановить") { pipeline(mut a, .Encoding, "") }
+                return
+            }
             a.speaker = 0
             a.excerpt = 0
             pipeline(mut a, .Recognition, "")
         }
         62 => pipeline(mut a, .Summary, "")
-        63 => { tape.library.link_event(a.dir, m.calendar_event, field(130))?; a.dir = tape.library.rename_meeting(a.dir)?; a.hint = "Название сохранено." }
+        63 => { tape.library.link_event(a.dir, m.calendar_event, field(130))?; moved(mut a, tape.library.rename_meeting(a.dir)?); a.renaming = false; recall(mut a); a.hint = "Название сохранено." }
         64 => find_events(mut a)?
         65 => {
-            if !m.calendar_event.is_empty() { tape.library.link_event(a.dir, "", "")?; a.dir = tape.library.rename_meeting(a.dir)? }
-            if !m.speakers.is_empty() { a.page = 26 }
+            if !m.calendar_event.is_empty() { tape.library.link_event(a.dir, "", "")?; moved(mut a, tape.library.rename_meeting(a.dir)?) }
+            if awaits_names(a, m) { a.page = 26 }
             a.people.clear()
             a.events.clear()
-            a.hint = "Связь с календарём удалена."
+            a.hint = "Встреча не связана с календарём."
         }
         66 => { if a.offset >= EVENT_ROWS { a.offset -= EVENT_ROWS } }
         67 => { if a.offset+EVENT_ROWS < a.events.len() { a.offset += EVENT_ROWS } }
-        68 => { a.offset = 0; a.page = 26 }
+        68 => { invited(mut a, m); a.offset = 0; a.page = 26 }
         69 => { a.offset = 0; a.page = 22 }
         70 => { if !m.speakers.is_empty() { a.speaker = (a.speaker+1) % m.speakers.len(); a.excerpt = 0 } }
         _ => {
-            if id >= 2000 && id < 2003 {
+            if id >= 2000 && id < 2005 {
                 let i = a.offset + (id-2000).to_u64()
                 if i < a.events.len() {
                     let e = a.events[i]
                     tape.library.link_event(a.dir, e.id, e.title)?
                     a.people = e.participants.clone()
-                    a.dir = tape.library.rename_meeting(a.dir)?
+                    moved(mut a, tape.library.rename_meeting(a.dir)?)
+                    a.events.clear()
+                    a.offset = 0
                     if !m.speakers.is_empty() { a.page = 26 }
-                    a.hint = "Событие выбрано. Имена нужно подтвердить отдельно."
+                    a.hint = "Событие выбрано. Имена приглашённых есть в списках."
                 }
             } else if id >= 71 && id <= 74 && a.speaker < m.speakers.len() {
                 voice_action(mut a, m.speakers[a.speaker], id)?

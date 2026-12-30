@@ -16,7 +16,7 @@
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>Для записи вашей дорожки во время встречи по вашей команде.</string>
     <key>NSAudioCaptureUsageDescription</key><string>Для записи звука выбранного приложения на отдельную дорожку встречи.</string>
-    <key>NSAppleEventsUsageDescription</key><string>Чтобы по адресам открытых вкладок узнать звонок на сайте из вашего списка. Адреса не сохраняются.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Чтобы по адресам открытых вкладок узнавать встречи и замечать их конец. Адреса не сохраняются.</string>
     <key>NSCalendarsFullAccessUsageDescription</key><string>Чтобы по вашему запросу предложить совпадающие встречи и имена участников.</string>
     <key>NSCalendarsUsageDescription</key><string>Чтобы найти встречи на момент начала записи по вашему запросу.</string>
     <key>NSDocumentsFolderUsageDescription</key><string>Чтобы сохранять аудио и текст встреч в выбранной вами папке.</string>

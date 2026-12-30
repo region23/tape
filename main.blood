@@ -46,32 +46,58 @@ priv fn voice_consent(prefs: Settings) -> str {
     "\n\nВключено сравнение с локальными голосовыми профилями. Подтвердите, что все участники отдельно согласились на сравнение голосов."
 }
 
-priv fn start_capture(mut a: App, live: bool, bundle: str = "", site: str = "") needs { Machine } fails { std.sys.IoError } {
-    let bundle_id = if bundle.is_empty() { a.prefs.selected_app.clone() } else { bundle.clone() }
+// The call that is going on now, then the chosen application. With neither, ask
+// here: a jump to the settings looks as if the button does nothing.
+priv fn recording_target(mut a: App) -> Option<Use> needs { Machine } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) {
+        // A refused call is still held there, and it may be the one wanted now.
+        let held = a.call.gate.clone()
+        a.call.gate = Gate {}
+        let found = find_call(mut a, scan(a.prefs.sources) ?? [], std.sys.Clock.now() / 1000000)
+        a.call.gate = held
+        if found is .Some(u) && (weight(u) > 2 || a.prefs.selected_app.is_empty()) { return found }
+    }
+    if a.prefs.selected_app.is_empty() {
+        if !Desktop.confirm("Какое приложение записать?",
+            "Tape не видит идущего звонка. Выберите приложение, в котором проходит встреча. Если она в браузере, выберите браузер.", "Выбрать…") { return .None }
+        let app = field(-3)
+        if app.is_empty() { return .None }
+        a.prefs.selected_app = app
+        persist_settings(a)?
+    }
+    .Some(Use { bundle: a.prefs.selected_app.clone() })
+}
+
+priv fn start_capture(mut a: App, live: bool, bundle: str = "", page: str = "") needs { Machine } fails { std.sys.IoError } {
+    let bundle_id = bundle.clone()
+    let site = page.clone()
+    a.awaiting = false
     if live {
         if a.demo { return }
-        if bundle_id.is_empty() {
-            a.hint = "Сначала выберите приложение, звук которого нужно записать."
-            settings_page(mut a, 21)?
-            return
-        }
-        if Desktop.permission(1, false) != 1 || Desktop.permission(2, false) != 1 {
-            a.hint = "Нужны разрешения на микрофон и аудио приложения. После выдачи повторите запуск."
+        if !permitted() {
+            a.awaiting = true
+            a.hint = ""
             settings_page(mut a, 23)?
             return
         }
         Desktop.show(-1)
+        if bundle_id.is_empty() {
+            let .Some(target) = recording_target(mut a)? else { return }
+            bundle_id = target.bundle.clone()
+            if target.site is .Some(s) { site = s.identity.clone() }
+        }
         if !Desktop.confirm("Записать микрофон и весь звук приложения?",
             "${app_name(bundle_id)}${if site.is_empty() { "" } else { " · $site" }}\n\nБудут слышны все звонки, вкладки и уведомления этого приложения. Закройте лишнее. Микрофон пишется, даже если он выключен в самом звонке. Подтвердите, что участники предупреждены и согласны.${voice_consent(a.prefs)}", "Согласен, записать") { return }
-        if !bundle.is_empty() && !still_calling(bundle) { a.hint = "Звонок завершён или изменился."; return }
+        if !bundle.is_empty() && !still_calling(a, bundle) { a.hint = "Звонок завершён или изменился."; return }
         if Desktop.capture_start(bundle_id) != 1 {
-            failed(mut a, "Запустите один экземпляр выбранного приложения и проверьте микрофон.")
+            failed(mut a, "Запустите выбранное приложение и проверьте доступ к микрофону.")
             return
         }
     }
     Desktop.show(-2)
-    let _ = Desktop.preview("", 0, 0)
+    close_player(mut a)
     a.live = live
+    a.app = bundle_id.clone()
     a.frames = 0
     a.at = std.sys.Clock.now()
     reset_meeting(mut a)
@@ -89,6 +115,12 @@ priv fn tick(mut a: App) needs { Machine } fails { std.sys.IoError } {
         let mic = Vec.filled<u8>(size, 0)
         let remote = Vec.filled<u8>(size, 0)
         let n = Desktop.capture_read(mut mic.items.slice_mut(0, size), mut remote.items.slice_mut(0, size))
+        if n == -2 {
+            a.live = false
+            finish(mut a)?
+            Desktop.alert("Приложение закрыто. Запись остановлена.")
+            return
+        }
         if n < 0 {
             interrupted(mut a, "Захват звука прервался.")
             return
@@ -116,6 +148,14 @@ priv fn tick(mut a: App) needs { Machine } fails { std.sys.IoError } {
         }
         meter_packet(mut a.meters, pcm)
         a.at += count * 62500
+    }
+    if a.live && a.meters.still >= FORGOTTEN {
+        a.frames += count
+        Desktop.capture_stop()
+        a.live = false
+        finish(mut a)?
+        Desktop.alert("15 минут тишины. Запись остановлена, встреча обрабатывается.")
+        return
     }
     let redraw = !Desktop.reduce() || a.frames / 16000 != (a.frames + count) / 16000
     a.frames += count
@@ -145,14 +185,23 @@ priv fn pump(mut a: App) needs { Desktop } {
 // One stream can stop while the other keeps going, e.g. after a headset
 // switch. Record on, mark that track in the menu and warn once.
 priv fn track_loss(mut a: App, mask: i32) needs { Desktop, std.sys.Clock } {
-    if mask == 0 { a.lost_since = 0 }
+    let lost = mask & 3
+    if lost == 0 { a.lost_since = 0 }
     else if a.lost_since == 0 { a.lost_since = std.sys.Clock.now() }
     if mask != a.missing { a.missing = mask; render_meters(a) }
-    if mask != 0 && !a.lost_told && std.sys.Clock.now() > a.lost_since + 7_000_000_000 {
+    if lost != 0 && !a.lost_told && std.sys.Clock.now() > a.lost_since + 7_000_000_000 {
         a.lost_told = true
         Desktop.alert(track_detail(a))
         if !a.demo { menu(a) }
     }
+}
+
+// Capture has stopped. The meeting goes on to processing.
+priv fn finish(mut a: App) needs { Machine } fails { std.sys.IoError } {
+    a.call.client = ""
+    if a.frames == 0 { set_phase(mut a, .Idle, ""); return }
+    tape.library.stop(a.dir)?
+    pipeline(mut a, .Encoding, "")
 }
 
 priv fn recording_action(mut a: App, action: i32) needs { Machine } fails { std.sys.IoError } {
@@ -163,7 +212,11 @@ priv fn recording_action(mut a: App, action: i32) needs { Machine } fails { std.
         before = a.frames
         tick(mut a)?
     }
-    if a.phase == .Error { return }
+    // The recording may have ended on its own meanwhile.
+    if !running(a) {
+        if action == -1 { a.quit = true }
+        return
+    }
     if action == 4 && active(a.phase) {
         let pause = a.phase == .Recording
         if a.live { Desktop.capture_pause(pause) }
@@ -184,15 +237,25 @@ priv fn recording_action(mut a: App, action: i32) needs { Machine } fails { std.
 priv fn handle(mut a: App, action: i32) needs { Machine } fails { std.sys.IoError } {
     let recording = running(a)
     if recording { recording_action(mut a, action)? }
-    if action == 1 { toggle_menu(a); return }
+    if action == 1 { if !Desktop.visible(0) { recall(mut a) }; toggle_menu(a); return }
     if action == 6 {
         std.sys.Fs.make_dir_all(a.prefs.root)?
         Desktop.open(a.prefs.root)
         Desktop.show(-1)
         return
     }
-    if action == 14 { a.stop_job = a.step != .Idle; return }
+    if action == 14 || action == 162 { a.stop_job = a.step != .Idle; return }
     if recording || action == 0 { return }
+    if action >= 5000 && action < 5003 {
+        let .Some(r) = a.recent else { return }
+        a.hint = ""
+        Desktop.show(-1)
+        // Speakers and the choice of a model need the window. Progress stays in the menu.
+        if meeting_action(mut a, r.dir.clone(), action-5000) { let page = a.page; settings_page(mut a, page)?; return }
+        if !a.hint.is_empty() { a.note = a.hint.clone() }
+        if a.step != .Idle || !a.hint.is_empty() { menu(a) }
+        return
+    }
     match action {
         -1 | 12 => a.quit = true
         11 => {
@@ -201,13 +264,7 @@ priv fn handle(mut a: App, action: i32) needs { Machine } fails { std.sys.IoErro
         }
         2 => start_capture(mut a, true)?
         3 => start_capture(mut a, false)?
-        7 => settings_page(mut a, 24)?
-        13 => {
-            Desktop.show(-1)
-            // The folder may have been renamed or deleted since.
-            if !std.sys.Fs.exists(a.result)? { a.result = outcome(tape.library.latest(a.prefs.root, false)?) }
-            if a.result.is_empty() { settings_page(mut a, 24)? } else { Desktop.open(a.result) }
-        }
+        7 => { a.hint = ""; settings_page(mut a, 28)? }
         8 => {
             Desktop.show(-1)
             let path = field(-1)
@@ -232,6 +289,7 @@ priv fn reset_meeting(mut a: App) {
     a.hint = ""
     a.offset = 0
     a.events.clear()
+    a.renaming = false
     a.people.clear()
     a.profile_edit = ""
     a.speaker = 0
@@ -250,7 +308,7 @@ priv fn launch() -> u8 needs { Machine } fails { std.sys.IoError } {
     let mode = args.get_cloned(0) ?? ""
     let demo = mode == "--smoke" || mode == "--smoke-llm"
     if !demo && !mode.is_empty() && mode != "--sources" {
-        std.sys.Stdio.eprintln("Tape [--sources | --smoke DIR | --smoke-llm DIR [MODEL PORT [RESERVE]]]")
+        std.sys.Stdio.eprintln("Tape [--sources | --smoke DIR | --smoke-llm DIR [MODEL PORT [CONTEXT]]]")
         return 2
     }
     let windows = std.os.target() is .Windows
@@ -267,7 +325,7 @@ priv fn launch() -> u8 needs { Machine } fails { std.sys.IoError } {
     defer std.sys.Fs.Lock.release(move instance)
     let damaged = ""
     let documents = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), base, "Documents"), "Tape")
-    let prefs = if demo { Settings { root: std.path.join_in(std.path.host_flavor(), home, "meetings"), sources: presets(), catalog: 2 } }
+    let prefs = if demo { Settings { root: std.path.join_in(std.path.host_flavor(), home, "meetings"), sources: presets(), catalog: 3 } }
         else { load_settings(std.path.join_in(std.path.host_flavor(), home, "settings.json"), documents, mut damaged)? }
     if mode == "--smoke-llm" {
         let port = std.num.parse_u64(args.get_cloned(3) ?? "19371") ?? 0
@@ -275,9 +333,9 @@ priv fn launch() -> u8 needs { Machine } fails { std.sys.IoError } {
         prefs.ai.base = "http://127.0.0.1:$port/v1"
         prefs.ai.model = args.get_cloned(2) ?? "tape-fixture"
         if args.get_cloned(4) is .Some(tokens) {
-            let reserve = std.num.parse_u64(tokens) ?? 0
-            if reserve == 0 || reserve >= prefs.ai.context { return 2 }
-            prefs.ai.reserve = reserve
+            let window = std.num.parse_u64(tokens) ?? 0
+            if window < 2048 { return 2 }
+            prefs.ai.window = window
         }
     }
     if Desktop.start() != 1 { return 1 }
@@ -298,6 +356,8 @@ priv fn launch() -> u8 needs { Machine } fails { std.sys.IoError } {
 priv fn ui_step(mut a: App) needs { Machine } {
     login_tick(mut a)
     privacy_tick(mut a)
+    player_tick(mut a) catch { e => fault(mut a, io_message(e)) }
+    if awaited(mut a) { start_capture(mut a, true) catch { e => fault(mut a, io_message(e)) } }
     call_tick(mut a) catch { e => fault(mut a, io_message(e)) }
     if !a.input_gap && a.live && a.phase is .Starting | .Recording {
         if std.sys.Clock.now() >= a.at + 2_500_000_000 {
@@ -307,7 +367,7 @@ priv fn ui_step(mut a: App) needs { Machine } {
         }
     }
     let delay: i32 = if a.phase is .Starting | .Recording { 65 }
-        else if a.page == 23 && Desktop.visible(1) { 100 }
+        else if a.playing || (a.page == 23 && Desktop.visible(1)) { 100 }
         else { 350 }
     let action = Desktop.poll(delay)
     handle(mut a, action) catch { e => fault(mut a, io_message(e)) }
@@ -316,7 +376,7 @@ priv fn ui_step(mut a: App) needs { Machine } {
 priv fn run_ui(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
     icon(.Idle, 0, status(a))
     if a.demo { return smoke(mut a)? }
-    a.result = outcome(tape.library.latest(a.prefs.root, false) ?? "")
+    recall(mut a)
     resume(mut a)
     if !a.hint.is_empty() || a.page == 21 {
         let hint = a.hint.clone()

@@ -1,82 +1,35 @@
-// Read-only macOS call evidence: Core Audio use by a signed client and, for
-// sites, the addresses of open browser tabs. Never ask for TCC here, and never
-// read page contents, window titles or messages.
+// Read-only macOS call evidence: which applications use the microphone and play
+// sound and, for sites, the addresses of open browser tabs. No sound is captured,
+// no TCC prompt is raised, no page contents, titles or messages are read.
 #import <AppKit/AppKit.h>
-#import <CoreAudio/CoreAudio.h>
-#import <Security/Security.h>
-#include <libproc.h>
+#include "processes.h"
 
-enum { Present = 1, Input = 2, Output = 4 };
-
-static NSString *team(NSString *bundle) {
-    return @{
-        @"ru.unlimitedtech.express.desktop": @"NUMFWSGG8Z",
-        @"ru.yandex.desktop.telemost": @"477EAT77S3",
-        @"ru.weteams.desktop": @"ZZ645F8B29",
-        @"com.google.Chrome": @"EQHXZ8M8AV",
-        @"ru.yandex.desktop.yandex-browser": @"477EAT77S3",
-    }[bundle];
+// Teams keeps this helper's streams open all day, with or without a call.
+static bool evidence(NSString *process) {
+    return [process caseInsensitiveCompare:@"com.microsoft.teams2.modulehost"] != NSOrderedSame;
 }
 
-static bool signed_client(pid_t pid, NSString *bundle) {
-    if (!team(bundle)) return false;
-    NSString *rule = [NSString stringWithFormat:
-        @"anchor apple generic and identifier \"%@\" and certificate leaf[subject.OU] = \"%@\"", bundle, team(bundle)];
-    SecCodeRef code = NULL;
-    SecRequirementRef requirement = NULL;
-    NSDictionary *attrs = [NSDictionary dictionaryWithObject:@(pid) forKey:(__bridge NSString *)kSecGuestAttributePid];
-    bool ok = SecCodeCopyGuestWithAttributes(NULL,(__bridge CFDictionaryRef)attrs,kSecCSDefaultFlags,&code) == errSecSuccess
-        && SecRequirementCreateWithString((__bridge CFStringRef)rule,kSecCSDefaultFlags,&requirement) == errSecSuccess
-        && SecCodeCheckValidity(code,kSecCSDefaultFlags,requirement) == errSecSuccess;
-    if (code) CFRelease(code);
-    if (requirement) CFRelease(requirement);
-    return ok;
-}
-
-// Chromium and Electron own input/output through a child audio process.
-static bool belongs_to(pid_t pid, pid_t owner) {
-    for (int i=0; i<5 && pid>1; i++) {
-        if (pid == owner) return true;
-        struct proc_bsdinfo info;
-        if (proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&info,sizeof info) != sizeof info) break;
-        pid = (pid_t)info.pbi_ppid;
-    }
-    return false;
-}
-
-static UInt32 property(AudioObjectID object, AudioObjectPropertySelector selector) {
-    AudioObjectPropertyAddress addr = {selector,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
-    UInt32 value = 0, size = sizeof value;
-    return AudioObjectGetPropertyData(object,&addr,0,NULL,&size,&value) == noErr ? value : 0;
-}
-
-static int audio_state(pid_t owner) {
-    AudioObjectPropertyAddress addr = {kAudioHardwarePropertyProcessObjectList,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
-    AudioObjectID ids[512];
-    UInt32 bytes = sizeof ids;
-    if (AudioObjectGetPropertyData(kAudioObjectSystemObject,&addr,0,NULL,&bytes,ids) != noErr) return 0;
-    int mask = 0;
-    for (unsigned i=0; i<bytes/sizeof(AudioObjectID); i++) {
-        if (!belongs_to((pid_t)property(ids[i],kAudioProcessPropertyPID),owner)) continue;
-        if (property(ids[i],kAudioProcessPropertyIsRunningInput)) mask |= Input;
-        if (property(ids[i],kAudioProcessPropertyIsRunningOutput)) mask |= Output;
-    }
-    return mask;
-}
-
-// -1 means unknown, 0 means that the application is not running.
-int tape_call_state(const char *identifier, size_t n) {
+// One line per application that uses audio now: "2 bundle.id" for the
+// microphone, 4 for sound, 6 for both. Blood decides which of them can call.
+int tape_call_scan(char *out, size_t cap) {
     @autoreleasepool {
-        NSString *bundle = [[NSString alloc] initWithBytes:identifier length:n encoding:NSUTF8StringEncoding];
-        if (!team(bundle)) return -1;
-        NSArray<NSRunningApplication *> *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:bundle];
-        if (apps.count != 1) return apps.count ? -1 : 0;
-        pid_t pid = apps.firstObject.processIdentifier;
-        if (pid <= 1) return -1;
-        int audio = audio_state(pid);
-        // A silent client is not a call. Skip its slower signature check.
-        if (audio && !signed_client(pid,bundle)) return -1;
-        return Present | audio;
+        NSMutableDictionary<NSString *, NSNumber *> *apps = [NSMutableDictionary new];
+        for (NSNumber *item in audio_processes()) {
+            AudioObjectID process = item.unsignedIntValue;
+            // Most clients are silent. Ask who they are only when they are not.
+            int use = audio_use(process);
+            if (!use || !evidence(text(process,kAudioProcessPropertyBundleID))) continue;
+            pid_t pid = (pid_t)property(process,kAudioProcessPropertyPID);
+            NSString *bundle = pid == getpid() ? nil : owner(pid);
+            if (bundle.length) apps[bundle] = @(apps[bundle].intValue | use);
+        }
+        NSMutableString *lines = [NSMutableString new];
+        for (NSString *bundle in [apps.allKeys sortedArrayUsingSelector:@selector(compare:)])
+            [lines appendFormat:@"%@ %@\n", apps[bundle], bundle];
+        NSData *data = [lines dataUsingEncoding:NSUTF8StringEncoding];
+        if (data.length > cap) return -1;
+        [data getBytes:out length:data.length];
+        return (int)data.length;
     }
 }
 
@@ -92,6 +45,10 @@ static void addresses(NSAppleEventDescriptor *value, NSMutableOrderedSet<NSStrin
     if (url.string.length <= 2048) [found addObject:url.string];
 }
 
+static bool scriptable(NSString *bundle) {
+    return [@[@"com.google.Chrome", @"ru.yandex.desktop.yandex-browser"] containsObject:bundle];
+}
+
 static NSAppleScript *tab_script(NSString *bundle) {
     static NSMutableDictionary *scripts;
     if (!scripts) scripts = [NSMutableDictionary new];
@@ -101,11 +58,11 @@ static NSAppleScript *tab_script(NSString *bundle) {
 }
 
 // Newline-separated addresses. Works only after the user allowed Automation.
-// Called while that browser already uses audio, so it is known to be running.
 int tape_call_tabs(const char *identifier, size_t n, char *out, size_t cap) {
     @autoreleasepool {
         NSString *bundle = [[NSString alloc] initWithBytes:identifier length:n encoding:NSUTF8StringEncoding];
-        if (!team(bundle)) return -1;
+        // A script would launch a closed browser.
+        if (!scriptable(bundle) || ![NSRunningApplication runningApplicationsWithBundleIdentifier:bundle].count) return -1;
         NSAppleEventDescriptor *target = [NSAppleEventDescriptor descriptorWithBundleIdentifier:bundle];
         if (AEDeterminePermissionToAutomateTarget(target.aeDesc,typeWildCard,typeWildCard,false) != noErr) return -1;
         NSAppleEventDescriptor *reply = [tab_script(bundle) executeAndReturnError:nil];

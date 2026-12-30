@@ -2,7 +2,8 @@ namespace tape
 
 // Display states returned by the host. A snapshot never authorizes recording
 // or event access. Those operations still call Desktop.permission directly.
-priv fn permission_label(status: i32) -> str {
+priv fn permission_label(status: i32, kind: i32 = 0) -> str {
+    if status <= 0 && (kind == 1 || kind == 2) { return "Нужно для записи" }
     match status {
         1 => "Разрешено"
         2 => "Запрос…"
@@ -13,11 +14,12 @@ priv fn permission_label(status: i32) -> str {
 }
 
 priv fn can_request(kind: i32, status: i32) -> bool {
-    status <= 0 || (status == 2 && kind == 2)
+    kind != 4 && status <= 0
 }
 
 priv fn permission_hint(kind: i32, status: i32) -> str {
-    if status == 1 { return "Доступ разрешён." }
+    if status == 1 { return if kind == 2 { "Tape услышал свой сигнал. Звук приложений записывается." } else { "Доступ разрешён." } }
+    if kind == 2 && status == 2 { return "Проверяем звук. Если macOS спросит, разрешите запись системного аудио." }
     if status == 2 || status == 3 { return "Ожидаем ответа macOS…" }
     let pane = match kind {
         1 => "Микрофон"
@@ -26,7 +28,7 @@ priv fn permission_hint(kind: i32, status: i32) -> str {
         _ => "Автоматизация"
     }
     if status == -2 { return "Откройте «Системные настройки» → «Конфиденциальность и безопасность» → «$pane» и включите Tape." }
-    if kind == 2 { return "Включите Tape в разделе «$pane». Если доступ уже включён, перезапустите Tape." }
+    if kind == 2 { return "Включите Tape в разделе «$pane» и нажмите «Проверить…» ещё раз." }
     if status == 4 { return "Откройте Chrome или Яндекс Браузер и повторите запрос." }
     if kind == 5 { return "Включите браузер под строкой Tape в разделе «$pane»." }
     "Включите Tape в разделе «$pane» в настройках конфиденциальности macOS."
@@ -66,6 +68,13 @@ priv fn request_permission(mut a: App, kind: i32) needs { Desktop } {
     }
     // Do not call Desktop.show here. It would take focus back from macOS.
     privacy_page(a)
+}
+
+// «Записать…» was pressed without the permissions. Once both are given, go on
+// to the consent prompt, so that the button need not be pressed again.
+priv fn awaited(mut a: App) -> bool needs { Desktop } {
+    if a.awaiting && (a.page != 23 || !Desktop.visible(1)) { a.awaiting = false }
+    a.awaiting && a.permission_status[1] == 1 && a.permission_status[2] == 1 && permitted()
 }
 
 priv fn privacy_tick(mut a: App) needs { Desktop } {

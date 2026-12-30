@@ -30,10 +30,10 @@ build/Tape.app/Contents/MacOS/Tape --smoke "$PWD/build/check-offline"
 
 `--smoke` проходит весь путь от меню до расшифровки на образцах речи. Микрофон, календарь и настройки пользователя он не трогает. В указанной папке останутся снимки окон, встреча и, при успехе, `verified.txt`.
 
-Путь с итогами проверяется с локальной моделью без ключа. Укажите её имя, порт и, если нужно, резерв токенов:
+Путь с итогами проверяется с локальной моделью без ключа. Укажите её имя, порт и, если нужно, размер контекста:
 
 ```sh
-build/Tape.app/Contents/MacOS/Tape --smoke-llm "$PWD/build/check-llm" MODEL PORT 8192
+build/Tape.app/Contents/MacOS/Tape --smoke-llm "$PWD/build/check-llm" MODEL PORT 65536
 ```
 
 Результаты последних прогонов записаны в [журнале проверок](verification.md).

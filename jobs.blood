@@ -28,11 +28,12 @@ priv fn locked(a: App, dir: str) -> bool {
 priv fn refresh(a: App) needs { Desktop } {
     icon(shown(a), if active(a.phase) { a.frames } else { 0 }, status(a))
     if Desktop.visible(0) { menu(a) }
+    show_job(a)
 }
 
 priv fn pipeline(mut a: App, first: Phase, source: str) needs { Desktop } {
     a.jobs.push(Job { dir: a.dir.clone(), source: source.clone(), first, compare: a.compare_this_call })
-    a.hint = "Встреча обрабатывается в фоне."
+    a.hint = "Встреча обрабатывается. Ход работы виден слева и в меню Tape."
     set_phase(mut a, .Idle, "")
 }
 
@@ -49,6 +50,8 @@ priv fn resume(mut a: App) needs { Files } {
 priv fn job_tick(mut a: App) needs { Machine } {
     if a.quit || a.stop_job { Desktop.end_children() }
     if a.quit { let _ = Desktop.poll(30); return }
+    let seconds = (std.sys.Clock.now() - a.step_at) / 1000000000
+    if seconds != a.step_seconds { a.step_seconds = seconds; show_job(a) }
     if a.demo { smoke_job(mut a) } else { ui_step(mut a) }
 }
 
@@ -64,13 +67,19 @@ priv fn run_stages(mut a: App, mut spoken: bool) -> str needs { Machine } {
             return if first == .Summary { "Укажите модель в разделе «ИИ и речь»." } else { "" }
         }
         let total: u64 = if p == .Recognition && (try tape.library.read(a.job.dir)) is .Ok(m) && m.source != "import" { 2 } else { 1 }
+        // Names go first, so that the notes already have them.
+        if p == .Summary && spoken && (try tape.library.read(a.job.dir)) is .Ok(read) && awaits_names(a, read) { return "" }
         a.step = p
+        a.step_at = std.sys.Clock.now()
+        a.step_seconds = 0
+        a.counted = if p == .Recognition { "0 из $total" } else { "" }
         a.progress = match p {
             .Encoding => "Проверка дорожек и экспорт MP3"
             .Recognition => "Готово дорожек · 0 из $total"
             _ => "Модель · ${prefs.ai.model}"
         }
         refresh(a)
+        if a.page == 28 { page_changed(mut a) catch { e => return io_message(e) } }
         if a.demo && !running(a) {
             std.sys.Stdio.eprintln(status(a))
             let name = if p == .Summary { "summary" } else if p == .Recognition { "recognition" } else { "encoding" }
@@ -95,7 +104,8 @@ priv fn run_stages(mut a: App, mut spoken: bool) -> str needs { Machine } {
                 if n != count {
                     count = n
                     a.progress = "Готово дорожек · $n из $total"
-                    Desktop.set(103, a.progress, false)
+                    a.counted = "$n из $total"
+                    show_job(a)
                 }
             }
             std.tasks.Task.join_ok(move task)
@@ -103,7 +113,7 @@ priv fn run_stages(mut a: App, mut spoken: bool) -> str needs { Machine } {
         if !result.error.is_empty() || a.stop_job || a.quit { return result.error }
         if p == .Encoding {
             // The page follows an import, but never replaces another meeting.
-            if a.dir == a.job.dir { a.dir = result.text.clone() }
+            if a.dir == a.job.dir { moved(mut a, result.text) }
             a.job.dir = result.text
         }
         if p == .Recognition { spoken = true }
@@ -134,7 +144,10 @@ priv fn cancelled(mut a: App) needs { Machine } {
     if a.step == .Recognition && (try tape.library.read(dir)) is .Ok(m) && m.status is "encoded" | "stt_failed" | "no_speech" {
         tape.library.status(dir, if a.quit { "encoded" } else { "cancelled" }) catch { e => a.hint = io_message(e) }
     }
-    if !a.quit { end_job(mut a, .Idle, "Обработка отменена. Аудио сохранено.") }
+    if a.quit { return }
+    end_job(mut a, .Idle, "Обработка отменена. Аудио сохранено.")
+    a.hint = ""
+    page_changed(mut a) catch { e => a.hint = io_message(e) }
 }
 
 priv fn end_job(mut a: App, p: Phase, message: str) needs { Desktop } {
@@ -145,22 +158,17 @@ priv fn end_job(mut a: App, p: Phase, message: str) needs { Desktop } {
     if a.prefs.notifications || p == .Error { Desktop.alert(message) }
 }
 
-priv fn outcome(dir: str) -> str needs { std.sys.Fs } {
-    let .Ok(m) = try tape.library.read(dir) else { return "" }
-    let name = if m.summary_file.is_empty() { m.transcript_file } else { m.summary_file }
-    if name.is_empty() { "" } else { std.path.join_in(std.path.host_flavor(), dir, name) }
-}
-
 priv fn finish_meeting(mut a: App, spoken: bool, error: str) needs { Machine } fails { std.sys.IoError } {
     let warning = a.job.warning.clone()
-    if !error.is_empty() && !spoken { end_job(mut a, .Error, error); page_changed(mut a)?; return }
+    recall(mut a)
+    if !error.is_empty() && !spoken { end_job(mut a, .Error, error); if a.dir == a.job.dir { a.hint = error.clone() }; page_changed(mut a)?; return }
     let before = a.job.dir.clone()
     let dir = tape.library.rename_meeting(before) catch { e => {
         warning = "Папка осталась под прежним именем. ${io_message(e)}"
         before.clone()
     } }
     a.job.dir = dir.clone()
-    if a.dir == before { a.dir = dir.clone() }
+    if a.dir == before { moved(mut a, dir) }
     let m = tape.library.read(dir)?
     let review = Review {}
     if spoken && !m.speakers.is_empty() {
@@ -176,7 +184,7 @@ priv fn finish_meeting(mut a: App, spoken: bool, error: str) needs { Machine } f
         }
         if a.job.compare && a.prefs.voice_match && !a.demo && m.source == "capture" {
             a.progress = "Сравнение с локальными профилями"
-            Desktop.set(103, a.progress, false)
+            show_job(a)
             let home = a.home.clone()
             let rows = review.rows.clone()
             review.hints = scope {
@@ -186,10 +194,11 @@ priv fn finish_meeting(mut a: App, spoken: bool, error: str) needs { Machine } f
             }
         }
     }
-    if a.prefs.cleanup && error.is_empty() {
+    let waiting = error.is_empty() && awaits_names(a, m)
+    if a.prefs.cleanup && error.is_empty() && !waiting {
         let required = !a.prefs.ai.model.is_empty()
         a.progress = "Проверка MP3 перед очисткой"
-        Desktop.set(103, a.progress, false)
+        show_job(a)
         let ok = scope {
             let task = fork { (try tape.library.cleanup_audio(dir, required)).is_ok() }
             while !std.tasks.Task.is_finished(task) { job_tick(mut a) }
@@ -198,16 +207,17 @@ priv fn finish_meeting(mut a: App, spoken: bool, error: str) needs { Machine } f
         if !ok { warning = "Не удалось удалить временные дорожки. Проверьте файлы встречи." }
     }
     if a.quit { return }
-    a.result = outcome(dir)
+    recall(mut a)
     let message = if !error.is_empty() { if spoken { "Расшифровка сохранена. $error" } else { error.clone() } }
+        else if waiting { "Назовите спикеров, и Tape подведёт итоги." }
         else if !warning.is_empty() { "Встреча обработана. $warning" }
         else if m.summary_file.is_empty() { "Расшифровка готова. Для итогов укажите модель в настройках." }
         else { "Расшифровка и итоги сохранены." }
     end_job(mut a, if error.is_empty() { .Ready } else { .Error }, message)
     // Never cover a recording, another meeting or a form the user is editing.
-    if a.dir != dir || running(a) { return }
-    a.hint = message
-    if Desktop.visible(1) && !(a.page is 24 | 25 | 26) { return }
+    if a.dir != dir || running(a) { page_changed(mut a)?; return }
+    a.hint = if waiting { "" } else { message }
+    if Desktop.visible(1) && !(a.page is 24 | 25 | 26 | 28) { page_changed(mut a)?; return }
     if spoken {
         a.who = review
         if !a.demo && a.prefs.calendar_match && m.source == "capture" &&
@@ -220,5 +230,7 @@ priv fn finish_meeting(mut a: App, spoken: bool, error: str) needs { Machine } f
 
 // Show new files on the open meeting page without raising a closed window.
 priv fn page_changed(mut a: App) needs { Machine } fails { std.sys.IoError } {
-    if Desktop.visible(1) && a.page == 24 && !running(a) { settings_page(mut a, 24)? }
+    if !Desktop.visible(1) || running(a) { return }
+    if a.page == 28 { meetings_page(mut a)? }
+    if a.page == 24 && !a.renaming && !a.dir.is_empty() && std.sys.Fs.exists(std.path.join_in(std.path.host_flavor(), a.dir, "meeting.json"))? { meeting_page(a)? }
 }

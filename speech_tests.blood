@@ -31,6 +31,15 @@ test "loudspeaker echo leaves the microphone track, own speech stays" {
     assert without_echo(mic, []).len() == mic.len()
 }
 
+test "tracks are paired sample by sample for echo cancellation" {
+    let mic: Vec<u8> = [1, 2, 3, 4, 5, 6]
+    let far: Vec<u8> = [11, 12, 13, 14]
+    let both: Vec<u8> = [1, 2, 11, 12, 3, 4, 13, 14, 5, 6, 0, 0]
+    assert paired(mic, far) == both
+    let none: Vec<u8> = []
+    assert paired(none, far).is_empty()
+}
+
 test "timestamp millisecond precision" {
     assert timestamp(0.0) == "00:00:00.000"
     assert timestamp(3723.02) == "01:02:03.020"
@@ -87,6 +96,21 @@ test "unsupported language and optional synthetic integration" {
             assert recognize(std.path.join(dir, "silent.wav"), "ru", true) == .Some("")
             assert recognize(wav, "ru,en", false).is_none()
             assert recognize(std.path.join(dir, "missing.wav"), "en", false).is_none()
+            // Loudspeakers in a room: louder than the owner, late and distorted.
+            let echoed = std.path.join(dir, "echo-mic.wav")
+            let far = std.path.join(dir, "echo-remote.wav")
+            let raw = recognize(echoed, "ru", true) ?? ""
+            let done = Atomic.new<u64>(0)
+            let clean = recognize_meeting(echoed, far, "ru", done) ?? ""
+            std.sys.Stdio.eprintln("Echo, before\n$raw\nEcho, after\n$clean")
+            assert raw.contains("презентации") || raw.contains("заказчика")
+            for own in ["четверг", "утра"] { assert clean.contains(own) }
+            for line in clean.split("\n\n") {
+                if line.contains("**Микрофон**") { assert !line.contains("презентац") && !line.contains("заказчик") && !line.contains("рекламу") }
+            }
+            // A missing or damaged second track must not hide the first one.
+            assert decode_track(runtime(), Track { wav: echoed.clone(), far: std.path.join(dir, "missing.wav") }, "ru").is_none()
+            assert decode_track(runtime(), Track { wav: echoed.clone(), far: std.path.join(dir, "silent.wav") }, "ru").is_some()
             let windows = clips(wav, "Speaker 1")
             assert windows.len() == 2
             let sample = windows[0]

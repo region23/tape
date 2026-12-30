@@ -61,6 +61,11 @@ class Fixture(BaseHTTPRequestHandler):
                 return self.send(404, {})
             if self.server.scenario and model == "short-probe" and text == "Test":
                 return self.send(200, {"choices": [{"message": {"content": ""}, "finish_reason": "length"}]})
+            if self.server.scenario and model in ("thinker", "endless"):
+                plain = request.get("chat_template_kwargs") == {"enable_thinking": False}
+                self.server.seen[model] += 1
+                done = plain and model == "thinker"
+                return self.send(200, {"choices": [{"message": {"content": "short" if done else ""}, "finish_reason": "stop" if done else "length"}]})
             if self.server.scenario:
                 out = self.check(model, prompt, text, request["max_tokens"])
                 if out is None:
@@ -76,11 +81,11 @@ class Fixture(BaseHTTPRequestHandler):
             assert self.headers.get("Authorization") == "Bearer fixture-right"
             return "OK"
         assert not self.headers.get("Authorization")
-        assert "Сформируй итоги." in prompt and "тест" in prompt
+        assert "Сформируй итоги." in prompt
         self.server.seen[model] += 1
         if model in ("tape-fixture", "retry"):
             assert text == '[00:15] Speaker 1 — A "test" at C:\\demo\n[00:30] Я — новая строка\n'
-            assert reserve == 4096
+            assert reserve > 10000
             return "# Готово"
         if model in ("tokenize", "estimated"):
             assert text.count("планирования.") == 90 and reserve == 512
@@ -126,6 +131,7 @@ def main():
             assert server.seen["overflow"] >= 4
             assert server.seen["estimated"] == 1
             assert server.seen["counted"] >= 3
+            assert server.seen["thinker"] == 2 and server.seen["endless"] == 2
             print("Checked completion counts:", dict(server.seen))
         finally:
             server.shutdown()

@@ -60,6 +60,22 @@ test "meters ignore a click and quiet hiss for three seconds and recover indepen
     for i in 0..22 { assert m.mic[i] == 0 && m.remote[i] == 0 }
 }
 
+test "a forgotten recording is noticed after fifteen quiet minutes" {
+    let m = Meters {}
+    let minute: u64 = tape.library.SAMPLE_RATE * 60 / METER_FRAMES
+    for _ in 0..14 * minute { settle(mut m, false) }
+    assert m.still < FORGOTTEN
+    // A cough does not count, two seconds of speech do.
+    for i in 0..minute { settle(mut m, i < 10) }
+    assert m.still >= FORGOTTEN
+    for i in 0..40 { settle(mut m, true) }
+    assert m.still == 0
+    for _ in 0..15 * minute - 1 { settle(mut m, false) }
+    assert m.still < FORGOTTEN
+    settle(mut m, false)
+    assert m.still >= FORGOTTEN
+}
+
 test "meters use the fixture and fallback samples actually persisted" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("tape-levels")?

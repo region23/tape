@@ -13,7 +13,7 @@ HWND tape_windows[2];
 typedef struct {
     HWND h;
     int kind, tag, group;
-    RECT rect;
+    RECT rect, asked;
     WCHAR *value, *tip;
     bool hidden, checked;
     uint8_t levels[22];
@@ -25,10 +25,35 @@ typedef struct {
     HWND tooltip;
     bool hidden;
 } Form;
+// With the UTF-8 code page the edit control breaks Cyrillic words anywhere.
+static bool blank(WCHAR c) { return c==L' ' || c==L'\t' || c==L'\r' || c==L'\n'; }
+static int CALLBACK word_break(LPWSTR s,int i,int n,int code) {
+    if (code==WB_ISDELIMITER) return i<n && blank(s[i]);
+    if (code==WB_LEFT) {
+        while (i>0 && blank(s[i-1])) --i;
+        while (i>0 && !blank(s[i-1])) --i;
+    } else {
+        while (i<n && !blank(s[i])) ++i;
+        while (i<n && blank(s[i])) ++i;
+    }
+    return i;
+}
 static Form forms[2];
 static int current, submit, cancel;
 static HWND editor;
-static HFONT fonts[26];
+// An edit control breaks lines only at CR LF, Blood uses LF.
+static WCHAR *lines(WCHAR *s,bool add) {
+    if (!s) return NULL;
+    WCHAR *out=calloc(wcslen(s)*2+1,sizeof(WCHAR)), *to=out;
+    for (WCHAR *p=s; out && *p; ++p) {
+        if (*p==L'\r') continue;
+        if (add && *p==L'\n') *to++=L'\r';
+        *to++=*p;
+    }
+    free(s);
+    return out;
+}
+static HFONT fonts[32];
 static HBRUSH bg, side;
 static bool dark, smoke;
 static int dpi, actions[64], queued;
@@ -48,7 +73,31 @@ static Widget *lookup(int tag) {
             if (forms[j].items[i].tag == tag) return &forms[j].items[i];
     return NULL;
 }
-static bool button(int k) { return (k>=4 && k<=9) || k==15 || k==24; }
+static bool button(int k) { return (k>=4 && k<=9) || k==15 || k==24 || (k>=26 && k<=28) || k==31; }
+// Blood lays out the smallest window. The sidebar keeps its width, to its right
+// wide controls stretch and those of the right column stay at the right edge.
+static void anchor(HWND win,Widget *v) {
+    RECT r=v->asked, client;
+    if (win==tape_windows[1]) {
+        GetClientRect(win,&client);
+        int dx=max(0,client.right-px(forms[1].w)), dy=max(0,client.bottom-px(forms[1].h));
+        int w=r.right-r.left;
+        if (r.left<px(212)) {
+            if (r.bottom-r.top>=px(forms[1].h)) r.bottom+=dy;
+            else if (r.top>=px(450) || (v->tag>=160 && v->tag<=165)) OffsetRect(&r,0,dy);
+        } else {
+            if (w>=px(button(v->kind) ? 400 : 170)) r.right+=dx;
+            else if (r.left>=px(440)) OffsetRect(&r,dx,0);
+            if (v->kind==21 || (v->kind==29 && r.bottom-r.top>px(100))) r.bottom+=dy;
+            if (v->tag==102 || v->tag==38) OffsetRect(&r,0,dy);
+        }
+    }
+    v->rect=r;
+    if (!v->h) return;
+    if (v->kind==10 || v->kind==11 || v->kind==21) InflateRect(&r,-px(3),-px(5));
+    if (v->kind==12 || v->kind==19) r.bottom+=px(200);
+    MoveWindow(v->h,r.left,r.top,r.right-r.left,r.bottom-r.top,TRUE);
+}
 static void rounded(HDC dc, RECT b, int radius, COLORREF fill, COLORREF edge) {
     HBRUSH brush = CreateSolidBrush(fill);
     HPEN pen = CreatePen(PS_SOLID,1,edge);
@@ -72,6 +121,8 @@ static const WCHAR *symbol(const WCHAR *name) {
         {L"chevron.left",L"\ue76b"},{L"chevron.right",L"\ue76c"}, {L"xmark",L"\ue711"},
         {L"checkmark",L"\ue73e"}, {L"checkmark.circle",L"\ue73e"}, {L"checkmark.circle.fill",L"\ue73e"},
         {L"arrow.up.forward.square",L"\ue8a7"}, {L"slider.horizontal.3",L"\ue9e9"},
+        {L"doc.text",L"\ue8a5"}, {L"list.clipboard",L"\ue9d5"}, {L"text.badge.checkmark",L"\ue9d5"},
+        {L"ellipsis.circle",L"\ue712"}, {L"list.bullet.rectangle",L"\ue8fd"}, {L"person.wave.2",L"\ue720"},
         {L"info.circle",L"\ue946"}, {L"paperplane",L"\ue724"}, {L"chevron.left.forwardslash.chevron.right",L"\ue943"}
     };
     for (unsigned i=0; i<ARRAYSIZE(symbols); ++i)
@@ -84,7 +135,7 @@ static void paint_widget(DRAWITEMSTRUCT *d) {
     int k = v->kind, saved = SaveDC(d->hDC);
     RECT r = d->rcItem;
     HDC dc = d->hDC;
-    bool row = k==7 || k==8, icon = k==15 || k==16 || k==24;
+    bool row = k==7 || k==8, icon = k==15 || k==16 || k==24 || (k>=26 && k<=28);
     bool accent = k==5 || k==6 || k==8 || k==24;
     bool disabled = d->itemState & ODS_DISABLED;
     bool left = GetParent(v->h)==tape_windows[1] && v->rect.left < px(211);
@@ -115,14 +166,17 @@ static void paint_widget(DRAWITEMSTRUCT *d) {
             if (disabled) fill = dark ? 0x4a4745 : 0xe2dfdd;
             rounded(dc,r,px(k==24 ? 32 : 12),fill,accent ? fill : 0xa8a5a2);
         }
-        if (k==23) color = dark ? RGB(60,214,119) : RGB(0,115,53);
+        if (k==27) color = dark ? 0x8a8785 : 0xaca8a5;
+        if (k==28) color = RGB(0,104,197);
+        if (k==31) color = *v->value ? secondary() : dark ? RGB(92,170,255) : RGB(0,104,197);
+        if (k==23 || k==26) color = dark ? RGB(60,214,119) : RGB(0,115,53);
         SetTextColor(dc,disabled ? secondary() : color);
         SetBkMode(dc,TRANSPARENT);
         SelectObject(dc,fonts[k]);
         WCHAR label[2048];
         GetWindowTextW(d->hwndItem,label,ARRAYSIZE(label));
         UINT style = DT_NOPREFIX | DT_END_ELLIPSIS | DT_SINGLELINE | DT_VCENTER;
-        if (icon || (button(k) && v->value && *v->value)) {
+        if (icon || (button(k) && k!=31 && v->value && *v->value)) {
             SIZE extent;
             GetTextExtentPoint32W(dc,label,(int)wcslen(label),&extent);
             RECT glyph = r;
@@ -136,7 +190,7 @@ static void paint_widget(DRAWITEMSTRUCT *d) {
             DrawTextW(dc,symbol(v->value),-1,&glyph,style|DT_CENTER);
             SetTextColor(dc,disabled ? secondary() : color);
             SelectObject(dc,fonts[k]);
-        } else if (button(k) && !row) style |= DT_CENTER;
+        } else if (button(k) && !row && k!=31) style |= DT_CENTER;
         if (!button(k) && r.bottom > px(34)) style = DT_NOPREFIX | DT_WORD_ELLIPSIS | DT_WORDBREAK;
         if (!icon) DrawTextW(dc,label,-1,&r,style);
     }
@@ -162,6 +216,19 @@ static void paint_background(HWND win,HDC dc) {
             SetDCBrushColor(dc,dark ? 0x4b4945 : 0xdbd9d7);
             FillRect(dc,&r,GetStockObject(DC_BRUSH));
         }
+        if (v->kind==29) {
+            WCHAR *glyph=wcschr(v->value,L' ');
+            COLORREF c = !wcsncmp(v->value,L"blue",4) ? RGB(0,104,197) : !wcsncmp(v->value,L"orange",6) ? RGB(204,98,0) :
+                !wcsncmp(v->value,L"green",5) ? RGB(27,122,61) : RGB(130,130,136);
+            if (glyph) {
+                rounded(dc,r,r.right-r.left,c,c);
+                SetTextColor(dc,0xffffff);
+                SetBkMode(dc,TRANSPARENT);
+                HGDIOBJ old=SelectObject(dc,fonts[25]);
+                DrawTextW(dc,symbol(glyph+1),-1,&r,DT_NOPREFIX|DT_SINGLELINE|DT_CENTER|DT_VCENTER);
+                SelectObject(dc,old);
+            } else rounded(dc,r,px(16),win==tape_windows[1] && r.left<px(211) ? sidebar() : surface(),c);
+        }
         if (v->kind==14) {
             COLORREF c = !wcscmp(v->value,L"red") ? 0x2820dc : !wcscmp(v->value,L"blue") ? 0xe65b07 :
                 !wcscmp(v->value,L"orange") ? 0x0063da : !wcscmp(v->value,L"green") ? 0x328c00 :
@@ -186,6 +253,16 @@ static LRESULT CALLBACK dispatch(HWND win,UINT msg,WPARAM wp,LPARAM lp) {
             }
             return 0;
         }
+        case WM_HSCROLL:
+            if (lp && LOWORD(wp)==TB_ENDTRACK) post(GetDlgCtrlID((HWND)lp));
+            return 0;
+        case WM_CTLCOLORSTATIC: return (LRESULT)bg;
+        case WM_SETCURSOR: {
+            Widget *v = (HWND)wp!=win ? (Widget *)GetWindowLongPtrW((HWND)wp,GWLP_USERDATA) : NULL;
+            if (!v || v->kind!=31) break;
+            SetCursor(LoadCursorW(NULL,IDC_HAND));
+            return TRUE;
+        }
         case WM_ERASEBKGND: paint_background(win,(HDC)wp); return 1;
         case WM_PRINTCLIENT: paint_background(win,(HDC)wp); return 0;
         case WM_CTLCOLOREDIT:
@@ -198,6 +275,20 @@ static LRESULT CALLBACK dispatch(HWND win,UINT msg,WPARAM wp,LPARAM lp) {
             if (!smoke && win==tape_windows[0] && LOWORD(wp)==WA_INACTIVE) ShowWindow(win,SW_HIDE);
             return 0;
         case WM_CLOSE: ShowWindow(win,SW_HIDE); return 0;
+        case WM_GETMINMAXINFO:
+            if (win==tape_windows[1] && forms[1].w) {
+                RECT r={0,0,px(forms[1].w),px(forms[1].h)};
+                AdjustWindowRectEx(&r,GetWindowLongW(win,GWL_STYLE),FALSE,GetWindowLongW(win,GWL_EXSTYLE));
+                ((MINMAXINFO *)lp)->ptMinTrackSize=(POINT){r.right-r.left,r.bottom-r.top};
+                return 0;
+            }
+            break;
+        case WM_SIZE:
+            if (win==tape_windows[1] && wp!=SIZE_MINIMIZED) {
+                for (int i=0; i<forms[1].count; ++i) anchor(win,&forms[1].items[i]);
+                InvalidateRect(win,NULL,TRUE);
+            }
+            return 0;
     }
     return DefWindowProcW(win,msg,wp,lp);
 }
@@ -230,7 +321,7 @@ static void shutdown_host(void) {
 int tape_start(void) {
     if (FAILED(CoInitializeEx(NULL,COINIT_APARTMENTTHREADED))) return 0;
     SetProcessDPIAware();
-    dpi = GetDpiForSystem();
+    dpi = MulDiv(GetDpiForSystem(),92,100); // Same scale as on the Mac.
     INITCOMMONCONTROLSEX init = {sizeof(init),ICC_STANDARD_CLASSES|ICC_WIN95_CLASSES};
     InitCommonControlsEx(&init);
     WNDCLASSW cls = {.lpfnWndProc=dispatch,.hInstance=GetModuleHandleW(NULL),
@@ -238,7 +329,7 @@ int tape_start(void) {
     if (!RegisterClassW(&cls)) return 0;
     tape_appearance(false);
     for (int j=0; j<2; ++j) {
-        DWORD flags = j ? WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX : WS_POPUP|WS_BORDER;
+        DWORD flags = j ? WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_MAXIMIZEBOX|WS_THICKFRAME : WS_POPUP|WS_BORDER;
         tape_windows[j] = CreateWindowExW(j ? WS_EX_APPWINDOW : WS_EX_TOOLWINDOW|WS_EX_TOPMOST,
             cls.lpszClassName,L"Tape",flags|WS_CLIPCHILDREN,0,0,0,0,NULL,NULL,cls.hInstance,NULL);
         if (!tape_windows[j]) return 0;
@@ -311,18 +402,24 @@ static bool displayed(HWND win) {
     return win && (GetWindowLongW(win,GWL_STYLE)&WS_VISIBLE) &&
         (win==tape_windows[0] || win==tape_windows[1] || displayed(GetParent(win)));
 }
+void tape_resize(int w,int h) {
+    RECT r={0,0,px(w),px(h)};
+    AdjustWindowRectEx(&r,GetWindowLongW(tape_windows[1],GWL_STYLE),FALSE,GetWindowLongW(tape_windows[1],GWL_EXSTYLE));
+    SetWindowPos(tape_windows[1],NULL,0,0,r.right-r.left,r.bottom-r.top,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+}
 bool tape_visible(int window) { return displayed(tape_windows[window]); }
 void tape_group(int tag,bool hidden) {
     current=1; forms[1].group=tag; forms[1].hidden=hidden;
 }
 void tape_hide(int tag,bool hidden) {
+    bool changed=false;
     for (int i=0; i<forms[1].count; ++i) {
         Widget *v=&forms[1].items[i];
-        if (v->group!=tag && v->tag!=tag) continue;
-        v->hidden=hidden;
+        if ((v->group!=tag && v->tag!=tag) || v->hidden==hidden) continue;
+        v->hidden=hidden; changed=true;
         if (v->h) ShowWindow(v->h,hidden ? SW_HIDE : SW_SHOWNA);
     }
-    InvalidateRect(tape_windows[1],NULL,TRUE);
+    if (changed) InvalidateRect(tape_windows[1],NULL,TRUE);
 }
 
 static void tooltip(Widget *v,WCHAR *text) {
@@ -341,12 +438,14 @@ void tape_enable(int tag,bool enabled,SLICE(reason)) {
 }
 void tape_control(int k,int tag,int x,int y,int w,int h,SLICE(label),SLICE(value)) {
     Form *f=&forms[current];
-    if (f->count >= (int)ARRAYSIZE(f->items) || k<0 || k>25) return;
+    if (f->count >= (int)ARRAYSIZE(f->items) || k<0 || k>31) return;
     Widget *v=&f->items[f->count++];
     *v=(Widget){.kind=k,.tag=tag,.group=f->group,.hidden=f->hidden,.value=WIDE(value),
-                .rect={px(x),px(y),px(x+w),px(y+h)}};
+                .asked={px(x),px(y),px(x+w),px(y+h)}};
+    anchor(tape_windows[current],v);
+    if (k==21) v->value=lines(v->value,true);
     if (!v->value) v->value=_wcsdup(L"");
-    if (k==13 || k==14 || k==17 || k==18) return;
+    if (k==13 || k==14 || k==17 || k==18 || k==29) return;
     WCHAR *s=WIDE(label);
     DWORD style=WS_CHILD | (v->hidden ? 0 : WS_VISIBLE), ex=0;
     const WCHAR *cls, *text=s;
@@ -362,6 +461,8 @@ void tape_control(int k,int tag,int x,int y,int w,int h,SLICE(label),SLICE(value
         cls=L"COMBOBOX"; text=L"";
         style|=WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWN|CBS_AUTOHSCROLL;
         h+=200;
+    } else if (k==30) {
+        cls=TRACKBAR_CLASSW; style|=WS_TABSTOP|TBS_HORZ|TBS_NOTICKS|TBS_BOTH;
     } else {
         cls=L"STATIC"; style|=SS_OWNERDRAW|SS_NOPREFIX;
     }
@@ -373,11 +474,18 @@ void tape_control(int k,int tag,int x,int y,int w,int h,SLICE(label),SLICE(value
         COMBOBOXINFO info={.cbSize=sizeof(info)};
         if (GetComboBoxInfo(v->h,&info)) SendMessageW(info.hwndItem,EM_SETREADONLY,TRUE,0);
     }
+    if (k==30) {
+        SendMessageW(v->h,TBM_SETRANGEMAX,FALSE,10000);
+        SendMessageW(v->h,TBM_SETPAGESIZE,0,500);
+        SendMessageW(v->h,TBM_SETPOS,TRUE,_wtoi(v->value));
+    }
     if (k==12) SetWindowTextW(v->h,v->value);
     if (k==10 || k==11 || k==21) {
         SendMessageW(v->h,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(px(6),px(6)));
         SendMessageW(v->h,EM_SETCUEBANNER,TRUE,(LPARAM)s);
+        if (k==21) SendMessageW(v->h,EM_SETWORDBREAKPROC,0,(LPARAM)word_break);
     }
+    anchor(tape_windows[current],v);
     tooltip(v,s);
 }
 void tape_wave(int tag,const uint8_t *levels,size_t count,bool silent) {
@@ -390,14 +498,27 @@ void tape_wave(int tag,const uint8_t *levels,size_t count,bool silent) {
 }
 void tape_set(int tag,SLICE(value),bool add) {
     Widget *v=lookup(tag);
-    if (!v || !v->h) return;
+    if (!v || (!v->h && v->kind!=29)) return;
     WCHAR *s=WIDE(value);
     if (!s) return;
+    if (v->kind==29) {
+        if (wcscmp(v->value,s)) {
+            free(v->value);
+            v->value=s;
+            InvalidateRect(tape_windows[1],&v->rect,TRUE);
+        } else free(s);
+        return;
+    }
+    // Do not pull the knob from under the mouse.
+    if (v->kind==30) { if (GetCapture()!=v->h) SendMessageW(v->h,TBM_SETPOS,TRUE,_wtoi(s)); free(s); return; }
     if (add && (v->kind==12 || v->kind==19))
         SendMessageW(v->h,*s ? CB_ADDSTRING : CB_RESETCONTENT,0,(LPARAM)s);
     else if (v->kind==19) SendMessageW(v->h,CB_SETCURSEL,_wtoi(s),0);
     else if (v->kind==9) v->checked=(*s==L'1');
-    else if (!add) SetWindowTextW(v->h,s);
+    else if (!add) {
+        if (v->kind==21) s=lines(s,true);
+        SetWindowTextW(v->h,s);
+    }
     InvalidateRect(v->h,NULL,TRUE);
     free(s);
 }
@@ -406,15 +527,16 @@ size_t tape_get(int tag,char *out,size_t cap) {
     if (tag<0) return choose_path(tag,out,cap);
     Widget *v=lookup(tag);
     if (!v || !v->h) return 0;
-    if (v->kind==9 || v->kind==19) {
+    if (v->kind==9 || v->kind==19 || v->kind==30) {
         WCHAR n[16];
-        swprintf(n,16,L"%d",v->kind==9 ? (int)v->checked : (int)SendMessageW(v->h,CB_GETCURSEL,0,0));
+        swprintf(n,16,L"%d",v->kind==9 ? (int)v->checked : v->kind==30 ? (int)SendMessageW(v->h,TBM_GETPOS,0,0) : (int)SendMessageW(v->h,CB_GETCURSEL,0,0));
         return utf8(n,out,cap);
     }
     int len=GetWindowTextLengthW(v->h)+1;
     WCHAR *s=calloc(len,sizeof(WCHAR));
     if (!s) return 0;
     GetWindowTextW(v->h,s,len);
+    if (v->kind==21 && !(s=lines(s,false))) return 0;
     size_t n=utf8(s,out,cap);
     if (v->kind==11) SecureZeroMemory(s,len*sizeof(WCHAR));
     free(s);

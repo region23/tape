@@ -100,6 +100,41 @@
     }
     assert(llabs(_track[Mic].end-llround(1200*320*1.0001))<=Jitter+1 && ![self zeros:Mic from:0 to:23]);
 
+    // Nothing plays in the application. The microphone must not wait three seconds.
+    [self reset];
+    [self feed:Mic rate:48000 from:0 to:2 size:512];
+    assert(_track[Mic].end-_track[Remote].end==Rate/2);
+    _playing = YES;
+    [self reset];
+    [self feed:Mic rate:48000 from:0 to:4 size:512];
+    assert(_track[Mic].end-_track[Remote].end==Lag);
+
+    // Tap packets: plain and split channels, on the clock of the microphone.
+    for (int split=0; split<2; split++) {
+        [self reset];
+        active = self;
+        AVAudioFormat *fmt = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32 sampleRate:48000 channels:split+1 interleaved:NO];
+        for (int64_t at=0; at<3*48000; at+=512) {
+            AVAudioPCMBuffer *in = [[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt frameCapacity:512];
+            in.frameLength = 512;
+            for (int c=0; c<=split; c++) for (int i=0; i<512; i++) in.floatChannelData[c][i] = .3f*(float)sin(2*M_PI*440*(at+i)/48000);
+            [self sound:in.audioBufferList format:fmt time:CMTimeMake(at,48000)];
+        }
+        double db = [self snr:Remote from:.5 to:2.5];
+        printf("tap, %d channel(s): %.1f dB, %lld frames\n", split+1, db, _track[Remote].end);
+        assert(db > 60 && llabs(_track[Remote].end-3*Rate) < 700 && _heard);
+        active = nil;
+    }
+
+    // The call decides which microphone is recorded.
+    assert([choose(@[@"headset"],@"built-in",@"built-in",NO) isEqual:@"headset"]);
+    assert([choose(@[@"headset",@"built-in"],@"built-in",@"headset",YES) isEqual:@"built-in"]);
+    assert([choose(@[@"a",@"b"],@"c",@"b",YES) isEqual:@"b"]);
+    assert([choose(@[],@"built-in",@"headset",YES) isEqual:@"headset"]);  // Muted in the call.
+    assert([choose(@[],@"built-in",@"headset",NO) isEqual:@"built-in"]);  // The default has changed.
+    assert([choose(@[],@"built-in",nil,YES) isEqual:@"built-in"]);        // Unplugged.
+    assert(!choose(@[],nil,nil,NO));
+
     // Format changes and interfaces with many channels keep going.
     [self reset];
     [self feed:Mic rate:48000 channels:1 at:0 frames:4800];

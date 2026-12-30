@@ -1,0 +1,96 @@
+namespace tape
+
+test "icons show what is done and what a press will do" {
+    let a = App { prefs: Settings { root: "" }, home: "" }
+    let m = tape.library.Meeting { id: "1", start: "2026-12-30T07:04:00Z", start_unix: 1798614240, offset_seconds: 10800, source: "capture", status: "encoded" }
+    let fresh = cells(a, "/m", m)
+    assert fresh[0].kind == TODO && fresh[0].on && fresh[0].tip == "Распознать речь"
+    assert !fresh[1].on && !fresh[2].on
+    m.transcript_file = "transcript.md"
+    m.speakers = [
+        tape.library.Speaker { label: "Микрофон" }
+        tape.library.Speaker { label: "Speaker 1", name: "Анна", confirmed: true }
+        tape.library.Speaker { label: "Speaker 2" }
+        tape.library.Speaker { label: "Фрагмент 00:00:01.000" }
+    ]
+    assert cells(a, "/m", m)[2].tip.contains("модель")
+    a.prefs.ai.model = "m"
+    let read = cells(a, "/m", m)
+    assert read[0].kind == DONE && read[2].kind == TODO && read[2].on
+    assert read[1].kind == TODO && read[1].tip.contains("1 из 2")
+    m.speakers[2].confirmed = true
+    m.summary_file = "summary.md"
+    let ready = cells(a, "/m", m)
+    assert ready[1].kind == DONE && ready[2].kind == DONE
+    a.jobs.push(Job { dir: "/m", first: .Summary })
+    assert cells(a, "/m", m)[2].kind == BUSY && cells(a, "/other", m)[2].kind == DONE
+    m.status = "stopped"
+    m.transcript_file = ""
+    assert cells(a, "/other", m)[0].tip.contains("Восстановить")
+    assert meeting_time(m, "%d.%m.%y %H:%M") == "30.12.26 10:04"
+}
+
+test "only fragments count when no voice was separated" {
+    assert voices([]) == (0, 0)
+    assert voices([tape.library.Speaker { label: "Speaker ?" }]) == (0, 0)
+    assert voices([tape.library.Speaker { label: "Микрофон", confirmed: true }, tape.library.Speaker { label: "Фрагмент 1" }]) == (1, 2)
+}
+
+test "meetings are listed newest first and foreign folders are skipped" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-list")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        assert tape.library.list(t.join("missing")?)?.is_empty()
+        let first = tape.library.begin(t.path(), "Первая")?
+        let second = tape.library.begin(t.path(), "Вторая")?
+        std.sys.Fs.make_dir_all(t.join("other")?)?
+        let path = std.path.join(first, "meeting.json")
+        let m = tape.library.read(first)?
+        std.sys.write_text(path, std.sys.Fs.read_text(path)?.replace("${m.start_unix}", "${m.start_unix+60}"))?
+        let list = tape.library.list(t.path())?
+        assert list.len() == 2 && list[0].dir == first && list[1].dir == second
+        assert meeting_name(first, list[0].meeting) == "Первая"
+    }
+}
+
+@target(os: "macos")
+test "another meeting never inherits drafts or invited people" {
+    provide { Desktop } {
+        let a = App { prefs: Settings { root: "" }, home: "", demo: true, dir: "/a", people: ["Анна"] }
+        select_meeting(mut a, "/a")
+        assert a.people.len() == 1
+        select_meeting(mut a, "/b")
+        assert a.dir == "/b" && a.people.is_empty() && a.who.rows.is_empty()
+    }
+}
+
+test "notes wait for names only when there is somebody to name" {
+    let a = App { prefs: Settings { root: "" }, home: "", dir: "/m" }
+    let m = tape.library.Meeting { id: "1", start: "2026-12-30T07:04:00Z", start_unix: 1798614240, offset_seconds: 10800, source: "capture", status: "transcribed", transcript_file: "t.md" }
+    m.speakers = [tape.library.Speaker { label: "Speaker 1" }, tape.library.Speaker { label: "Speaker 2" }]
+    assert !awaits_names(a, m)
+    a.prefs.ai.model = "m"
+    assert awaits_names(a, m)
+    assert meeting_steps(a, m)[3].detail == "Ждут имён спикеров"
+    a.prefs.review = false
+    assert !awaits_names(a, m)
+    a.prefs.review = true
+    m.speakers[0].confirmed = true
+    assert !awaits_names(a, m)
+    m.speakers.clear()
+    assert !awaits_names(a, m)
+}
+
+test "a meeting card names every step in order" {
+    let a = App { prefs: Settings { root: "" }, home: "", dir: "/m" }
+    let m = tape.library.Meeting { id: "1", start: "2026-12-30T07:04:00Z", start_unix: 1798614240, offset_seconds: 10800, source: "import", status: "encoded" }
+    let fresh = meeting_steps(a, m)
+    assert fresh.len() == 4 && fresh[0].look == "green" && fresh[1].id == 61 && fresh[2].id == 0 && fresh[3].id == 0
+    m.status = "recording"
+    assert meeting_steps(a, m)[0].look == "orange" && meeting_steps(a, m)[1].id == 0
+    m.status = "ready"
+    m.transcript_file = "t.md"
+    m.summary_file = "s.md"
+    a.jobs.push(Job { dir: "/m", first: .Recognition })
+    assert meeting_steps(a, m)[1].look == "blue" && meeting_steps(a, m)[3].look == "green"
+}

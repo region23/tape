@@ -1,7 +1,7 @@
 namespace tape
 
 // The only place with the version. The build script copies it to the bundle.
-priv const VERSION: str = "0.1.2"
+priv const VERSION: str = "0.1.3"
 priv const SITE: str = "https://tape.makeitbeta.ru"
 priv const CHANNEL: str = "https://t.me/pavlenkodev"
 priv const SOURCE: str = "https://github.com/region23/tape"

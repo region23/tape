@@ -14,6 +14,12 @@ static NSMutableArray<NSNumber *> *events;
 static NSImage *image;
 static BOOL waiting;
 static NSMutableDictionary<NSNumber *, NSNumber *> *scrolled;
+// Blood lays out the smallest window. A larger one adds this space to it.
+static NSSize base, extra;
+// Blood counts in its own units. This makes the text the usual 13 points.
+static const CGFloat Unit = .92;
+static CGFloat Z(CGFloat n) { return round(n*Unit); }
+static BOOL inPanel, inList, belowList;
 
 // Status-item actions can arrive from AppKit while nextEvent is still waiting
 // for an event in our own window. Wake the Blood loop in that case only.
@@ -126,12 +132,56 @@ static TapeTarget *target;
 }
 @end
 
+// The colored card of a stage and the round mark on it. "blue" is a card,
+// "blue doc.text" is a mark.
+@interface TapeMark : NSView
+@property NSInteger tag;
+@property (nonatomic) NSString *look;
+@end
+@implementation TapeMark
+@synthesize tag;
+- (BOOL)isFlipped { return YES; }
+- (void)setLook:(NSString *)look {
+    if ([_look isEqualToString:look]) return;
+    _look = [look copy];
+    self.needsDisplay = YES;
+}
+- (void)drawRect:(NSRect)dirty {
+    NSArray<NSString *> *parts = [self.look componentsSeparatedByString:@" "];
+    NSColor *color = @{@"blue":NSColor.systemBlueColor, @"orange":NSColor.systemOrangeColor,
+        @"green":[NSColor colorWithSRGBRed:.13 green:.55 blue:.3 alpha:1]}[parts[0]] ?: NSColor.systemGrayColor;
+    if (parts.count < 2) {
+        NSBezierPath *card = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,.5,.5) xRadius:10 yRadius:10];
+        [[color colorWithAlphaComponent:.12] setFill];
+        [card fill];
+        [[color colorWithAlphaComponent:.28] setStroke];
+        [card stroke];
+        return;
+    }
+    [color setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:self.bounds] fill];
+    NSImageSymbolConfiguration *cfg = [[NSImageSymbolConfiguration configurationWithPointSize:round(NSWidth(self.bounds)*.46) weight:NSFontWeightSemibold]
+        configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithPaletteColors:@[NSColor.whiteColor]]];
+    NSImage *img = [[NSImage imageWithSystemSymbolName:parts[1] accessibilityDescription:nil] imageWithSymbolConfiguration:cfg];
+    [img drawInRect:NSMakeRect(NSMidX(self.bounds)-img.size.width/2,NSMidY(self.bounds)-img.size.height/2,img.size.width,img.size.height)
+        fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
+}
+@end
+
 // A shared cell layout keeps the leading symbol and text on the same baseline
 // when the native button changes selection. NSButton handles focus and actions.
+static NSColor *doneColor(void) {
+    return [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
+        BOOL dark = [[appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
+        return dark ? NSColor.systemGreenColor : [NSColor colorWithSRGBRed:0 green:.45 blue:.2 alpha:1];
+    }];
+}
+
 @interface TapeButton : NSButton
 @property NSInteger style;
 @property BOOL hovered;
 @property BOOL recordSymbol;
+@property BOOL dim;
 @property NSTrackingArea *tracking;
 @end
 @implementation TapeButton
@@ -146,9 +196,21 @@ static TapeTarget *target;
 }
 - (void)mouseEntered:(NSEvent *)event { self.hovered = YES; self.needsDisplay = YES; }
 - (void)mouseExited:(NSEvent *)event { self.hovered = NO; self.needsDisplay = YES; }
+- (void)resetCursorRects { if (self.style == 31) [self addCursorRect:self.bounds cursor:NSCursor.pointingHandCursor]; }
+- (void)drawLink {
+    NSMutableParagraphStyle *format = [NSMutableParagraphStyle new];
+    format.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSMutableDictionary *attrs = [@{NSFontAttributeName:[NSFont systemFontOfSize:Z(self.dim ? 13 : 14) weight:self.dim ? NSFontWeightRegular : NSFontWeightMedium],
+        NSForegroundColorAttributeName:self.dim ? NSColor.secondaryLabelColor : NSColor.linkColor, NSParagraphStyleAttributeName:format} mutableCopy];
+    if (self.hovered || self.highlighted) attrs[NSUnderlineStyleAttributeName] = @(NSUnderlineStyleSingle);
+    CGFloat h = [self.title sizeWithAttributes:attrs].height;
+    [self.title drawInRect:NSMakeRect(0,round(NSMidY(self.bounds)-h/2),NSWidth(self.bounds),h) withAttributes:attrs];
+}
 - (void)drawRect:(NSRect)dirty {
+    if (self.style == 31) { [self drawLink]; return; }
     BOOL row = self.style == 7 || self.style == 8;
-    BOOL icon = self.style == 15 || self.style == 24;
+    BOOL status = self.style >= 26 && self.style <= 28;
+    BOOL icon = self.style == 15 || self.style == 24 || status;
     BOOL accent = self.style == 5 || self.style == 6 || self.style == 8;
     BOOL over = self.enabled && self.hovered;
     NSRect rect = self.bounds;
@@ -171,10 +233,11 @@ static TapeTarget *target;
     if (self.style == 24) {
         ink = NSColor.whiteColor;
         [(self.enabled ? NSColor.systemBlueColor : NSColor.disabledControlTextColor) setFill];
-        [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(rect,5,5)] fill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(rect,1.5,1.5)] fill];
     }
-    if (!self.enabled && self.style != 24) ink = [NSColor.labelColor colorWithAlphaComponent:.42];
-    NSFont *font = [NSFont systemFontOfSize:14 weight:row ? NSFontWeightRegular : NSFontWeightMedium];
+    if (status) ink = self.style == 26 ? doneColor() : self.style == 28 ? NSColor.systemBlueColor : self.enabled ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor;
+    if (!self.enabled && self.style != 24 && !status) ink = [NSColor.labelColor colorWithAlphaComponent:.42];
+    NSFont *font = [NSFont systemFontOfSize:Z(14) weight:row ? NSFontWeightRegular : NSFontWeightMedium];
     NSMutableParagraphStyle *format = [NSMutableParagraphStyle new];
     format.lineBreakMode = NSLineBreakByTruncatingTail;
     NSDictionary *attrs = @{NSFontAttributeName:font, NSForegroundColorAttributeName:ink,
@@ -183,8 +246,8 @@ static TapeTarget *target;
     CGFloat gap = self.image ? 24 : 0;
     CGFloat start = row ? 8 : MAX(5,round((rect.size.width - size.width - gap)/2));
     if (self.image) {
-        NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:row ? 16 : self.style == 15 ? 15 : 12
-            weight:row || self.style == 15 ? NSFontWeightRegular : NSFontWeightSemibold];
+        NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:Z(row ? 16 : self.style == 15 || status ? 15 : 12)
+            weight:row || self.style == 15 || status ? NSFontWeightRegular : NSFontWeightSemibold];
         NSColor *symbol = self.recordSymbol && self.enabled ? NSColor.systemRedColor : ink;
         cfg = [cfg configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithPaletteColors:@[symbol]]];
         NSImage *img = [self.image imageWithSymbolConfiguration:cfg];
@@ -194,7 +257,7 @@ static TapeTarget *target;
              fraction:1 respectFlipped:YES hints:nil];
     }
     if (!icon) {
-        CGFloat x = row ? 39 : start + gap;
+        CGFloat x = row ? 36 : start + gap;
         [self.title drawInRect:NSMakeRect(x,round(NSMidY(rect)-size.height/2),rect.size.width-x-5,size.height)
             withAttributes:attrs];
     }
@@ -217,6 +280,19 @@ static TapeTarget *target;
 - (NSView *)hitTest:(NSPoint)point {
     NSView *hit = [super hitTest:point];
     return hit == self ? nil : hit;
+}
+@end
+
+// A sheet to write on: white in the light theme, with a clear edge.
+@interface TapeSheet : TapeGroup
+@end
+@implementation TapeSheet
+- (void)drawRect:(NSRect)dirty {
+    NSBezierPath *sheet = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,.5,.5) xRadius:8 yRadius:8];
+    [NSColor.textBackgroundColor setFill];
+    [sheet fill];
+    [[NSColor colorWithWhite:.5 alpha:.5] setStroke];
+    [sheet stroke];
 }
 @end
 
@@ -253,7 +329,7 @@ int tape_start(void) {
         popup.contentViewController = [NSViewController new];
         popup.contentViewController.view = [TapeCanvas new];
         panel = [[NSWindow alloc] initWithContentRect:NSZeroRect styleMask:
-            NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
+            NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
             backing:NSBackingStoreBuffered defer:NO];
         panel.releasedWhenClosed = NO;
         panel.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;
@@ -301,6 +377,8 @@ int tape_poll(int ms) {
 
 void tape_view(int window, int w, int h, TEXT(title)) {
     @autoreleasepool {
+        int ow = w, oh = h;
+        w = Z(w); h = Z(h);
         canvas = window ? panel.contentView : popup.contentViewController.view;
         if (window) {
             [panel makeFirstResponder:nil];
@@ -310,11 +388,24 @@ void tape_view(int window, int w, int h, TEXT(title)) {
                 if ([list isKindOfClass:TapeScroll.class]) scrolled[@(list.tag)] = @(NSMinY(list.documentVisibleRect));
         }
         canvas.subviews = @[];
+        inPanel = window; inList = belowList = NO;
         BOOL resize = !NSEqualSizes(canvas.bounds.size, NSMakeSize(w,h));
         if (window) {
-            if (resize) [panel setContentSize:NSMakeSize(w,h)];
+            if (!base.width) {
+                // The scenario draws the smallest window and leaves the saved frame alone.
+                BOOL smoke = [NSProcessInfo.processInfo.arguments containsObject:@"--smoke"] || [NSProcessInfo.processInfo.arguments containsObject:@"--smoke-llm"];
+                panel.contentMinSize = NSMakeSize(w,h);
+                if (smoke || ![panel setFrameUsingName:@"Tape"]) {
+                    [panel setContentSize:smoke ? NSMakeSize(w,h) : NSMakeSize(w+90,h+80)];
+                    [panel center];
+                }
+                if (!smoke) [panel setFrameAutosaveName:@"Tape"];
+            }
+            base = NSMakeSize(ow,oh);
+            NSSize now = canvas.bounds.size;
+            if (now.width < w || now.height < h) { [panel setContentSize:NSMakeSize(MAX(w,now.width),MAX(h,now.height))]; now = canvas.bounds.size; }
+            extra = NSMakeSize(now.width-w,now.height-h);
             panel.title = STR(title);
-            if (resize) [panel center];
         } else if (resize) { canvas.frame = NSMakeRect(0,0,w,h); popup.contentSize = NSMakeSize(w,h); }
     }
 }
@@ -334,6 +425,7 @@ void tape_show(int window) {
         }
     }
 }
+void tape_resize(int w, int h) { [panel setContentSize:NSMakeSize(Z(w),Z(h))]; }
 bool tape_visible(int window) { return window ? panel.isVisible : popup.isShown; }
 static NSView *find(int tag) {
     return [panel.contentView viewWithTag:tag] ?: [popup.contentViewController.view viewWithTag:tag];
@@ -342,8 +434,11 @@ static NSView *find(int tag) {
 void tape_group(int tag, bool hidden) {
     @autoreleasepool {
         canvas = panel.contentView;
+        inPanel = YES;
+        if (inList) { inList = NO; belowList = YES; }
         if (!tag) return;
         TapeGroup *g = [[TapeGroup alloc] initWithFrame:canvas.bounds];
+        g.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         g.tag = tag;
         g.hidden = hidden;
         [canvas addSubview:g];
@@ -353,14 +448,25 @@ void tape_group(int tag, bool hidden) {
 // Controls added next belong to the list until tape_group(0).
 void tape_scroll(int tag, int x, int y, int w, int h, int content) {
     @autoreleasepool {
-        TapeScroll *list = [[TapeScroll alloc] initWithFrame:NSMakeRect(x,y,w,h)];
+        x = Z(x); y = Z(y); w = Z(w); h = Z(h); content = Z(content);
+        // The frame around the list grows with it.
+        for (NSView *box in panel.contentView.subviews) {
+            if (![box isKindOfClass:NSBox.class] || !NSContainsRect(box.frame,NSMakeRect(x,y,w+extra.width,h))) continue;
+            [box setFrameSize:NSMakeSize(NSWidth(box.frame),NSHeight(box.frame)+extra.height)];
+            box.autoresizingMask |= NSViewHeightSizable;
+        }
+        h += extra.height;
+        TapeScroll *list = [[TapeScroll alloc] initWithFrame:NSMakeRect(x,y,w+extra.width,h)];
+        list.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         list.tag = tag;
         list.drawsBackground = NO;
         list.borderType = NSNoBorder;
         list.hasVerticalScroller = YES;
         list.autohidesScrollers = YES;
         list.scrollerStyle = NSScrollerStyleOverlay;
-        TapeCanvas *rows = [[TapeCanvas alloc] initWithFrame:NSMakeRect(0,0,w,content)];
+        TapeCanvas *rows = [[TapeCanvas alloc] initWithFrame:NSMakeRect(0,0,w+extra.width,content)];
+        rows.autoresizingMask = NSViewWidthSizable;
+        inList = YES;
         list.documentView = rows;
         [panel.contentView addSubview:list];
         CGFloat offset = MIN(scrolled[@(tag)].doubleValue, MAX(0,content-h));
@@ -371,8 +477,12 @@ void tape_scroll(int tag, int x, int y, int w, int h, int content) {
 }
 void tape_hide(int tag, bool hidden) {
     @autoreleasepool {
-        if (hidden) [panel makeFirstResponder:nil];
-        find(tag).hidden = hidden;
+        NSView *view = find(tag);
+        if (view.hidden == hidden) return;
+        // End editing inside the hidden part. Text typed elsewhere keeps the focus.
+        NSResponder *focus = panel.firstResponder;
+        if (hidden && [focus isKindOfClass:NSView.class] && [(NSView *)focus isDescendantOf:view]) [panel makeFirstResponder:nil];
+        view.hidden = hidden;
     }
 }
 void tape_enable(int tag, bool enabled, TEXT(reason)) {
@@ -414,26 +524,48 @@ void tape_appearance(bool dark) {
         popup.contentViewController.view.appearance = NSApp.appearance;
     }
 }
+// The sidebar keeps its width. To its right wide controls stretch, and those of
+// the right column stay at the right edge. Everything below a list stays below it.
+static void anchor(NSView *view, int type, int tag, NSRect asked) {
+    NSRect r = view.frame;
+    CGFloat left = asked.origin.x + (inList ? 238 : 0);
+    BOOL press = (type >= 4 && type <= 9) || type == 15 || type == 24 || (type >= 26 && type <= 28) || type == 31;
+    if (left < 212) {
+        if (asked.size.height >= base.height) { r.size.height += extra.height; view.autoresizingMask = NSViewHeightSizable; }
+        else if (asked.origin.y >= 450 || (tag >= 160 && tag <= 165)) { r.origin.y += extra.height; view.autoresizingMask = NSViewMinYMargin; }
+        view.frame = r;
+        return;
+    }
+    NSUInteger mask = 0;
+    if (asked.size.width >= (press ? 400 : 170)) { r.size.width += extra.width; mask = NSViewWidthSizable; }
+    else if (left >= 440) { r.origin.x += extra.width; mask = NSViewMinXMargin; }
+    // The sheet of the prompt and its frame take the free height.
+    if (type == 21 || (type == 29 && asked.size.height > 100)) { r.size.height += extra.height; mask |= NSViewHeightSizable; }
+    if ((belowList && !inList) || tag == 102 || tag == 38) { r.origin.y += extra.height; mask |= NSViewMinYMargin; }
+    view.autoresizingMask = mask;
+    view.frame = r;
+}
 void tape_control(int type, int tag, int x, int y, int w, int h, TEXT(label), TEXT(value)) {
     @autoreleasepool {
         NSString *s = STR(label), *v = STR(value);
         NSView *view;
+        NSRect asked = NSMakeRect(x,y,w,h);
+        w = Z(x+w)-Z(x); h = Z(y+h)-Z(y); x = Z(x); y = Z(y);
+        if (type == 25) { x += w-68; w = 68; } // Its bars have a fixed width.
         NSRect r = NSMakeRect(x,y,w,h);
         if (type <= 3 || type == 20 || type == 22 || type == 23) {
             NSTextField *f = [NSTextField labelWithString:s];
-            f.font = type == 20 ? [NSFont monospacedDigitSystemFontOfSize:16 weight:NSFontWeightMedium]
-                : type == 22 ? [NSFont systemFontOfSize:20 weight:NSFontWeightBold]
-                : type == 23 ? [NSFont systemFontOfSize:14 weight:NSFontWeightMedium]
-                : [NSFont systemFontOfSize:((CGFloat[]){14,13,17,25})[type]
+            f.font = type == 20 ? [NSFont monospacedDigitSystemFontOfSize:Z(16) weight:NSFontWeightMedium]
+                : type == 22 ? [NSFont systemFontOfSize:Z(20) weight:NSFontWeightBold]
+                : type == 23 ? [NSFont monospacedDigitSystemFontOfSize:Z(14) weight:NSFontWeightMedium]
+                : [NSFont systemFontOfSize:Z(((CGFloat[]){14,13,17,25})[type])
                 weight:type == 3 ? NSFontWeightBold : type == 2 ? NSFontWeightSemibold : NSFontWeightRegular];
             if (type == 1) f.alphaValue = .68;
-            if (type == 23) f.textColor = [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
-                BOOL dark = [[appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
-                return dark ? NSColor.systemGreenColor : [NSColor colorWithSRGBRed:0 green:.45 blue:.2 alpha:1];
-            }];
-            BOOL wrap = h > 34;
-            f.maximumNumberOfLines = wrap ? MAX(2,h/16) : 1;
+            if (type == 23) f.textColor = doneColor();
+            BOOL wrap = asked.size.height > 34;
+            f.maximumNumberOfLines = wrap ? MAX(2,asked.size.height/16) : 1;
             f.lineBreakMode = wrap ? NSLineBreakByWordWrapping : NSLineBreakByTruncatingTail;
+            f.cell.truncatesLastVisibleLine = wrap;
             if (!wrap) {
                 CGFloat height = ceil(f.fittingSize.height);
                 r.origin.y += round((h-height)/2);
@@ -442,14 +574,15 @@ void tape_control(int type, int tag, int x, int y, int w, int h, TEXT(label), TE
             }
             r = NSInsetRect(r,-2,0);
             view = f;
-        } else if ((type >= 4 && type <= 8) || type == 15 || type == 24) {
+        } else if ((type >= 4 && type <= 8) || type == 15 || type == 24 || (type >= 26 && type <= 28) || type == 31) {
             TapeButton *b = [TapeButton buttonWithTitle:s target:target action:@selector(action:)];
             b.style = type;
             b.recordSymbol = type == 4 && [v isEqualToString:@"circle.fill"];
             b.bordered = NO;
             b.focusRingType = NSFocusRingTypeExterior;
-            if (v.length) b.image = [NSImage imageWithSystemSymbolName:v accessibilityDescription:nil];
-            if (type == 15 || type == 24 || (type == 7 && [s sizeWithAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:14]}].width + 44 > w)) b.toolTip = s;
+            b.dim = type == 31 && v.length;
+            if (v.length && type != 31) b.image = [NSImage imageWithSystemSymbolName:v accessibilityDescription:nil];
+            if (type == 15 || type == 24 || type >= 26 || (type == 7 && [s sizeWithAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:Z(14)]}].width + 41 > w)) b.toolTip = s;
             if (type == 8) b.accessibilitySelected = YES;
             view = b;
         } else if (type == 9) {
@@ -466,7 +599,7 @@ void tape_control(int type, int tag, int x, int y, int w, int h, TEXT(label), TE
             f.stringValue = v;
             f.bezelStyle = NSTextFieldRoundedBezel;
             f.controlSize = NSControlSizeLarge;
-            f.font = [NSFont systemFontOfSize:14];
+            f.font = [NSFont systemFontOfSize:Z(14)];
             f.cell.scrollable = YES;
             f.cell.wraps = NO;
             // A bezelled cell draws from the top of a taller frame. Center it.
@@ -485,6 +618,17 @@ void tape_control(int type, int tag, int x, int y, int w, int h, TEXT(label), TE
             wave.accessibilityRole = NSAccessibilityImageRole;
             wave.toolTip = s;
             view = wave;
+        } else if (type == 30) {
+            // The action comes when the knob is released.
+            NSSlider *line = [NSSlider sliderWithValue:v.doubleValue minValue:0 maxValue:10000 target:target action:@selector(action:)];
+            line.controlSize = NSControlSizeSmall;
+            line.continuous = NO;
+            view = line;
+        } else if (type == 29) {
+            TapeMark *mark = [TapeMark new];
+            mark.tag = tag;
+            mark.look = v;
+            view = mark;
         } else if (type == 14) {
             NSColor *color = @{@"red":NSColor.systemRedColor, @"blue":NSColor.systemBlueColor,
                 @"gray":NSColor.systemGrayColor, @"orange":NSColor.systemOrangeColor, @"green":NSColor.systemGreenColor,
@@ -495,7 +639,7 @@ void tape_control(int type, int tag, int x, int y, int w, int h, TEXT(label), TE
             view.layer.cornerRadius = w / 2.;
         } else if (type == 16) {
             NSImageView *iv = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:v accessibilityDescription:nil]];
-            iv.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:17 weight:NSFontWeightRegular];
+            iv.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:Z(17) weight:NSFontWeightRegular];
             iv.contentTintColor = NSColor.secondaryLabelColor;
             iv.accessibilityElement = NO;
             view = iv;
@@ -514,26 +658,28 @@ void tape_control(int type, int tag, int x, int y, int w, int h, TEXT(label), TE
             b.target = target;
             b.action = @selector(action:);
             b.controlSize = NSControlSizeLarge;
-            b.font = [NSFont systemFontOfSize:14];
+            b.font = [NSFont systemFontOfSize:Z(14)];
             view = b;
         } else if (type == 21) {
             NSScrollView *scroll = [NSTextView scrollableTextView];
             scroll.hasVerticalScroller = YES;
             scroll.borderType = NSNoBorder;
-            scroll.wantsLayer = YES;
-            scroll.layer.cornerRadius = 8;
-            scroll.layer.borderWidth = 1;
-            scroll.layer.borderColor = [NSColor colorWithWhite:.5 alpha:.33].CGColor;
+            // Always visible, so it is clear that the text goes on.
+            scroll.scrollerStyle = NSScrollerStyleLegacy;
+            scroll.autohidesScrollers = NO;
+            scroll.drawsBackground = NO;
             NSTextView *t = scroll.documentView;
             t.richText = NO;
+            t.drawsBackground = NO;
             t.allowsUndo = YES;
-            t.font = [NSFont systemFontOfSize:14];
+            t.font = [NSFont systemFontOfSize:Z(14)];
             t.textContainerInset = NSMakeSize(6,7);
             t.string = v;
             t.accessibilityLabel = s;
-            TapeGroup *group = [[TapeGroup alloc] initWithFrame:r];
+            TapeGroup *group = [[TapeSheet alloc] initWithFrame:r];
             group.tag = tag;
-            scroll.frame = group.bounds;
+            scroll.frame = NSInsetRect(group.bounds,2,3);
+            scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
             [group addSubview:scroll];
             view = group;
         } else {
@@ -542,6 +688,7 @@ void tape_control(int type, int tag, int x, int y, int w, int h, TEXT(label), TE
             view = box;
         }
         view.frame = r;
+        if (inPanel) anchor(view,type,tag,asked);
         if ([view isKindOfClass:NSControl.class]) ((NSControl *)view).tag = tag;
         if (s.length) view.accessibilityLabel = s;
         [canvas addSubview:view];
@@ -572,6 +719,7 @@ void tape_set(int tag, TEXT(text), bool add) {
             if (textN) [(NSComboBox *)c addItemWithObjectValue:STR(text)];
             else [(NSComboBox *)c removeAllItems];
         } else if ([c isKindOfClass:TapeGroup.class]) editor(c).string = STR(text);
+        else if ([(NSView *)c isKindOfClass:TapeMark.class]) ((TapeMark *)(NSView *)c).look = STR(text);
         else if (!add) {
             if ([c isKindOfClass:NSTextField.class] && ![(NSTextField *)c isEditable] && [c.stringValue isEqualToString:STR(text)]) return;
             c.stringValue = STR(text);
@@ -589,7 +737,14 @@ size_t tape_get(int tag, char *out, size_t n) {
             NSOpenPanel *p = NSOpenPanel.openPanel;
             p.canChooseDirectories = tag == -2; p.canChooseFiles = !p.canChooseDirectories;
             if (tag == -3) { p.allowedContentTypes = @[UTTypeApplicationBundle]; p.directoryURL = [NSURL fileURLWithPath:@"/Applications"]; }
-            else if (tag == -1) p.allowedContentTypes = @[UTTypeAudio, UTTypeMPEG4Movie, UTTypeQuickTimeMovie];
+            else if (tag == -1) {
+                NSMutableArray *types = [@[UTTypeAudio, UTTypeMovie, UTTypeVideo] mutableCopy];
+                for (NSString *ext in @[@"mkv", @"webm", @"avi", @"wmv", @"wma", @"asf", @"ts", @"mts", @"m2ts", @"ogg", @"opus"]) {
+                    UTType *type = [UTType typeWithFilenameExtension:ext];
+                    if (type) [types addObject:type];
+                }
+                p.allowedContentTypes = types;
+            }
             [NSApp activateIgnoringOtherApps:YES];
             if ([p runModal] != NSModalResponseOK) return 0;
             s = tag == -3 ? [NSBundle bundleWithURL:p.URL].bundleIdentifier : p.URL.path;
@@ -597,6 +752,7 @@ size_t tape_get(int tag, char *out, size_t n) {
             NSView *c = find(tag);
             if ([c isKindOfClass:NSPopUpButton.class]) s = @([(NSPopUpButton *)c indexOfSelectedItem]).stringValue;
             else if ([c isKindOfClass:TapeGroup.class]) s = editor(c).string;
+            else if ([c isKindOfClass:NSSlider.class]) s = @([(NSSlider *)c integerValue]).stringValue;
             else s = [(NSControl *)c stringValue];
         }
         if (!s || ![s getCString:out maxLength:n encoding:NSUTF8StringEncoding]) return 0;

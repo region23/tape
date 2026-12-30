@@ -1,0 +1,75 @@
+namespace tape
+
+// The sound of a meeting plays on its card. The host keeps one open file, and
+// recording or a voice sample closes it.
+priv const PLAYER_AT: i32 = 0
+priv const PLAYER_OPEN: i32 = 1
+priv const PLAYER_PAUSE: i32 = 2
+priv const PLAYER_RESUME: i32 = 3
+priv const PLAYER_SEEK: i32 = 4
+priv const PLAYER_ON: i32 = 5
+priv const PLAYER_SCALE: u64 = 10000 // The whole line of the slider.
+
+priv fn slider_of(at: u64, total: u64) -> u64 { if total == 0 { 0 } else { std.num.min(at, total) * PLAYER_SCALE / total } }
+priv fn moment_of(slider: u64, total: u64) -> u64 { std.num.min(slider, PLAYER_SCALE) * total / PLAYER_SCALE }
+priv fn player_time(at: u64, total: u64) -> str { "${timer(std.num.min(at, total) * 16)} / ${timer(total * 16)}" }
+
+priv fn close_player(mut a: App) needs { Desktop } {
+    let _ = Desktop.preview("", 0, 0)
+    a.heard = ""
+    a.playing = false
+}
+
+priv fn player_row(a: App, m: tape.library.Meeting, y: i32) needs { Desktop } {
+    let total = m.frames / 16
+    let open = !a.heard.is_empty() && a.heard == a.dir
+    let at = if open { std.num.max(Desktop.player(PLAYER_AT, "", 0), 0).to_u64() } else { 0 }
+    Desktop.control(1, 175, 344, y+11, 160, 21, player_time(at, total), "")
+    Desktop.control(30, 176, 294, y+33, 346, 20, "Место в записи", "${slider_of(at, total)}")
+    icon_button(177, 652, y+15, "Остановить", "stop.fill")
+    if !open { Desktop.enable(177, false, "") }
+    button(166, 692, y+15, 32, if a.playing { "Пауза" } else { "Слушать" }, 24, if a.playing { "pause.fill" } else { "play.fill" })
+}
+
+priv fn player_action(mut a: App, id: i32, m: tape.library.Meeting) needs { Desktop } {
+    if id == 177 { close_player(mut a); return }
+    let total = m.frames / 16
+    let target = moment_of(std.num.parse_u64(field(176)) ?? 0, total)
+    if a.heard == a.dir && Desktop.player(PLAYER_AT, "", 0) >= 0 {
+        if id == 176 { let _ = Desktop.player(PLAYER_SEEK, "", target) }
+        else { let _ = Desktop.player(if a.playing { PLAYER_PAUSE } else { PLAYER_RESUME }, "", 0) }
+    } else {
+        // Windows cannot rename the folder of an open file.
+        if std.os.target() is .Windows && locked(a, a.dir) { a.hint = LOCKED; return }
+        let leaf = std.path.file_name_in(std.path.host_flavor(), a.dir) ?? ""
+        if Desktop.player(PLAYER_OPEN, std.path.join_in(std.path.host_flavor(), a.dir, "$leaf.mp3"), if id == 176 { target } else { 0 }) < 0 {
+            close_player(mut a)
+            a.hint = "Не удалось открыть MP3. Проверьте файл в папке встречи."
+            return
+        }
+        a.heard = a.dir.clone()
+        a.length = total
+    }
+    a.playing = Desktop.player(PLAYER_ON, "", 0) == 1
+}
+
+// Moves the line and notices the end. Sound stops with the card out of sight.
+priv fn player_tick(mut a: App) needs { Desktop, std.sys.Fs } fails { std.sys.IoError } {
+    if a.heard.is_empty() { return }
+    let at = Desktop.player(PLAYER_AT, "", 0)
+    let shown = a.page == 24 && a.heard == a.dir
+    if at < 0 || (std.os.target() is .Windows && locked(a, a.heard)) { close_player(mut a); if !shown { return } }
+    else if a.playing && !(shown && Desktop.visible(1)) { let _ = Desktop.player(PLAYER_PAUSE, "", 0) }
+    let on = !a.heard.is_empty() && Desktop.player(PLAYER_ON, "", 0) == 1
+    if !shown { a.playing = on; return }
+    if (on != a.playing || a.heard.is_empty()) && !a.renaming { a.playing = on; meeting_page(a)?; return }
+    if !on { return }
+    Desktop.set(175, player_time(at.to_u64(), a.length), false)
+    Desktop.set(176, "${slider_of(at.to_u64(), a.length)}", false)
+}
+
+// The folder was renamed. The open file stays the same.
+priv fn moved(mut a: App, dir: str) {
+    if a.heard == a.dir { a.heard = dir.clone() }
+    a.dir = dir.clone()
+}

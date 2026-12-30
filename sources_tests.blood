@@ -1,7 +1,6 @@
 namespace tape
 test "Exact origins and path segments, no query history" {
     let .Some(s) = website("CoRp.Example:443/calls/*?token=q#s") else { assert false; return }
-    s.enabled = true
     assert s.identity == "https://corp.example"
     assert s.path == "/calls"
     assert matches(s, false, "https://corp.example/calls/1?t=secret")
@@ -12,58 +11,6 @@ test "Exact origins and path segments, no query history" {
     assert !matches(s, false, "http://corp.example/calls")
     assert !matches(s, false, "https://corp.example:444/calls")
 }
-test "No window, music, microphone or calendar can establish a call" {
-    let s = Source { label: "eXpress", app: true, identity: "test.bundle", enabled: true }
-    let g = Gate {}
-    let e = Observation { identity: "test.bundle", app: true, session: "main", ms: 10 }
-    assert observe(mut g, s, e, true) == .Wait
-    e.signal = .Joined
-    assert observe(mut g, s, e, true) == .Wait
-    e.verified = true
-    assert observe(mut g, s, e, true) == .Wait
-    e.ms = 3100
-    assert observe(mut g, s, e, true) == .Begin
-    e.signal = .Muted
-    assert observe(mut g, s, e, true) == .Wait
-    e.session = "another"
-    e.signal = .Closed
-    assert observe(mut g, s, e, true) == .Wait
-    e.session = "main"
-    e.signal = .Reconnecting
-    assert observe(mut g, s, e, true) == .Wait
-    e.ms = 4000
-    e.signal = .Joined
-    assert observe(mut g, s, e, true) == .Wait
-    e.signal = .Closed
-    assert observe(mut g, s, e, true) == .Stop
-}
-test "a single slow or hidden observation never ends a recorded call" {
-    let s = Source { label: "eXpress", app: true, identity: EXPRESS, enabled: true }
-    let e = Observation { identity: EXPRESS, app: true, session: "a", verified: true, signal: .Joined, ms: 0 }
-    let g = Gate { session: "a" }
-    for signal in [Signal.Unknown, .Ended, .Reconnecting] {
-        e.signal = signal
-        e.ms += 1000
-        assert observe(mut g, s, e, true) == .Wait
-        e.signal = .Joined
-        e.ms += 4000
-        assert observe(mut g, s, e, true) == .Wait
-    }
-    e.signal = .Ended
-    assert observe(mut g, s, e, true) == .Wait
-    e.ms += 4900
-    assert observe(mut g, s, e, true) == .Wait
-    e.ms += 200
-    assert observe(mut g, s, e, true) == .Stop
-    g = Gate { session: "a" }
-    e.signal = .Unknown
-    assert observe(mut g, s, e, true) == .Wait
-    e.ms += 14000
-    assert observe(mut g, s, e, true) == .Wait
-    e.ms += 1000
-    assert observe(mut g, s, e, true) == .Stop
-}
-
 test "joining up to ten minutes early still finds the event" {
     let events: Vec<Event> = [Event { id: "1", title: "Sync", start: 1000, end: 2800, origin: "", participants: [] }]
     assert overlaps(events, 940, "").len() == 1 && overlaps(events, 400, "").len() == 1
@@ -82,7 +29,7 @@ test "the MTS Link preset covers its meeting pages only" {
     let all = presets()
     for s in mut all {
         if s.identity != MTS_LINK { continue }
-        s.enabled = true
+        assert s.enabled != (std.os.target() is .Windows)
         assert matches(s, false, "https://my.mts-link.ru/j/123/456")
         assert !matches(s, false, "https://my.mts-link.ru.evil/j/123/456")
         assert !matches(s, false, "https://mts-link.ru/j/123")
@@ -91,92 +38,125 @@ test "the MTS Link preset covers its meeting pages only" {
     assert false
 }
 
-test "cancel pending start, stop on exclusion, debounce reconnection" {
-    let s = Source { label: "Телемост", identity: "https://telemost.yandex.ru", enabled: true }
-    let g = Gate {}
-    let e = Observation { identity: "https://telemost.yandex.ru/j/123?token=x", session: "one", ms: 10, verified: true, signal: .Joined }
-    assert observe(mut g, s, e, true) == .Wait
-    // A short sound together with a voice message is not a call.
-    e.ms = 1500
-    e.signal = .Reconnecting
-    assert observe(mut g, s, e, true) == .Wait
-    e.ms = 3100
-    e.signal = .Joined
-    assert observe(mut g, s, e, true) == .Wait
-    e.ms = 6000
-    assert observe(mut g, s, e, true) == .Wait
-    e.ms = 6100
-    assert observe(mut g, s, e, true) == .Begin
-    s.enabled = false
-    assert observe(mut g, s, e, true) == .Stop
-    s.enabled = true
-    assert observe(mut g, s, e, true) == .Wait
-    e.ms = 9200
-    assert observe(mut g, s, e, true) == .Begin
-    e.signal = .Reconnecting
-    assert observe(mut g, s, e, true) == .Wait
-    e.ms = 24200
-    assert observe(mut g, s, e, true) == .Stop
-}
-
-test "automatic capture needs microphone and sound together" {
-    assert call_signal(-1) == .Unknown
-    assert call_signal(0) == .Closed
-    assert call_signal(1) == .Reconnecting
-    assert call_signal(1 + 2) == .Reconnecting && call_signal(1 + 4) == .Reconnecting
-    assert call_signal(7) == .Joined
-    assert call_signal(7, false) == .Ended
-    // A muted or silent side does not end a recorded call.
-    assert call_signal(1 + 2, true, true) == .Muted && call_signal(1 + 4, true, true) == .Muted
-    assert call_signal(1, true, true) == .Reconnecting
-    assert call_signal(7, false, true) == .Ended && call_signal(0, true, true) == .Closed
-    assert !is_verified_app("ru.yandex.desktop.telemost.example")
-    assert !is_verified_app("ru.unlimitedtech.express.desktop.backup")
-    if !(std.os.target() is .Windows) {
-        assert is_verified_app(EXPRESS) && is_verified_app(TELEMOST) && is_verified_app(MTS_APP)
+// Feeds one second of evidence at a time, the way call_tick does.
+priv fn feed(mut g: Gate, use: Option<Use>, mut now: u64, seconds: u64, recording: bool = false) -> Decision {
+    for _ in 0..seconds {
+        now += 1000
+        let d = observe(mut g, use, now, recording)
+        if d != .Wait { return d }
     }
+    .Wait
 }
 
-test "automatic capture requires fresh verified session after invalid observation" {
-    let source = Source { label: "test", app: true, identity: EXPRESS, enabled: true }
-    let gate = Gate {}
-    let event = Observation { identity: EXPRESS, app: true, session: "one", ms: 1, verified: true, signal: .Joined }
-    assert observe(mut gate, source, event, true) == .Wait
-    event.verified = false
-    event.ms = 1000
-    assert observe(mut gate, source, event, true) == .Wait
-    event.verified = true
-    event.ms = 3500
-    assert observe(mut gate, source, event, true) == .Wait
-    event.ms = 9000
-    assert observe(mut gate, source, event, true) == .Wait
-    event.ms = 12000
-    assert observe(mut gate, source, event, true) == .Begin
-    assert observe(mut gate, source, event, false) == .Stop
+test "automatic capture finds known calls without any list" {
+    let none: Vec<Source> = []
+    let uses = parse_uses("2 us.zoom.xos\n4 com.apple.Music\n6 com.google.Chrome\n\n", none)
+    assert uses.len() == 2
+    assert uses[0].kind == .Meeting && uses[0].mic && !uses[0].sound
+    assert uses[1].kind == .Browser && uses[1].mic && uses[1].sound
+    assert call_kind(none, EXPRESS) == .Some(.Chat) && call_kind(none, "com.apple.Safari") == .Some(.Browser)
+    assert call_kind(none, "com.apple.VoiceMemos") is .None && call_kind(none, "ru.unlimitedtech.express.desktop.copy") is .None
+    // The list adds an unknown application and excludes a known one.
+    let list: Vec<Source> = [
+        Source { label: "corp", app: true, identity: "example.corp.calls", enabled: true }
+        Source { label: "zoom", app: true, identity: "us.zoom.xos" }
+    ]
+    assert call_kind(list, "example.corp.calls") == .Some(.Chat) && call_kind(list, "us.zoom.xos") is .None
 }
 
-test "automatic capture matches a browser call to an open listed page" {
+test "automatic capture starts after three seconds of microphone and sound" {
+    let u = Use { bundle: EXPRESS, mic: true, sound: true }
+    let g = Gate {}
+    let now: u64 = 0
+    assert feed(mut g, .Some(u.clone()), mut now, 3) == .Wait
+    assert feed(mut g, .Some(u.clone()), mut now, 1) == .Begin && g.session == EXPRESS && g.spoken
+    // Sound may come and go while people take turns.
+    g = Gate {}
+    let quiet = Use { sound: false, ..u.clone() }
+    assert feed(mut g, .Some(quiet), mut now, 4) == .Wait
+    assert feed(mut g, .Some(u.clone()), mut now, 1) == .Begin
+    // A pause in observation, e.g. sleep, starts the count again.
+    g = Gate {}
+    assert feed(mut g, .Some(u.clone()), mut now, 3) == .Wait
+    now += 60000
+    assert feed(mut g, .Some(u.clone()), mut now, 3) == .Wait
+}
+
+test "automatic capture tells a call from a voice message, music and a notification" {
+    let now: u64 = 0
+    let g = Gate {}
+    let voice = Use { bundle: "ru.keepcoder.Telegram", mic: true }
+    assert feed(mut g, .Some(voice), mut now, 300) == .Wait
+    let music = Use { bundle: CHROME, kind: .Browser, sound: true }
+    assert feed(mut g, .Some(music.clone()), mut now, 300) == .Wait
+    assert feed(mut g, .Some(Use { bundle: EXPRESS, sound: true }), mut now, 300) == .Wait
+    // Alone in a meeting room: the microphone is on, nobody plays anything.
+    let alone = Use { bundle: CHROME, kind: .Browser, mic: true }
+    assert feed(mut g, .Some(alone.clone()), mut now, 12) == .Wait
+    assert feed(mut g, .Some(alone.clone()), mut now, 1) == .Begin
+}
+
+test "automatic capture notices a call joined with the microphone off" {
+    let now: u64 = 0
+    let g = Gate {}
+    let page = Use { bundle: CHROME, kind: .Browser, sound: true, page: .Open }
+    assert feed(mut g, .Some(page.clone()), mut now, 12) == .Wait
+    assert feed(mut g, .Some(page.clone()), mut now, 1) == .Begin && !g.spoken
+    g = Gate {}
+    assert feed(mut g, .Some(Use { bundle: TELEMOST, kind: .Meeting, sound: true }), mut now, 13) == .Begin
+    g = Gate {}
+    assert feed(mut g, .Some(Use { mic: true, page: .Excluded, ..page.clone() }), mut now, 60) == .Wait
+}
+
+test "automatic capture ends after silence or when the page is left" {
+    let now: u64 = 0
+    let on = Use { bundle: CHROME, kind: .Browser, mic: true, sound: true, page: .Open }
+    let muted = Use { mic: false, ..on.clone() }
+    let g = Gate {}
+    assert feed(mut g, .Some(on.clone()), mut now, 4) == .Begin
+    assert feed(mut g, .Some(muted.clone()), mut now, 600, true) == .Wait
+    assert feed(mut g, .Some(Use { sound: false, ..muted.clone() }), mut now, 14, true) == .Wait
+    assert feed(mut g, .Some(on.clone()), mut now, 5, true) == .Wait
+    assert feed(mut g, .Some(Use { page: .Closed, ..on.clone() }), mut now, 4, true) == .Wait
+    assert feed(mut g, .Some(on.clone()), mut now, 1, true) == .Wait
+    assert feed(mut g, .Some(Use { page: .Closed, ..on.clone() }), mut now, 5, true) == .Stop && g.session.is_empty()
+    g = Gate {}
+    assert feed(mut g, .Some(on.clone()), mut now, 4) == .Begin
+    assert feed(mut g, .None, mut now, 14, true) == .Wait
+    assert feed(mut g, .None, mut now, 1, true) == .Stop
+}
+
+test "automatic capture does not repeat a refused call" {
+    let now: u64 = 0
+    let on = Use { bundle: CHROME, kind: .Browser, mic: true, sound: true }
+    let g = Gate {}
+    assert feed(mut g, .Some(on.clone()), mut now, 4) == .Begin
+    // Refused: recording is false. Muting for half a minute is still that call.
+    assert feed(mut g, .Some(on.clone()), mut now, 3600) == .Wait
+    assert feed(mut g, .Some(Use { mic: false, ..on.clone() }), mut now, 30) == .Wait
+    assert feed(mut g, .Some(on.clone()), mut now, 60) == .Wait
+    // The call is over although music plays on. The next one is offered again.
+    assert feed(mut g, .Some(Use { mic: false, ..on.clone() }), mut now, 61) == .Stop
+    assert feed(mut g, .Some(on.clone()), mut now, 4) == .Begin
+}
+
+test "automatic capture names a listed page and follows it" {
     let site = Source { label: "corp", identity: "https://corp.example", path: "/calls", enabled: true }
-    let other = Source { label: "other", identity: "https://other.example", enabled: true }
-    let app = Source { label: "app", app: true, identity: EXPRESS, enabled: true }
-    let all: Vec<Source> = [app, site.clone(), other]
-    let tabs = "https://news.example/\nhttps://corp.example/calls/1"
-    assert site_calls(all, CHROME, 7, .Some("https://corp.example/calling"), "") is .None
-    assert site_calls(all, CHROME, 7, .Some(""), "") is .None
-    assert site_calls(all, CHROME, 7, .None, "") is .None
-    let .Some(call) = site_calls(all, CHROME, 7, .Some(tabs.clone()), "") else { assert false; return }
-    assert call.signal == .Joined && call.origin == "https://corp.example" && call.bundle == CHROME
-    // With two listed pages open the site stays unnamed.
-    let .Some(both) = site_calls(all, CHROME, 7, .Some("$tabs\nhttps://other.example/x"), "") else { assert false; return }
-    assert both.origin.is_empty() && both.src.identity == site.identity
-    let held = call_session(CHROME, site)
-    let .Some(muted) = site_calls(all, CHROME, 5, .Some(tabs.clone()), held) else { assert false; return }
-    assert muted.signal == .Muted
-    let .Some(left) = site_calls(all, CHROME, 7, .Some("https://other.example/x"), held) else { assert false; return }
-    assert left.signal == .Ended && left.src.identity == site.identity
-    let .Some(blind) = site_calls(all, CHROME, 7, .None, held) else { assert false; return }
-    assert blind.signal == .Unknown
-    all[1].enabled = false
-    assert site_calls(all, CHROME, 7, .Some(tabs.clone()), "") is .None
-    assert site_calls(all, CHROME, 7, .Some(tabs.clone()), held) is .None
+    let meet = Source { label: "meet", identity: MEET, enabled: true }
+    let list: Vec<Source> = [site, meet]
+    let u = Use { bundle: CHROME, kind: .Browser, mic: true }
+    page_use(mut u, list, "https://news.example/\nhttps://corp.example/calling\nhttps://meet.google.com/")
+    assert u.page == .Unknown && u.site is .None
+    page_use(mut u, list, "https://news.example/\nhttps://corp.example/calls/1")
+    let .Some(found) = u.site else { assert false; return }
+    assert u.page == .Open && found.identity == "https://corp.example"
+    assert held_page(u.site, .Some("https://corp.example/calls/1")) == .Open
+    assert held_page(u.site, .Some("https://corp.example/")) == .Closed
+    assert held_page(u.site, .None) == .Unknown && held_page(.None, .Some("")) == .Unknown
+    list[0].enabled = false
+    let off = Use { bundle: CHROME, kind: .Browser, mic: true }
+    page_use(mut off, list, "https://corp.example/calls/1")
+    assert off.page == .Excluded && weight(off) == 0
+    page_use(mut off, list, "https://corp.example/calls/1\nhttps://meet.google.com/abc-defg-hij")
+    assert off.page == .Open
 }

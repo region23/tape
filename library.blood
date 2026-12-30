@@ -160,6 +160,25 @@ pub fn latest(root: str, unfinished: bool) -> str needs { std.sys.Fs } fails { s
     result
 }
 
+pub struct Entry { pub dir: str, pub meeting: Meeting }
+
+/// Newest first. Other folders are skipped.
+pub fn list(root: str) -> Vec<Entry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let result: Vec<Entry> = []
+    if !std.sys.Fs.exists(root)? { return result }
+    for entry in std.sys.Fs.list(root)? {
+        if !(entry.kind is .Dir) { continue }
+        let dir = joined(root, entry.name)
+        let .Ok(meeting) = try read(dir) else { continue }
+        result.push(Entry { dir, meeting })
+    }
+    // Folder names break ties and never change the order of dates.
+    result.sort_by { (x: Entry, y: Entry) -> Ordering =>
+        if x.meeting.start_unix != y.meeting.start_unix { y.meeting.start_unix.cmp(x.meeting.start_unix) } else { y.dir.cmp(x.dir) }
+    }
+    result
+}
+
 /// Oldest first. Skip a recording another Mac may still be writing into a
 /// shared folder, and leave old interrupted meetings to an explicit restore.
 pub fn unfinished(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
@@ -393,7 +412,12 @@ pub fn import_audio(root: str, source: str) -> str
     let format = match ext.ascii_lower_str() {
         "wav" => "wav"
         "mp3" => "mp3"
-        "m4a" | "mp4" | "mov" => "mov"
+        "m4a" | "mp4" | "mov" | "m4v" | "3gp" => "mov"
+        "mkv" | "webm" => "matroska"
+        "avi" => "avi"
+        "wmv" | "wma" | "asf" => "asf"
+        "ts" | "mts" | "m2ts" => "mpegts"
+        "mpg" | "mpeg" => "mpeg"
         "aac" => "aac"
         "ogg" | "opus" => "ogg"
         "flac" => "flac"

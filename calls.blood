@@ -1,130 +1,150 @@
 namespace tape
 
-// One call in an allowed application or on an allowed site. The native adapter
-// reports audio use and tab addresses. Choices, consent and timeouts stay here.
+// Finds calls in applications and browsers by their use of the microphone and
+// sound. The native adapter only reports that use and tab addresses. The rules,
+// consent and timeouts stay in Blood.
 priv struct CallWatch {
     gate: Gate = Gate {}
     client: str = ""
     checked: u64 = 0
-    asked: bool = false
-}
-
-priv struct Call {
-    src: Source
-    bundle: str
-    origin: str = ""
-    signal: Signal
+    tabs: Option<str> = .None
+    tabs_of: str = ""
+    tabs_at: u64 = 0
 }
 
 priv const CALL_ENDED: str = "Звонок завершён. Запись остановлена, встреча обрабатывается."
 
 priv fn capture_label(a: App) -> str needs { Desktop } {
-    app_name(if a.call.client.is_empty() { a.prefs.selected_app } else { a.call.client })
+    app_name(a.app)
+}
+
+// "6 com.example": 2 is the microphone, 4 is sound.
+priv fn parse_uses(text: str, sources: Vec<Source>) -> Vec<Use> {
+    let list: Vec<Use> = []
+    for row in text.lines() {
+        if row.len() < 3 { continue }
+        let bundle = row[2..].clone()
+        let .Some(kind) = call_kind(sources, bundle) else { continue }
+        list.push(Use { bundle, kind, mic: row.starts_with("2") || row.starts_with("6"), sound: row.starts_with("4") || row.starts_with("6") })
+    }
+    list
+}
+
+priv fn scan(sources: Vec<Source>) -> Option<Vec<Use>> needs { Desktop } {
+    let data = Vec.filled<u8>(16384, 0)
+    let n = Desktop.call_scan(mut data.items.slice_mut(0, 16384))
+    if n < 0 { return .None }
+    let .Ok(text) = try std.text.from_utf8_slice(data.view_of()[..n.to_u64()]) else { return .None }
+    .Some(parse_uses(text, sources))
 }
 
 // The user may think over the prompt for a while. A single slow answer must
 // not cancel a confirmed start.
-priv fn still_calling(bundle: str) -> bool needs { Desktop } {
+priv fn still_calling(a: App, bundle: str) -> bool needs { Desktop } {
     for _ in 0..5 {
-        match call_signal(Desktop.call_state(bundle), true, true) {
-            .Joined | .Muted => return true
-            .Unknown => {}
-            _ => return false
+        for u in scan(a.prefs.sources) ?? [] { if u.bundle == bundle { return true } }
+        let _ = Desktop.poll(100)
+    }
+    false
+}
+
+// The listed meeting among the open tabs. The home page of a site is not one.
+priv fn page_use(mut u: Use, sources: Vec<Source>, tabs: str) {
+    for tab in tabs.split("\n") {
+        let .Some(here) = website(tab) else { continue }
+        for s in sources {
+            if !matches(s, false, tab) || (s.path == "/" && here.path == "/") { continue }
+            if s.enabled { u.page = .Open; u.site = .Some(s.clone()); return }
+            u.page = .Excluded
         }
     }
-    false
 }
 
-priv fn call_session(bundle: str, src: Source) -> str { "$bundle ${src.identity}${src.path}" }
-
-priv fn page_open(src: Source, tabs: str) -> bool {
-    for page in tabs.split("\n") { if matches(src, false, page) { return true } }
-    false
+priv fn held_page(site: Option<Source>, tabs: Option<str>) -> Page {
+    let .Some(s) = site else { return .Unknown }
+    let .Some(text) = tabs else { return .Unknown }
+    for tab in text.split("\n") { if matches(s, false, tab) { return .Open } }
+    .Closed
 }
 
-// The calls one browser can hold. A recorded call stays with its own source.
-priv fn site_calls(sources: Vec<Source>, bundle: str, mask: i32, tabs: Option<str>, held: str) -> Option<Call> {
-    let call: Option<Call> = .None
-    for s in sources {
-        if !s.enabled || s.app { continue }
-        let own = held == call_session(bundle, s)
-        if !held.is_empty() && !own { continue }
-        let open = page_open(s, tabs ?? "")
-        if !own && !open { continue }
-        let signal = if tabs is .None { Signal.Unknown } else { call_signal(mask, open, own) }
-        // Two listed sites are open. The recording is the same, its site is not known.
-        let origin = if call is .None { s.identity.clone() } else { "" }
-        let src = if call is .Some(first) { first.src.clone() } else { s.clone() }
-        call = .Some(Call { src, bundle: bundle.clone(), origin, signal })
-    }
-    call
-}
-
-priv fn browser_tabs(mut a: App, bundle: str) -> Option<str> needs { Desktop } {
-    if !a.call.asked && Desktop.permission(5, false) == 0 {
-        a.call.asked = true
-        let _ = Desktop.permission(5, true)
-    }
+// Music plays for hours. Without the microphone look at the tabs less often.
+priv fn browser_tabs(mut a: App, bundle: str, now: u64, often: bool) -> Option<str> needs { Desktop } {
+    if bundle != CHROME && bundle != YANDEX { return .None }
+    if !often && a.call.tabs_of == bundle && now < a.call.tabs_at + 5000 { return a.call.tabs.clone() }
     let data = Vec.filled<u8>(65536, 0)
     let n = Desktop.call_tabs(bundle, mut data.items.slice_mut(0, 65536))
-    if n < 0 { return .None }
-    (try std.text.from_utf8_slice(data.view_of()[..n.to_u64()])).ok()
+    a.call.tabs = if n < 0 { .None } else { (try std.text.from_utf8_slice(data.view_of()[..n.to_u64()])).ok() }
+    a.call.tabs_of = bundle.clone()
+    a.call.tabs_at = now
+    a.call.tabs.clone()
 }
 
-priv fn find_calls(mut a: App) -> Vec<Call> needs { Desktop } {
-    let found: Vec<Call> = []
+// Several applications may look like a call. The strongest evidence wins, and
+// the prompt names the application, so the user decides.
+priv fn weight(u: Use) -> i32 {
+    if u.page == .Excluded { return 0 }
+    if u.mic && u.sound { return 4 }
+    if u.mic { return if u.kind == .Chat { 1 } else { 3 } }
+    if u.kind == .Meeting || u.page == .Open { 2 } else { 0 }
+}
+
+priv fn find_call(mut a: App, uses: Vec<Use>, now: u64) -> Option<Use> needs { Desktop } {
     let held = a.call.gate.session.clone()
-    let sites = false
-    for s in a.prefs.sources {
-        if !s.enabled { continue }
-        if !s.app { sites = true; continue }
-        let own = held == call_session(s.identity, s)
-        if !is_verified_app(s.identity) || (!held.is_empty() && !own) { continue }
-        let signal = call_signal(Desktop.call_state(s.identity), true, own)
-        if own || signal == .Joined { found.push(Call { src: s.clone(), bundle: s.identity.clone(), signal }) }
+    if !held.is_empty() {
+        let found = Use { bundle: held.clone() }
+        for u in uses { if u.bundle == held { found = u.clone() } }
+        if a.call.gate.site.is_some() { found.page = held_page(a.call.gate.site, browser_tabs(mut a, held, now, true)) }
+        return .Some(found)
     }
-    if !sites { return found }
-    for bundle in [CHROME, YANDEX] {
-        if !held.is_empty() && !held.starts_with("$bundle ") { continue }
-        let mask = Desktop.call_state(bundle)
-        // Tabs are read only while this browser both records and plays sound.
-        if held.is_empty() && call_signal(mask) != .Joined { continue }
-        let tabs = browser_tabs(mut a, bundle)
-        if site_calls(a.prefs.sources, bundle, mask, tabs, held) is .Some(call) { found.push(call) }
+    let best: Option<Use> = .None
+    let top = 0
+    for item in uses {
+        let u = item.clone()
+        if u.kind == .Browser && browser_tabs(mut a, u.bundle, now, u.mic) is .Some(tabs) { page_use(mut u, a.prefs.sources, tabs) }
+        if weight(u) > top { top = weight(u); best = .Some(u) }
     }
-    found
+    best
+}
+
+priv fn call_ended(mut a: App) needs { Machine } fails { std.sys.IoError } {
+    a.call.client = ""
+    if a.live {
+        recording_action(mut a, 5)?
+        Desktop.alert(CALL_ENDED)
+    }
 }
 
 priv fn call_tick(mut a: App) needs { Machine } fails { std.sys.IoError } {
     if a.demo || std.os.target() is .Windows { return }
-    if !running(a) { a.call.client = "" }
-    else if a.call.client.is_empty() { return }
     let now = std.sys.Clock.now() / 1000000
+    if !running(a) { a.call.client = "" }
+    else if a.call.client.is_empty() {
+        // Recorded by hand. Do not offer the same call again after a stop.
+        if a.live { a.call.gate = Gate { session: a.app.clone(), spoken: true, seen: now } }
+        return
+    }
     if now < a.call.checked + 800 { return }
     a.call.checked = now
-    let found = if a.prefs.automatic && permitted() { find_calls(mut a) } else { [] }
-    // Two calls at once: do not guess which one to record.
-    if found.len() > 1 { a.call.gate = Gate {}; return }
-    let decision = Decision.Stop
-    for call in found {
-        let event = Observation {
-            session: call_session(call.bundle, call.src), app: call.src.app, verified: true, signal: call.signal, ms: now,
-            identity: if call.src.app { call.src.identity.clone() } else { "${call.src.identity}${call.src.path}" }
-        }
-        decision = observe(mut a.call.gate, call.src, event, true)
-        if decision == .Begin {
-            a.call.client = call.bundle.clone()
-            start_capture(mut a, true, call.bundle, call.origin)?
-            if !a.live { a.call.client = "" }
-            return
-        }
-    }
-    if decision == .Stop {
+    let held = a.call.gate.session.clone()
+    let excluded = !held.is_empty() && call_kind(a.prefs.sources, held) is .None
+    if !a.prefs.automatic || !permitted() || excluded {
         a.call.gate = Gate {}
-        a.call.client = ""
-        if a.live {
-            recording_action(mut a, 5)?
-            Desktop.alert(CALL_ENDED)
+        call_ended(mut a)?
+        return
+    }
+    let .Some(uses) = scan(a.prefs.sources) else { return }
+    let use = find_call(mut a, uses, now)
+    match observe(mut a.call.gate, use, now, a.live) {
+        .Wait => {}
+        .Stop => call_ended(mut a)?
+        .Begin => {
+            let bundle = a.call.gate.session.clone()
+            let site = if a.call.gate.site is .Some(s) { s.identity.clone() } else { "" }
+            a.call.client = bundle.clone()
+            start_capture(mut a, true, bundle, site)?
+            // The answer may have taken longer than the grace period.
+            a.call.gate.seen = std.sys.Clock.now() / 1000000
+            if !a.live { a.call.client = "" }
         }
     }
 }

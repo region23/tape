@@ -1,4 +1,7 @@
 #include "host.h"
+#include <objbase.h>
+#include <propidl.h>
+#include <mfplay.h>
 #include <shlobj.h>
 #include <commdlg.h>
 #include <mmsystem.h>
@@ -51,7 +54,7 @@ size_t choose_path(int tag,char *out,size_t cap) {
         if (!ok) return 0;
     } else {
         OPENFILENAMEW p={.lStructSize=sizeof(p),.hwndOwner=owner(),.lpstrFile=path,.nMaxFile=ARRAYSIZE(path),
-            .lpstrFilter=tag==-3 ? L"Приложения\0*.exe\0" : L"Аудио\0*.wav;*.mp3;*.m4a;*.mp4;*.mov;*.ogg;*.flac;*.aac;*.opus;*.aiff;*.aif\0",
+            .lpstrFilter=tag==-3 ? L"Приложения\0*.exe\0" : L"Аудио и видео\0*.wav;*.mp3;*.m4a;*.mp4;*.mov;*.ogg;*.flac;*.aac;*.opus;*.aiff;*.aif;*.m4v;*.3gp;*.mkv;*.webm;*.avi;*.wmv;*.wma;*.asf;*.ts;*.mts;*.m2ts;*.mpg;*.mpeg\0",
             .Flags=OFN_EXPLORER|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_FILEMUSTEXIST|OFN_DONTADDTORECENT};
         if (!GetOpenFileNameW(&p)) return 0;
     }
@@ -141,8 +144,35 @@ int tape_secret(int mode,SLICE(base),SLICE(key),char *out,size_t cap) {
     return n;
 }
 
+// MCI guesses the length of a VBR file and seeks to a wrong place, so the MP3 of
+// a meeting plays through Media Foundation. Editions of Windows without it only
+// lose this button. Calls return before they take effect.
+static IMFPMediaPlayer *meeting;
+static bool wanted, started, waiting;
+static uint64_t target;
+static ULONGLONG target_until;
+static const GUID ticks; // MFP_POSITIONTYPE_100NS
+static void meeting_close(void) {
+    if (!meeting) return;
+    IMFPMediaPlayer_Shutdown(meeting);
+    IMFPMediaPlayer_Release(meeting);
+    meeting=NULL;
+}
+static void meeting_seek(uint64_t ms) {
+    PROPVARIANT to={.vt=VT_I8};
+    to.hVal.QuadPart=(LONGLONG)ms*10000;
+    target=ms; target_until=GetTickCount64()+400;
+    waiting=FAILED(IMFPMediaPlayer_SetPosition(meeting,&ticks,&to)); // Not loaded yet.
+}
+static int64_t meeting_at(void) {
+    PROPVARIANT at={0};
+    if (FAILED(IMFPMediaPlayer_GetPosition(meeting,&ticks,&at))) return (int64_t)target;
+    if (waiting) meeting_seek(target);
+    return GetTickCount64()<target_until ? (int64_t)target : at.hVal.QuadPart/10000;
+}
 bool tape_preview(SLICE(path),uint64_t start,uint64_t end) {
     static MCIDEVICEID id;
+    meeting_close();
     if (id) { mciSendCommandW(id,MCI_CLOSE,MCI_WAIT,0); id=0; }
     if (!pathN) return true;
     if (end<=start || end>UINT32_MAX) return false;
@@ -161,11 +191,47 @@ bool tape_preview(SLICE(path),uint64_t start,uint64_t end) {
     return false;
 }
 
+// Commands are listed in desktop.blood.
+int64_t tape_player(int command,SLICE(path),uint64_t ms) {
+    if (command==1) {
+        tape_preview("",0,0,0);
+        static HRESULT (STDAPICALLTYPE *create)(LPCWSTR,BOOL,MFP_CREATION_OPTIONS,IMFPMediaPlayerCallback *,HWND,IMFPMediaPlayer **);
+        if (!create) {
+            HMODULE lib=LoadLibraryExW(L"mfplay.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if (lib) create=(void *)GetProcAddress(lib,"MFPCreateMediaPlayer");
+        }
+        WCHAR *s=WIDE(path);
+        IMFPMediaItem *item=NULL;
+        bool ok=s && create && SUCCEEDED(create(NULL,FALSE,0,NULL,NULL,&meeting)) &&
+            SUCCEEDED(IMFPMediaPlayer_CreateMediaItemFromURL(meeting,s,TRUE,0,&item)) &&
+            SUCCEEDED(IMFPMediaPlayer_SetMediaItem(meeting,item));
+        if (item) IMFPMediaItem_Release(item);
+        free(s);
+        if (!ok) { meeting_close(); return -1; }
+        if (wcsstr(GetCommandLineW(),L"--smoke")) IMFPMediaPlayer_SetMute(meeting,TRUE);
+        target=0; target_until=0; waiting=false;
+        if (ms) meeting_seek(ms);
+    }
+    if (!meeting) return -1;
+    if (command==4) meeting_seek(ms);
+    if (command==2) { IMFPMediaPlayer_Pause(meeting); wanted=false; }
+    if (command==1 || command==3) {
+        if (FAILED(IMFPMediaPlayer_Play(meeting))) return -1;
+        wanted=true; started=false;
+    }
+    MFP_MEDIAPLAYER_STATE state=MFP_MEDIAPLAYER_STATE_EMPTY;
+    IMFPMediaPlayer_GetState(meeting,&state);
+    if (state==MFP_MEDIAPLAYER_STATE_PLAYING) started=true;
+    // The end of the file stops the player and returns it to the beginning.
+    else if (wanted && started && state==MFP_MEDIAPLAYER_STATE_STOPPED) { wanted=started=false; target=0; }
+    return command==5 ? wanted : meeting_at();
+}
+
 // There is no EventKit or call detector on this target.
 // Report unavailable rather than infer a call from an open window or URL.
 size_t tape_events(int64_t start,char *out,size_t cap) { (void)start; (void)out; (void)cap; return 0; }
 // Lists are paged on this target and a stopped stream ends the capture.
 void tape_scroll(int tag,int x,int y,int w,int h,int content) { (void)tag; (void)x; (void)y; (void)w; (void)h; (void)content; }
 int32_t tape_capture_missing(void) { return 0; }
-int32_t tape_call_state(SLICE(bundle)) { (void)bundle; (void)bundleN; return 0; }
+int32_t tape_call_scan(char *out,size_t cap) { (void)out; (void)cap; return 0; }
 int32_t tape_call_tabs(SLICE(bundle),char *out,size_t cap) { (void)bundle; (void)bundleN; (void)out; (void)cap; return -1; }

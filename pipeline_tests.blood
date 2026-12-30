@@ -4,7 +4,7 @@ test "saved settings round-trip without credentials or URL query" {
     let .Some(site) = website("intra.example/call/*?token=drop") else { assert false; return }
     let cfg = Settings {
         root: "/private/test"
-        ai: tape.llm.Config { model: "test", focus: "Риски" }
+        ai: tape.llm.Config { model: "test", prompt: "Риски" }
         keyed: true
         sources: [site]
     }
@@ -12,9 +12,28 @@ test "saved settings round-trip without credentials or URL query" {
     assert !text.contains("drop")
     assert !text.contains("api_key")
     let read = std.json.decode<Settings>(text)?
-    assert read.keyed && read.ai.focus == "Риски"
+    assert read.keyed && read.ai.prompt == "Риски"
     assert read.sources[0].identity == "https://intra.example"
     assert read.sources[0].path == "/call"
+}
+
+test "the old focus and context fields move into the prompt" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-focus")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("settings.json")?
+        std.sys.write_text(path, std.json.encode(Settings { root: "/r", ai: tape.llm.Config { focus: "Риски", window: 4096 } }))?
+        let damaged = ""
+        let cfg = load_settings(path, "/default", mut damaged)?
+        assert cfg.ai.focus.is_empty() && cfg.ai.window == 0
+        assert cfg.ai.prompt.starts_with(tape.llm.default_prompt()) && cfg.ai.prompt.contains("«Риски»")
+    }
+}
+
+test "the player line covers the whole recording" {
+    assert slider_of(0, 0) == 0 && slider_of(5000, 10000) == 5000 && slider_of(90, 60) == PLAYER_SCALE
+    assert moment_of(5000, 3600000) == 1800000 && moment_of(99999, 60) == 60
+    assert player_time(61000, 3700000) == "01:01 / 1:01:40"
 }
 
 test "a damaged settings file is set aside and never blocks the launch" {
@@ -32,15 +51,23 @@ test "a damaged settings file is set aside and never blocks the launch" {
         std.sys.write_text(path, std.json.encode(Settings { root: "/mine" }))?
         let old = load_settings(path, "/default", mut damaged)?
         assert old.root == "/mine" && damaged.is_empty()
-        // Settings from 0.1.0 receive the new presets once, switched off.
+        // Settings from 0.1.0 receive the new presets once.
         assert old.sources.len() == presets().len() - 2 && old.sources[0].identity == MTS_LINK
-        for src in old.sources { assert !src.enabled }
+        let mac = !(std.os.target() is .Windows)
+        for src in old.sources { assert src.enabled == mac }
         // 0.1.1 already offered the MTS Link site.
         old.sources = []
         old.catalog = 1
         std.sys.write_text(path, std.json.encode(old))?
         old = load_settings(path, "/default", mut damaged)?
-        for src in old.sources { assert src.app && src.identity != MTS_LINK }
+        for src in old.sources { assert src.identity != MTS_LINK }
+        // 0.1.2 had everything off. Its list is switched on once.
+        old.sources = [Source { label: "corp", identity: "https://corp.example" }]
+        old.catalog = 2
+        std.sys.write_text(path, std.json.encode(old))?
+        old = load_settings(path, "/default", mut damaged)?
+        assert old.sources[0].enabled == mac && old.catalog == 3
+        if mac { assert old.sources.len() == 2 && old.sources[1].identity == MEET }
         old.sources = []
         std.sys.write_text(path, std.json.encode(old))?
         assert load_settings(path, "/default", mut damaged)?.sources.is_empty()
@@ -95,7 +122,7 @@ test "a deleted meeting folder is forgotten" {
         assert Desktop.start() == 1
         let a = App { prefs: Settings { root: t.path().clone() }, home: t.path().clone(), demo: true, dir: t.join("gone")? }
         settings_page(mut a, 26)?
-        assert a.dir.is_empty() && a.page == 24 && a.hint.contains("удалена")
+        assert a.dir.is_empty() && a.page == 28 && a.hint.contains("удалена")
         Desktop.show(-2)
     }
 }
@@ -109,7 +136,7 @@ test "loopback OpenAI fixture retries after an LLM failure without changing the 
         tape.library.stop(dir)?
         let words = "[00:15] Speaker 1 — A \"test\" at C:\\demo\n[00:30] Я — новая строка\n"
         tape.library.save_transcript(dir, words, "fixture")?
-        let cfg = tape.llm.Config { base: "http://example.invalid", model: "retry", prompt: "Сформируй итоги.", focus: "тест" }
+        let cfg = tape.llm.Config { base: "http://example.invalid", model: "retry", prompt: "Сформируй итоги." }
         let failure = summarize_audio(dir, cfg, "")?
         assert !failure.error.is_empty()
         let m = tape.library.read(dir)?

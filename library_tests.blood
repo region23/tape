@@ -83,6 +83,15 @@ test "crash recovery ignores torn frames and verifies a real VBR MP3 and import"
         assert read(imported)?.source == "import"
         assert !std.sys.Fs.exists(joined(imported, "mic.wav"))?
         assert read(imported)?.frames == SAMPLE_RATE
+        // A recorded call is often a video. Only its sound is kept.
+        for (name, codec) in [("call.mkv", "copy"), ("call.mp4", "copy"), ("call.avi", "copy")] {
+            let video = joined(t.path(), name)
+            run_codec(["-f", "lavfi", "-i", "color=c=black:s=64x64:d=1", "-f", "mp3", "-i", file.clone(),
+                "-map", "0:v:0", "-map", "1:a:0", "-c:v", "mpeg4", "-c:a", codec.clone(), video.clone()])?
+            let call = import_audio(t.path(), video)?
+            assert read(call)?.frames >= SAMPLE_RATE && read(call)?.source == "import"
+        }
+        assert (try import_audio(t.path(), joined(t.path(), "notes.txt"))).is_err()
     }
 }
 

@@ -13,6 +13,9 @@ priv struct Meters {
     frames: u64 = 0
     mic_sum: u64 = 0
     remote_sum: u64 = 0
+    still: u64 = 0 // Whole minutes without conversation, in frames.
+    minute: u64 = 0
+    loud: u64 = 0
 }
 
 priv fn meter_level(sum: u64, frames: u64) -> u8 {
@@ -32,6 +35,20 @@ priv fn meter_level(sum: u64, frames: u64) -> u8 {
     }
     level
 }
+
+// Two loud seconds within a minute are a conversation. A cough or a click in an
+// empty room is not.
+priv fn settle(mut m: Meters, loud: bool) {
+    m.minute += METER_FRAMES
+    if loud { m.loud += METER_FRAMES }
+    let talk = m.loud >= tape.library.SAMPLE_RATE * 2
+    if !talk && m.minute < tape.library.SAMPLE_RATE * 60 { return }
+    m.still = if talk { 0 } else { m.still + m.minute }
+    m.minute = 0
+    m.loud = 0
+}
+
+priv const FORGOTTEN: u64 = tape.library.SAMPLE_RATE * 60 * 15
 
 priv fn meter_packet(mut m: Meters, pcm: [u8]) {
     let offset: u64 = 0
@@ -59,6 +76,7 @@ priv fn meter_packet(mut m: Meters, pcm: [u8]) {
             m.frames = 0
             m.mic_sum = 0
             m.remote_sum = 0
+            settle(mut m, mic > 0 || remote > 0)
         }
         offset += count
     }

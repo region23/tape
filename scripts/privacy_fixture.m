@@ -17,6 +17,7 @@ static OSStatus automation(const AEAddressDesc *target, bool ask) {
     return trusted ? noErr : ask ? errAEEventNotPermitted : errAEEventWouldRequireUserConsent;
 }
 
+static bool screenCheck(void);
 @interface FakeHost : NSObject
 @end
 @implementation FakeHost
@@ -25,6 +26,9 @@ static OSStatus automation(const AEAddressDesc *target, bool ask) {
 + (NSArray *)runningApplicationsWithBundleIdentifier:(id)bundle { return running ? @[bundle] : @[]; }
 + (FakeHost *)sharedWorkspace { return [FakeHost new]; }
 - (BOOL)active { return active; }
++ (FakeHost *)standardUserDefaults { return [FakeHost new]; }
+- (BOOL)boolForKey:(NSString *)key { (void)key; return screenCheck(); }
+- (void)setBool:(BOOL)value forKey:(NSString *)key { (void)key; assert(value == screen); }
 - (void)openURL:(NSURL *)url configuration:(id)config completionHandler:(void (^)(id, NSError *))done {
     assert(NSThread.isMainThread);
     lastURL = url.absoluteString;
@@ -43,6 +47,8 @@ static OSStatus automation(const AEAddressDesc *target, bool ask) {
 - (id)eventsMatchingPredicate:(id)predicate { abort(); }
 @end
 
+bool tape_hears_itself(void) { prompts++; return screen; }
+
 static bool screenCheck(void) {
     static bool first = true;
     if (!first) return screen;
@@ -58,11 +64,34 @@ static bool screenCheck(void) {
 #define NSWorkspace FakeHost
 #define AVCaptureDevice FakeHost
 #define EKEventStore FakeHost
-#define CGPreflightScreenCaptureAccess() screenCheck()
-#define CGRequestScreenCaptureAccess() (++prompts, (bool)screen)
+#define NSUserDefaults FakeHost
 #define NSRunningApplication FakeHost
 #define AEDeterminePermissionToAutomateTarget(target, a, b, ask) automation(target, ask)
 #import "../native/privacy.m"
+
+@interface FakePerson : NSObject
+@property NSString *name;
+@property NSURL *URL;
+@property EKParticipantType participantType;
+@end
+@implementation FakePerson
+@end
+static id guest(NSString *name, NSString *url, EKParticipantType type) {
+    FakePerson *p = [FakePerson new];
+    p.name = name; p.URL = [NSURL URLWithString:url]; p.participantType = type;
+    return p;
+}
+static void guests(void) {
+    id organizer = guest(nil, @"mailto:lead%2Bteam@example.org", EKParticipantTypeUnknown);
+    NSArray *invited = @[guest(@"Анна Белова", @"mailto:anna@example.org", EKParticipantTypePerson),
+        guest(@" ", @"MAILTO:boris@example.org?subject=x", EKParticipantTypePerson),
+        guest(@"Переговорная", @"mailto:room@example.org", EKParticipantTypeRoom),
+        guest(nil, @"urn:uuid:1", EKParticipantTypePerson)];
+    NSArray *wanted = @[@"Анна Белова", @"boris@example.org", @"lead+team@example.org"];
+    assert([people(invited, organizer) isEqual:wanted]);
+    assert([people([invited arrayByAddingObject:organizer], organizer) isEqual:wanted]);
+    assert(!people(nil, nil).count);
+}
 
 static void expect(int kind, int status) {
     for (int i = 0; i < 200; i++) {
@@ -75,6 +104,7 @@ static void expect(int kind, int status) {
 
 int main(void) {
     @autoreleasepool {
+        guests();
         started = dispatch_semaphore_create(0);
         resumeCheck = dispatch_semaphore_create(0);
         assert(tape_permission_view(2, false) == Checking);
@@ -101,7 +131,7 @@ int main(void) {
         failLink = true;
         assert(tape_permission(2, true) == Requesting);
         expect(2, OpenFailed);
-        assert(prompts == 3 && opened == 2);
+        assert(prompts == 4 && opened == 2);
         trusted = true;
         expect(5, Granted);
         assert(tape_permission(1, true) == Requesting);

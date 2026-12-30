@@ -23,6 +23,9 @@ test "model list with selected context" {
     let missing = catalog(r#"{"data":[{"id":"a","context_length":4096}]}"#, "typed")?
     assert missing.context == 0
     assert !catalog(r#"{"data":[]}"#, "")?.error.is_empty()
+    let mixed = catalog(r#"{"data":[{"id":"chat","model_type":"llm"},{"id":"eyes","model_type":"vlm"},{"id":"speech","model_type":"audio_stt"},{"id":"voice","model_type":"audio_tts"},{"id":"search","model_type":"embedding"},{"id":"order","model_type":"reranker"},{"id":"files","model_type":"markitdown"},{"id":"plain","model_type":null},{"id":"other","type":"embeddings"}]}"#, "")?
+    assert mixed.models == ["chat", "eyes", "plain"] && mixed.hidden == 6
+    assert !catalog(r#"{"data":[{"id":"speech","model_type":"audio_stt"}]}"#, "")?.error.is_empty()
 }
 
 test "only reuse the saved key for an empty draft at the exact same API base" {
@@ -44,18 +47,34 @@ test "reject header injection and accidental remote transmission before spawning
         assert models(cfg, "a\r\nX-Secret: b").error.contains("ключе")
         assert summarize(Config { model: "a", base: "https://example.invalid" }, "", "demo").error.contains("Подтвердите")
         assert !probe(Config {}, "").error.is_empty()
-        assert !summarize(Config { context: 100, model: "a" }, "", "demo").error.is_empty()
+        assert !summarize(Config { window: 100, model: "a" }, "", "demo").error.is_empty()
     }
 }
 
-test "limit includes instructions, focus, template, output and reasoning" {
-    let a = Config { prompt: "Summary", focus: "финансы" }
+test "limit includes instructions, template, output and reasoning" {
+    let a = Config { prompt: "Summary" }
     let prompt = system_prompt(a)
-    assert prompt.contains("Summary") && prompt.contains("финансы")
+    assert prompt.contains("Summary")
     assert budget(prompt, 2048, 1024) < budget("", 2048, 1024)
     assert budget(prompt, 2048, 1024) == budget(prompt, 4096, 3072)
     assert budget(prompt, 2048, 2048) == 0
     assert budget(prompt, 1024, std.u64.MAX) == 0
+}
+
+test "the answer gets the space that the meeting leaves free" {
+    let unknown = size_of(0)
+    assert unknown.context == 32768 && unknown.reserve == 10922
+    let text = "а".repeat(4000)
+    assert room(unknown, "", text) == 32768 - 4000 - 128
+    assert room(size_of(262144), "", text) == LONGEST
+    assert room(size_of(1536), "", text) == 512
+    let local = chat_body(Endpoint { local: true }, "m", "s", "t", 700, true)
+    assert local.contains("\"max_tokens\":700") && !local.contains("enable_thinking")
+    assert std.json.Cursor.new(local).field("messages")?.index(1)?.field("content")?.as_str()? == "t"
+    let hosted = chat_body(Endpoint {}, "m", "s", "t", 700, false)
+    assert !hosted.contains("max_tokens") && hosted.contains("enable_thinking")
+    // Settings saved by 0.1.2 had fixed numbers. They no longer limit anything.
+    assert std.json.decode<Config>(r#"{"base":"http://127.0.0.1:8000/v1","model":"m","context":32768,"reserve":4096}"#)?.window == 0
 }
 
 test "turns overlap without losing UTF-8 bytes" {
@@ -104,7 +123,7 @@ test "loopback OpenAI fixture" {
         let number = std.num.parse_u64(port)?
         assert number > 0 && number <= 65535
         let base = "http://127.0.0.1:$number/v1"
-        let cfg = Config { base, model: "tape-fixture", prompt: "Сформируй итоги.", focus: "тест" }
+        let cfg = Config { base, model: "tape-fixture", prompt: "Сформируй итоги." }
         let list = models(cfg, "")
         assert list.error == ""
         assert list.models.len() == 1 && list.models[0] == "tape-fixture"
@@ -131,14 +150,25 @@ test "loopback OpenAI fixture" {
         cfg.model = "overflow"
         assert summarize(cfg, "", long).text == "merged"
         cfg.model = "tokenize"
-        cfg.context = 1536
-        cfg.reserve = 512
+        cfg.window = 1536
         assert summarize(cfg, "", long).text == "whole"
         cfg.model = "estimated"
         assert summarize(cfg, "", long).text == "whole"
         cfg.model = "counted"
         assert summarize(cfg, "", long).text == "merged"
+        cfg.window = 0
+        cfg.model = "thinker"
+        assert summarize(cfg, "", full).text == "short"
+        cfg.model = "endless"
+        assert summarize(cfg, "", full).error.contains("не успела")
+        cfg.window = 1536
         cfg.model = "deny"
         assert summarize(cfg, "", long).error.contains("401")
     }
+}
+
+test "the standard prompt asks for a title first and is not stored" {
+    assert default_prompt().contains("# Короткое название") && default_prompt().contains("## Задачи")
+    assert default_prompt() == default_prompt().trim()
+    assert !stale_prompt(default_prompt()) && !stale_prompt("")
 }

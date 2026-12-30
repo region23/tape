@@ -9,15 +9,19 @@ priv struct Source {
     enabled: bool = false
 }
 
+// Known applications are found without this list. It names meeting sites, adds
+// other applications and switches off what should not be offered.
 priv fn presets() -> Vec<Source> {
+    let mac = !(std.os.target() is .Windows)
     let list: Vec<Source> = [
-        Source { label: "Телемост", identity: "https://telemost.yandex.ru" }
-        Source { label: "eXpress", app: true, identity: if std.os.target() is .Windows { "" } else { EXPRESS } }
-        Source { label: "МТС Линк", identity: MTS_LINK }
+        Source { label: "Телемост", identity: "https://telemost.yandex.ru", enabled: mac }
+        Source { label: "eXpress", app: true, identity: if mac { EXPRESS } else { "" }, enabled: mac }
+        Source { label: "МТС Линк", identity: MTS_LINK, enabled: mac }
     ]
-    if !(std.os.target() is .Windows) {
-        list.push(Source { label: "Телемост, приложение", app: true, identity: TELEMOST })
-        list.push(Source { label: "МТС Линк, приложение", app: true, identity: MTS_APP })
+    if mac {
+        list.push(Source { label: "Телемост, приложение", app: true, identity: TELEMOST, enabled: true })
+        list.push(Source { label: "МТС Линк, приложение", app: true, identity: MTS_APP, enabled: true })
+        list.push(Source { label: "Google Meet", identity: MEET, enabled: true })
     }
     list
 }
@@ -38,68 +42,121 @@ priv fn website(input: str) -> Option<Source> {
 }
 
 priv fn matches(src: Source, app: bool, input: str) -> bool {
-    if !src.enabled || src.identity.is_empty() || src.app != app { return false }
+    if src.identity.is_empty() || src.app != app { return false }
     if app { return src.identity == input }
     let .Some(site) = website(input) else { return false }
     src.identity == site.identity && (src.path == "/" || src.path == site.path || site.path.starts_with("${src.path}/"))
 }
 
-// Events are accepted only from a trusted platform adapter. There is deliberately no "meeting started" CLI or URL scheme.
+// What counts as a call depends on the application. In a messenger the
+// microphone alone is a voice message and sound alone is a notification.
 @derive(Copy, Eq)
-priv enum Signal { Unknown, Joined, Muted, Reconnecting, Ended, Closed }
+priv enum Kind { Meeting, Chat, Browser }
 
-priv struct Observation {
-    session: str
-    app: bool = false
-    identity: str
-    verified: bool = false
-    signal: Signal = .Unknown
-    ms: u64
+priv fn known_kind(bundle: str) -> Option<Kind> {
+    for id in ["us.zoom.xos", TELEMOST, "kontur.talk", "vc.dion.desktop", "com.webex.meetingmanager",
+        "com.cisco.webexmeetingsapp", "com.tencent.meeting", "com.tencent.tencentmeeting"] {
+        if bundle == id { return .Some(.Meeting) }
+    }
+    for id in [EXPRESS, MTS_APP, "com.microsoft.teams2", "com.microsoft.teams", "com.tinyspeck.slackmacgap",
+        "Cisco-Systems.Spark", "ru.keepcoder.Telegram", "com.tdesktop.Telegram", "net.whatsapp.WhatsApp",
+        "org.whispersystems.signal-desktop", "com.viber.osx", "com.hnc.Discord", "com.skype.skype",
+        "com.apple.FaceTime", "jp.naver.line.mac", "com.tencent.xinWeChat", "com.electron.lark",
+        "com.larksuite.larkApp", "com.alibaba.DingTalkMac", "com.tencent.WeWorkMac"] {
+        if bundle == id { return .Some(.Chat) }
+    }
+    for id in [CHROME, YANDEX, "com.apple.Safari", "org.mozilla.firefox", "com.microsoft.edgemac",
+        "com.brave.Browser", "company.thebrowser.Browser", "company.thebrowser.dia", "com.operasoftware.Opera",
+        "com.vivaldi.Vivaldi", "org.chromium.Chromium", "app.zen-browser.zen", "ai.perplexity.comet",
+        "com.duckduckgo.macos.browser", "com.kagi.kagimacOS"] {
+        if bundle == id { return .Some(.Browser) }
+    }
+    .None
 }
+
+// The user's list wins: it adds an unknown application or excludes a known one.
+priv fn call_kind(sources: Vec<Source>, bundle: str) -> Option<Kind> {
+    for s in sources {
+        if matches(s, true, bundle) { return if s.enabled { .Some(known_kind(bundle) ?? .Chat) } else { .None } }
+    }
+    known_kind(bundle)
+}
+
+// Unknown: the browser did not tell its tabs, or none of them is in the list.
+@derive(Copy, Eq)
+priv enum Page { Unknown, Open, Closed, Excluded }
+
+// One application that uses the microphone or plays sound right now.
+priv struct Use {
+    bundle: str
+    kind: Kind = .Chat
+    mic: bool = false
+    sound: bool = false
+    page: Page = .Unknown
+    site: Option<Source> = .None
+}
+
 @derive(Copy, Eq)
 priv enum Decision { Wait, Begin, Stop }
+
+// A call that is only being noticed, then the call that was offered to the
+// user. It stays here after a refusal, so the same call is not offered twice.
 priv struct Gate {
     pending: str = ""
-    since: u64 = 0
+    mic: Option<u64> = .None
+    sound: Option<u64> = .None
+    seen: u64 = 0
     session: str = ""
-    lost: Option<u64> = .None
+    site: Option<Source> = .None
+    spoken: bool = false
 }
 
-priv fn observe(mut g: Gate, src: Source, event: Observation, opt_in: bool) -> Decision {
-    if !opt_in || !src.enabled {
-        let running = !g.session.is_empty()
-        g = Gate {}
-        return if running { .Stop } else { .Wait }
-    }
-    if event.session.is_empty() || !event.verified || !matches(src, event.app, event.identity) {
-        if g.session.is_empty() { g = Gate {} }
-        return .Wait
-    }
-    if !g.session.is_empty() {
-        if event.session != g.session { return .Wait }
-        if event.signal == .Closed {
-            g = Gate {}
-            return .Stop
-        }
-        if event.signal is .Joined | .Muted { g.lost = .None; return .Wait }
-        // One slow or hidden observation is not the end of a call.
-        if g.lost is .None { g.lost = .Some(event.ms) }
-        let grace: u64 = if event.signal == .Ended { 5000 } else { 15000 }
-        if event.ms >= (g.lost ?? event.ms) + grace { g = Gate {}; return .Stop }
-        return .Wait
-    }
-    if event.signal != .Joined {
-        if g.pending == event.session { g = Gate {} }
-        return .Wait
-    }
-    if g.pending != event.session || event.ms < g.since || event.ms > g.since + 5000 {
-        g.pending = event.session.clone()
-        g.since = event.ms
-    } else if event.ms >= g.since + 3000 {
-        g.session = event.session.clone()
-        return .Begin
-    }
-    .Wait
+// Milliseconds. Sound with the microphone is a call almost at once. One of them
+// needs longer: a voice search or a notification is over by then.
+priv const BOTH: u64 = 3000
+priv const ALONE: u64 = 12000
+
+priv fn since(mark: Option<u64>, on: bool, now: u64) -> Option<u64> {
+    if !on { .None } else { .Some(mark ?? now) }
+}
+
+priv fn lasted(mark: Option<u64>, now: u64, ms: u64) -> bool {
+    if mark is .Some(t) { now >= t + ms } else { false }
+}
+
+priv fn notice(mut g: Gate, use: Option<Use>, now: u64) -> Decision {
+    let .Some(u) = use else { g = Gate {}; return .Wait }
+    // Another application, or Tape did not look for a while, e.g. asleep.
+    if g.pending != u.bundle || now > g.seen + 5000 { g = Gate { pending: u.bundle.clone() } }
+    g.seen = now
+    g.mic = since(g.mic, u.mic, now)
+    g.sound = since(g.sound, u.sound, now)
+    if u.page == .Excluded { return .Wait }
+    let both = u.sound && lasted(g.mic, now, BOTH)
+    let mic = u.kind != .Chat && lasted(g.mic, now, ALONE)
+    // Joined with the microphone off.
+    let sound = !u.mic && lasted(g.sound, now, ALONE) && (u.kind == .Meeting || u.page == .Open)
+    if !both && !mic && !sound { return .Wait }
+    g = Gate { session: u.bundle.clone(), site: u.site.clone(), spoken: u.mic, seen: now }
+    .Begin
+}
+
+// Muting and silence are normal, so the end needs time to show: five seconds
+// after the page is left, fifteen without any sound. A refused call may keep
+// playing nothing for a minute.
+priv fn follow(mut g: Gate, use: Option<Use>, now: u64, recording: bool) -> Decision {
+    let u = use ?? Use { bundle: g.session.clone() }
+    let left = u.page == .Closed
+    let alive = !left && (u.mic || (u.sound && (recording || !g.spoken)) || (!recording && u.page == .Open))
+    if alive { g.seen = now; return .Wait }
+    let grace: u64 = if left { 5000 } else if recording { 15000 } else { 60000 }
+    if now < g.seen + grace { return .Wait }
+    g = Gate {}
+    .Stop
+}
+
+priv fn observe(mut g: Gate, use: Option<Use>, now: u64, recording: bool) -> Decision {
+    if g.session.is_empty() { notice(mut g, use, now) } else { follow(mut g, use, now, recording) }
 }
 
 @derive(std.Json)
@@ -129,19 +186,6 @@ priv const EXPRESS: str = "ru.unlimitedtech.express.desktop"
 priv const TELEMOST: str = "ru.yandex.desktop.telemost"
 priv const MTS_LINK: str = "https://my.mts-link.ru"
 priv const MTS_APP: str = "ru.weteams.desktop"
+priv const MEET: str = "https://meet.google.com"
 priv const CHROME: str = "com.google.Chrome"
 priv const YANDEX: str = "ru.yandex.desktop.yandex-browser"
-
-priv fn is_verified_app(bundle: str) -> bool {
-    !(std.os.target() is .Windows) && (bundle == EXPRESS || bundle == TELEMOST || bundle == MTS_APP)
-}
-
-// Adapter flags in native/call.m: 1 running, 2 microphone, 4 sound. Both sounds
-// at once start a call. While it is held, a muted or silent side is normal.
-priv fn call_signal(mask: i32, open: bool = true, held: bool = false) -> Signal {
-    if mask < 0 { return .Unknown }
-    if mask == 0 { return .Closed }
-    if !open { return .Ended }
-    if (mask & 6) == 6 { return .Joined }
-    if held && (mask & 6) != 0 { .Muted } else { .Reconnecting }
-}

@@ -4,20 +4,20 @@ test "privacy prompts direct denied audio and call detector to the right setting
     let a = App { prefs: Settings { root: "" }, home: "", requested_permission: 2 }
     a.hint = permission_hint(2, 0)
     assert update_permission(mut a, 2, 2)
-    assert a.hint == "Ожидаем ответа macOS…"
-    assert can_request(2, 2)
-    assert !can_request(1, 2) && !can_request(3, 2) && !can_request(5, 2) && !can_request(5, 4)
+    assert a.hint.contains("Проверяем звук")
+    assert !can_request(1, 2) && !can_request(2, 2) && !can_request(3, 2) && !can_request(5, 2) && !can_request(5, 4)
     assert permission_label(4) == "Браузер закрыт" && permission_hint(5, 4).contains("Откройте Chrome")
     assert update_permission(mut a, 2, -1)
     assert a.hint.contains("Запись экрана")
     assert permission_hint(5, -1).contains("Автоматизация")
     assert permission_hint(5, -2).contains("Системные настройки")
     assert update_permission(mut a, 2, 1)
-    assert a.hint == "Доступ разрешён."
+    assert a.hint.contains("услышал")
     assert !can_request(2, 1)
     assert !update_permission(mut a, 2, 1)
     assert update_permission(mut a, 2, 0)
     assert permission_label(a.permission_status[2]) == "Нет доступа"
+    assert permission_label(0, 2) == "Нужно для записи" && permission_label(-1, 5) == "Нет доступа"
     assert a.hint.contains("Запись экрана")
 }
 

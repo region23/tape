@@ -4,6 +4,8 @@ namespace tape
 // invitation are both candidates. Neither is a confirmed entry in rows.
 priv struct Review {
     revision: str = ""
+    waiting: bool = false
+    meeting: str = "" // Which meeting these voices are from.
     rows: Vec<tape.library.Speaker> = []
     hints: Vec<str> = []
     samples: Vec<Vec<tape.speech.Clip>> = []
@@ -57,7 +59,7 @@ priv fn new_review(dir: str, m: tape.library.Meeting) -> Review needs { std.sys.
     for s in m.speakers { if !s.label.starts_with("Фрагмент ") { rows.push(s.clone()) } }
     for s in m.speakers { if s.label.starts_with("Фрагмент ") { rows.push(s.clone()) } }
     let samples = sample_times(rows, bytes.to_str() ?? "", m.frames/16)
-    Review { revision: m.transcript_file.clone(), rows,
+    Review { revision: m.transcript_file.clone(), meeting: "${meeting_name(dir, m)}   ·   ${meeting_time(m, "%d.%m.%Y в %H:%M")}", rows,
         samples, hints: Vec.filled<str>(m.speakers.len(), "") }
 }
 
@@ -92,13 +94,14 @@ priv fn remember_draft(mut a: App) needs { Desktop } {
 }
 
 priv fn identification_page(a: App) needs { Desktop } {
-    sidebar(a, "Кто говорил?")
+    sidebar(a, "Кто говорил?", 99)
     let n = a.who.rows.len()
     let first = a.who.offset
     let end = std.num.min(first+voice_rows(),n)
     let rows = (end-first).to_i32()
     let scrolled = rows > 5
-    text_at(238, 65, 500, "Послушайте реплики и укажите имена. Если не уверены, оставьте поле пустым. К нему можно вернуться позже.", 1, 45)
+    text_at(238, 60, 500, a.who.meeting)
+    text_at(238, 83, 500, if a.who.waiting { "Назовите спикеров, и Tape подведёт итоги с этими именами." } else { "Послушайте реплики и укажите имена. Неуверенные оставьте пустыми." }, 1)
     if n > 0 { group_box(238, 122, 500, if scrolled { 272 } else { rows*60 }) }
     let x: i32 = if scrolled { 0 } else { 238 }
     let top: i32 = if scrolled { 0 } else { 122 }
@@ -138,18 +141,34 @@ priv fn identification_page(a: App) needs { Desktop } {
         Desktop.enable(82, first > 0, "")
         Desktop.enable(83, end < n, "")
     }
-    if n > 0 { text_at(if paged { 318 } else { 238 }, 449, 150, if paged { "${first+1}–$end из $n" } else { "Голосов · $n" }, 1) }
-    button(84, 477, 443, 105, "Позже")
+    if n > 0 && !(paged && a.who.waiting) { text_at(if paged { 318 } else { 238 }, 449, 126, if paged { "${first+1}–$end из $n" } else { "Голосов · $n" }, 1) }
+    if a.who.waiting {
+        button(84, 372, 443, 95, "Позже")
+        button(167, 477, 443, 107, "Без имён")
+        Desktop.enable(167, true, "Подвести итоги сейчас, спикеры останутся под номерами")
+    } else { button(84, 477, 443, 105, "Позже") }
     button(85, 594, 443, 144, "Подтвердить", 6)
 }
 
+// The notes wait for the names of the people who spoke.
+priv fn awaits_names(a: App, m: tape.library.Meeting) -> bool {
+    if !a.prefs.review || a.prefs.ai.model.is_empty() || m.status != "transcribed" || m.speakers.is_empty() { return false }
+    for s in m.speakers { if s.confirmed { return false } }
+    true
+}
+
 priv fn update_names(mut a: App, names: Vec<tape.library.Speaker>) needs { Machine } fails { std.sys.IoError } {
-    if !tape.library.apply_names(a.dir, names)? { a.hint = "Имена не изменились."; return }
+    let waiting = awaits_names(a, tape.library.read(a.dir)?)
+    if !tape.library.apply_names(a.dir, names)? {
+        a.hint = "Имена не изменились."
+        if waiting { pipeline(mut a, .Summary, "") }
+        return
+    }
     a.who = Review {}
-    a.result = outcome(a.dir)
+    recall(mut a)
     a.hint = "Имена сохранены в новой версии расшифровки."
     if a.prefs.ai.model.is_empty() { return }
-    if a.prefs.ai.remote && !Desktop.confirm("Обновить итоги на внешнем сервере?",
+    if !waiting && a.prefs.ai.remote && !Desktop.confirm("Обновить итоги на внешнем сервере?",
         "В расшифровке теперь есть подтверждённые имена. Сервер · ${a.prefs.ai.base}", "Обновить") { return }
     pipeline(mut a, .Summary, "")
 }
@@ -184,6 +203,11 @@ priv fn identify(mut a: App, id: i32) needs { Machine } fails { std.sys.IoError 
     if id == 82 && a.who.offset >= voice_rows() { a.who.offset -= voice_rows() }
     if id == 83 && a.who.offset+voice_rows() < a.who.rows.len() { a.who.offset += voice_rows() }
     if id == 84 { Desktop.show(-2); return }
+    if id == 167 {
+        a.who.waiting = false
+        a.page = 28
+        if locked(a, a.dir) { a.hint = LOCKED } else { pipeline(mut a, .Summary, "") }
+    }
     if id == 85 && locked(a, a.dir) { a.hint = "Встреча обрабатывается. Имена можно сохранить после завершения." }
     else if id == 85 {
         let m = tape.library.read(a.dir)?
@@ -192,7 +216,7 @@ priv fn identify(mut a: App, id: i32) needs { Machine } fails { std.sys.IoError 
             let rows = a.who.rows.clone()
             for s in mut rows { s.confirmed = !s.name.is_empty() }
             update_names(mut a, rows)?
-            if a.phase != .Error { a.page = 24 }
+            if a.phase != .Error { a.page = 28; a.offset = 0 }
         }
     }
     if id >= 3200 && id < 3260 {

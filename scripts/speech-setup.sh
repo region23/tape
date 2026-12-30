@@ -37,8 +37,6 @@ if [ -f downloads ]; then
 fi
 shasum -a 256 --strict -c "$project/scripts/speech.sha256"
 CARGO_HOME="$work/cargo" cargo build --release --features c-api --offline
-clang -O2 -Wall -Wextra -Werror -Iinclude "$project/native/speech_asr.c" \
-    target/release/libtinyasr.a -o out/tape-asr
 for model in en-ru-uk.tzf silero_vad.onnx; do
     gzip -dc "models/$model.gz" > "out/$model"
 done
@@ -51,8 +49,17 @@ mv "$speaker" out/speaker.onnx
 tar -xjf "$sherpa.tar.bz2" "$sherpa/include" "$sherpa/lib/libsherpa-onnx-c-api.dylib" \
     "$sherpa/lib/libonnxruntime.1.20.1.dylib"
 mv "$sherpa"/lib/*.dylib out/
+"$project/scripts/echo.sh" "$work/echo"
+mv echo/FastAEC/fastaec/models/fastaec_16k.onnx out/echo.onnx
+mv echo/FastAEC/NOTICE out/FastAEC-NOTICE
+cp LICENSE out/Apache-2.0-LICENSE
+clang -O2 -Wall -Wextra -Werror -Iinclude -isystem echo/onnxruntime/include/onnxruntime/core/session \
+    "$project/native/speech_asr.c" "$project/native/speech_echo.c" target/release/libtinyasr.a \
+    out/libonnxruntime.1.20.1.dylib -Wl,-dead_strip,-rpath,@loader_path -o out/tape-asr
 clang -O2 -Wall -Wextra -Werror -I"$sherpa/include" "$project/native/speech_speakers.c" \
     -Lout -lsherpa-onnx-c-api -Wl,-rpath,@loader_path -o out/tape-speakers
 mkdir -p "$project/.speech"
+# The former echo canceller.
+rm -f "$project/.speech/echo.gguf" "$project/.speech/ggml-LICENSE" "$project/.speech/LocalVQE-LICENSE"
 cp -p out/* "$project/.speech/"
 echo "Ready: $project/.speech"

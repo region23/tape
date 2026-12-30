@@ -12,7 +12,7 @@ Package {
         macos: Link {
             c_sources: ["native/mac.m", "native/login.m", "native/privacy.m", "native/capture.m", "native/call.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "ApplicationServices", "AVFoundation", "EventKit", "Security", "ServiceManagement", "CoreGraphics", "UniformTypeIdentifiers", "QuartzCore", "UserNotifications", "ScreenCaptureKit", "CoreMedia", "AudioToolbox", "CoreAudio"]
+            frameworks: ["AppKit", "ApplicationServices", "AVFoundation", "EventKit", "Security", "ServiceManagement", "CoreGraphics", "UniformTypeIdentifiers", "QuartzCore", "UserNotifications", "CoreMedia", "AudioToolbox", "CoreAudio"]
         }
     }
 }
