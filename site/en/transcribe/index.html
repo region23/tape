@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to turn a recording into a Markdown transcript — Tape</title>
+<meta name="description" content="Transcribe audio or video locally with Tape 0.1.4 on Mac or Windows. Check speaker names and timestamps, then open the Markdown file. No bot or account required.">
+<meta property="og:title" content="How to turn a recording into a Markdown transcript — Tape">
+<meta property="og:description" content="Transcribe audio or video locally with Tape 0.1.4 on Mac or Windows. Check speaker names and timestamps, then open the Markdown file. No bot or account required.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Tape">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="ru_RU">
+<meta property="og:image:alt" content="Tape cassette icon">
+<meta property="og:image" content="https://tape.makeitbeta.ru/icon.png">
+<meta property="og:url" content="https://tape.makeitbeta.ru/en/transcribe/">
+<link rel="icon" href="../../icon.svg" type="image/svg+xml">
+<link rel="canonical" href="https://tape.makeitbeta.ru/en/transcribe/">
+<link rel="alternate" hreflang="ru" href="https://tape.makeitbeta.ru/transcribe/?lang=ru">
+<link rel="alternate" hreflang="en" href="https://tape.makeitbeta.ru/en/transcribe/">
+<link rel="alternate" hreflang="x-default" href="https://tape.makeitbeta.ru/transcribe/">
+<script src="../../locale.js"></script>
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<main class="guide">
+  <div class="language">
+    <a data-local href="../index.html"><span aria-hidden="true">←</span> Tape</a>
+    <label hidden>
+      <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+        <circle cx="10" cy="10" r="8.5"/><ellipse cx="10" cy="10" rx="4" ry="8.5"/><path d="M1.5 10h17"/>
+      </svg>
+      <select id="language" aria-label="Website language">
+        <option value="auto">Auto · English</option>
+        <option value="ru" lang="ru">Русский</option>
+        <option value="en" lang="en">English</option>
+      </select>
+    </label>
+    <noscript><a lang="ru" hreflang="ru" href="../../transcribe/index.html?lang=ru">Русский</a></noscript>
+  </div>
+  <article>
+    <h1>How to turn a recording into a Markdown transcript</h1>
+    <p>Have an interview on your phone or an MP4 of a call? Tape can turn the file into a searchable transcript on your computer. You don’t need a bot, an account, or a subscription.</p>
+    <p><a data-local href="../index.html#install">Install Tape</a> on an Apple silicon Mac with macOS 26 or later, or a Windows 11 x64 PC. Start with a short recording you have permission to process. The labels below match the Russian interface in Tape 0.1.4.</p>
+    <h2>1. Choose the spoken language</h2>
+    <p>Click the cassette in the menu bar or system tray. Open <strong lang="ru">Настройки… → ИИ и речь</strong> (Settings → AI &amp; speech). The default is Russian. For English audio, choose <strong>TinyASR / English</strong> in the top menu.</p>
+    <p>For local transcription only, leave the summary model field <strong lang="ru">Модель</strong> (Model) empty. Click <strong lang="ru">Сохранить</strong> (Save).</p>
+    <p class="soft">If you’ve already authorized a remote model, check this setting before importing. When you connect an external service for summaries, Tape asks for permission to send your instructions and transcripts, including names and timestamps, for future meetings. Audio stays on your computer.</p>
+    <h2>2. Import your file</h2>
+    <p>Click the cassette again and choose <strong lang="ru">Импорт…</strong> (Import). Select a local file such as an MP3, M4A, WAV or MP4. Tape transcribes the first audio track in a video.</p>
+    <figure>
+      <img class="shot" src="../../transcribe/menu.png" width="626" height="588" alt="Tape 0.1.4 menu with Импорт… (Import) on the right, next to Записать… (Record)">
+      <figcaption><span lang="ru">Импорт…</span> (Import) and <span lang="ru">Все встречи</span> (All meetings) in Tape 0.1.4</figcaption>
+    </figure>
+    <h2>3. Check who spoke</h2>
+    <p>Once transcription finishes, go to <strong lang="ru">Все встречи</strong> (All meetings) and open the entry by its import time. Choose <strong lang="ru">Спикеры → Назвать…</strong> (Speakers → Name speakers). Play a clip for each voice. Leave uncertain names blank, then click <strong lang="ru">Подтвердить</strong> (Confirm).</p>
+    <h2>4. Open the Markdown transcript</h2>
+    <p>Click <strong lang="ru">Открыть</strong> (Open) next to <strong lang="ru">Расшифровка</strong> (Transcript) for the latest version. A line might look like this.</p>
+    <pre><code>[00:01:12.000] **Anna**: I’ll send the draft on Friday.</code></pre>
+    <p>Play the recording at 1 minute 12 seconds. Check who promised what and whether they said “on Friday” or “by Friday.” Correct the text in your editor.</p>
+    <p>By default, the meeting folder under <code>Documents/Tape</code> contains the MP3 and <code>transcript.md</code>. Confirming new names saves a separate version such as <code>transcript-2.md</code>.</p>
+    <a class="guide-link" data-local href="../index.html#install">Get Tape for Mac or Windows <span aria-hidden="true">→</span></a>
+  </article>
+</main>
+</body>
+</html>

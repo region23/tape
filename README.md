@@ -4,7 +4,7 @@
 
 Записывает созвоны, расшифровывает их и подводит итоги. Речь распознаётся на вашем компьютере, регистрация не нужна. Для Mac и Windows 11.
 
-[Сайт](https://tape.makeitbeta.ru) · [Релизы](https://github.com/region23/tape/releases) · [Телеграм-канал автора](https://t.me/pavlenkodev)
+[English](README.en.md) · [Сайт](https://tape.makeitbeta.ru) · [Релизы](https://github.com/region23/tape/releases) · [Телеграм-канал автора](https://t.me/pavlenkodev)
 
 <img src="docs/screens/meetings.png" width="700" alt="Таблица встреч в Tape">
 
@@ -33,7 +33,7 @@ scoop install region23/tape
 
 Для итогов подключите языковую модель в разделе «ИИ и речь»: свою, через oMLX, Ollama или LM Studio, либо внешний сервис с API как у OpenAI. Внешнему сервису уходит только текст. Без модели будут запись и расшифровка.
 
-Встречи лежат в `Документы/Tape`: звук в MP3, тексты в Markdown. Готовое аудио или видео можно добавить кнопкой «Импорт…».
+В папке `Документы/Tape` хранятся записи в MP3 и тексты в Markdown. Готовое аудио или видео можно добавить кнопкой «Импорт…». В [пошаговой инструкции](https://tape.makeitbeta.ru/transcribe/?lang=ru) показано, как выбрать язык речи, проверить спикеров и открыть текст с таймкодами.
 
 Подробнее: [автозапись](docs/auto.md), [модели и промпт](docs/llm.md), [Windows](docs/windows.md).
 

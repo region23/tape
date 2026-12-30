@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tape — Meeting recorder and transcription for Mac and Windows</title>
+<meta name="description" content="Record calls and transcribe English or Russian speech on your computer. Tape is free and open source, with separate audio tracks and optional AI summaries.">
+<meta property="og:title" content="Tape — Meeting recorder and transcription for Mac and Windows">
+<meta property="og:description" content="Record and transcribe meetings on your computer. Your audio stays on your device. Free and open source.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Tape">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="ru_RU">
+<meta property="og:image:alt" content="Tape cassette icon">
+<meta property="og:image" content="https://tape.makeitbeta.ru/icon.png">
+<meta property="og:url" content="https://tape.makeitbeta.ru/en/">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<link rel="canonical" href="https://tape.makeitbeta.ru/en/">
+<link rel="alternate" hreflang="ru" href="https://tape.makeitbeta.ru/?lang=ru">
+<link rel="alternate" hreflang="en" href="https://tape.makeitbeta.ru/en/">
+<link rel="alternate" hreflang="x-default" href="https://tape.makeitbeta.ru/">
+<script src="../locale.js"></script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<main>
+  <div class="language">
+    <label hidden>
+      <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+        <circle cx="10" cy="10" r="8.5"/><ellipse cx="10" cy="10" rx="4" ry="8.5"/><path d="M1.5 10h17"/>
+      </svg>
+      <select id="language" aria-label="Website language">
+        <option value="auto">Auto · English</option>
+        <option value="ru" lang="ru">Русский</option>
+        <option value="en" lang="en">English</option>
+      </select>
+    </label>
+    <noscript><a lang="ru" hreflang="ru" href="../index.html?lang=ru">Русский</a></noscript>
+  </div>
+  <div class="hero">
+    <h1>Record and transcribe meetings</h1>
+    <div class="show">
+      <div id="tape" class="stage">
+      <svg class="tape" viewBox="0 0 27 18" aria-hidden="true">
+        <rect x="0" y=".5" width="27" height="17" rx="3.3" fill="#1b202c" opacity=".3"/><rect x=".5" y="1" width="26" height="16" rx="2.8" fill="#fff"/>
+        <rect x="3" y="3.5" width="21" height="9.8" rx="3.3" fill="var(--accent,#1b202c)"/><rect x="6.6" y="14.4" width="13.8" height="2.6" rx="1.1" fill="var(--accent,#1b202c)"/>
+        <circle cx="9.35" cy="15.7" r=".55" fill="#fff"/><circle cx="17.65" cy="15.7" r=".55" fill="#fff"/>
+        <g class="reel"><circle cx="7.6" cy="8.4" r="3.1" fill="#fff"/><path d="M7.6 8.4V6.35M7.6 8.4l-1.775 1.025M7.6 8.4l1.775 1.025" stroke="var(--accent,#1b202c)" stroke-width="1.1" stroke-linecap="round"/></g>
+        <g class="reel"><circle cx="19.4" cy="8.4" r="3.1" fill="#fff"/><path d="M19.4 8.4V6.35M19.4 8.4l-1.775 1.025M19.4 8.4l1.775 1.025" stroke="var(--accent,#1b202c)" stroke-width="1.1" stroke-linecap="round"/></g>
+      </svg>
+        <canvas role="img" aria-label="3D Tape cassette. Its color and reels show the recording status."></canvas>
+      </div>
+      <p class="state"><span id="dot"></span><span id="state" data-recording="Recording" data-paused="Paused"
+        data-saving="Saving audio" data-transcribing="Transcribing"
+        data-summarizing="Writing summary" data-ready="Transcript and summary ready">Idle</span></p>
+    </div>
+    <div class="about">
+      <p class="soft">Tape records calls and turns speech into text on your computer. Your audio stays on your device. No account required.</p>
+      <p class="soft">Use Tape with Zoom, Teams, Telegram, Yandex Telemost, MTS Link, eXpress, or calls in your browser. You can add other apps too.</p>
+      <p class="soft small">Tape 0.1.4 has a Russian interface. The English interface shown here and a language switcher are planned for the next release.</p>
+      <div id="install">
+        <div class="bar" hidden>
+          <span role="group" aria-label="Operating system"><button type="button" data-os="mac">Mac</button><button type="button" data-os="windows">Windows</button></span>
+          <button type="button" class="copy" aria-live="polite" data-copied="Copied" data-manual="Press">Copy</button>
+        </div>
+        <div data-for="mac">
+          <code><span>brew install --cask region23/tap/tape</span></code>
+          <p class="soft small">Install with <a href="https://brew.sh/">Homebrew</a> on an Apple silicon Mac running macOS 26 or later.</p>
+        </div>
+        <div data-for="windows">
+          <code><span>scoop bucket add region23 <span class="url">https://github.com/region23/<wbr>scoop-bucket</span></span>
+<span>scoop install region23/tape</span></code>
+          <p class="soft small">Install with <a href="https://scoop.sh">Scoop</a> and Git on Windows 11 x64. Automatic call detection is currently available only on Mac.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <section class="split">
+    <img class="shot" src="recording.png" width="626" height="706" alt="Tape menu showing a timer, two audio meters, and buttons to pause or stop recording">
+    <div>
+      <h2>Record from the menu bar or system tray</h2>
+      <p>On Windows, first select your calling app under Recording. When the call starts, get everyone’s consent and click Record. On a Mac, you can turn on automatic call detection so Tape asks before recording.</p>
+      <p>Tape captures all audio from the selected app. For a browser, that includes every tab. Your microphone is recorded separately, even when you mute yourself in the call. Pause Tape to stop recording both tracks.</p>
+      <p>Recording stops after 15 minutes of silence. Tape transcribes English and Russian in the background, so you can record your next call right away.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Name the speakers before you summarize</h2>
+    <p class="text">After a call, listen to a clip of each voice Tape picked up. Enter names so the transcript and summary can show who said what. On Mac, you can also choose names from a calendar invitation.</p>
+    <img class="shot wide" src="names.png" width="1406" height="994" loading="lazy" alt="Speaker review with audio clips and a name field for each voice">
+  </section>
+
+  <section>
+    <h2>All your meetings in one window</h2>
+    <p class="text">See which meetings have transcripts, speaker names, and summaries. Click a green icon to open a result or a gray one to start the missing step.</p>
+    <img class="shot wide" src="meetings.png" width="1406" height="994" loading="lazy" alt="Meeting list with transcript, speaker, and summary icons">
+    <p class="text wide">Click a meeting title to play the recording, correct speaker names, or generate a new summary.</p>
+    <img class="shot wide" src="meeting.png" width="1406" height="994" loading="lazy" alt="Meeting details with audio player, transcript, speakers, summary, and calendar event">
+  </section>
+
+  <section>
+    <h2>Summaries and files</h2>
+    <p class="text">To get summaries, connect a local model through oMLX, Ollama, or LM Studio, or choose an OpenAI-compatible service. With your permission, Tape sends only text to the external service, including the transcript and your instructions. You can edit the prompt to shape the summary. Recording and transcription work without a language model.</p>
+    <p class="text">Each meeting has its own folder with MP3 audio and Markdown files for the transcript and summary. You can open them in your favorite apps even if you uninstall Tape. You can also import existing audio and video recordings.</p>
+    <a class="guide-link" data-local href="transcribe/index.html">How to turn an audio or video file into a Markdown transcript <span aria-hidden="true">→</span></a>
+  </section>
+
+</main>
+<footer>
+  <a href="https://github.com/region23/tape">Source on GitHub</a>
+  <a href="https://github.com/region23/tape/releases">Releases</a>
+  <a href="https://t.me/pavlenkodev">The developer’s Telegram channel (in Russian)</a>
+  <span class="soft">MIT License</span>
+</footer>
+<script src="../cassette.js"></script>
+<script src="../install.js"></script>
+</body>
+</html>

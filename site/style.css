@@ -1,0 +1,58 @@
+:root { --bg:#eef1f6; --card:#fff; --ink:#1b202c; --soft:#566079; --line:#d5dbe6; --red:#d92f2b; --link:#24589c; color-scheme:light dark }
+@media (prefers-color-scheme:dark) { :root { --bg:#161a23; --card:#202634; --ink:#eef1f6; --soft:#a7b1c6; --line:#333b4d; --red:#e5453f; --link:#8fb8f0 } }
+* { box-sizing:border-box }
+body { margin:0; background:var(--bg); color:var(--ink); font:18px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif }
+main, footer { max-width:1040px; margin:auto; padding:0 24px }
+a { color:var(--link) }
+.language { min-height:56px; padding-top:16px; display:flex; justify-content:flex-end; align-items:center; gap:14px; font-size:15px }
+.language label:not([hidden]) { display:flex; align-items:center; position:relative; color:var(--soft) }
+.language svg { position:absolute; left:12px; pointer-events:none }
+.language select { font:inherit; color:var(--ink); background:var(--card); padding:7px 8px 7px 36px; border:1px solid var(--line); border-radius:12px; cursor:pointer; min-height:38px }
+.language select:hover { border-color:var(--soft) }
+h1 { font-size:clamp(38px,6vw,64px); line-height:1.06; letter-spacing:-.025em; margin:0; text-wrap:balance }
+h2 { font-size:30px; line-height:1.2; letter-spacing:-.015em; margin:0 0 20px }
+h3 { font-size:19px; margin:0 0 6px }
+p { margin:0 0 16px } .soft { color:var(--soft) }
+.hero { display:grid; grid-template:"title show" auto "about show" 1fr / 1.1fr .9fr; gap:20px 56px; padding:16px 0 64px }
+.show { grid-area:show; padding-top:24px } .about { grid-area:about }
+.hero p { font-size:21px; max-width:30em }
+.hero > *, .split > * { min-width:0 }
+.tape { width:100%; height:auto; display:block }
+.reel { transform-box:fill-box; transform-origin:center }
+.stage { position:relative; aspect-ratio:1.28; display:grid; place-items:center }
+.stage::after { content:""; position:absolute; z-index:-1; left:18%; right:18%; bottom:3%; height:9%; border-radius:50%; background:#000; opacity:.28; filter:blur(18px) }
+.stage canvas { position:absolute; inset:0; width:100%; height:100%; visibility:hidden; cursor:grab; touch-action:pan-y } .stage canvas:active { cursor:grabbing }
+.solid canvas { visibility:visible; filter:drop-shadow(0 0 1px rgba(27,32,44,.6)) } .solid svg { visibility:hidden }
+.hero .state { display:flex; align-items:center; justify-content:center; gap:10px; margin:8px 0 0; font-size:19px; font-weight:600; font-variant-numeric:tabular-nums }
+#dot { width:12px; height:12px; border-radius:50%; background:#8d95a5; transition:background .3s }
+#install { max-width:540px; margin-top:28px }
+#install code { display:block; background:var(--ink); color:var(--bg); border-radius:12px; padding:16px 18px; font:15px/1.6 ui-monospace,Menlo,Consolas,monospace }
+#install code > span { display:block; padding-left:1.2em; text-indent:-1.2em; overflow-wrap:anywhere } #install .url { display:inline-block; text-indent:0 }
+#install .small { margin:12px 0 20px }
+.bar { display:flex; justify-content:space-between; align-items:center; background:var(--ink); color:var(--bg); border-radius:12px 12px 0 0; padding:8px 8px 0 }
+.bar[hidden] { display:none } #install .bar:not([hidden]) ~ div code { border-radius:0 0 12px 12px }
+.bar button { border:0; border-radius:8px; background:none; color:inherit; font:600 15px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; padding:11px 14px; cursor:pointer }
+.bar [data-os] { opacity:.65 } .bar [data-os]:hover { opacity:1 }
+.bar [aria-pressed=true] { opacity:1; background:color-mix(in srgb,var(--bg) 18%,transparent) }
+.bar .copy { background:var(--red); color:#fff }
+.language select:focus-visible, .bar button:focus-visible, a:focus-visible { outline:3px solid var(--link); outline-offset:2px }
+.hero .small { font-size:15px; max-width:none }
+section { padding:56px 0; border-top:1px solid var(--line) }
+.split { display:grid; grid-template-columns:352px 1fr; gap:56px; align-items:center }
+.shot { width:100%; height:auto; border-radius:14px; border:1px solid var(--line); display:block }
+.wide { margin-top:28px }
+.text { max-width:42em }
+footer { padding-top:28px; padding-bottom:56px; border-top:1px solid var(--line); display:flex; flex-wrap:wrap; gap:8px 28px; font-size:16px }
+.guide-link { font-weight:600; text-underline-offset:.2em }
+.guide { max-width:790px; padding-bottom:56px }
+.guide .language > a { margin-right:auto }
+.guide h1 { margin:32px 0 24px; font-size:clamp(32px,5vw,50px); line-height:1.12 }
+.guide h2 { margin:36px 0 12px; font-size:26px }
+.guide figure { margin:24px auto; max-width:313px }
+.guide figcaption { margin-top:10px; text-align:center; font-size:15px; color:var(--soft) }
+.guide pre { background:var(--ink); color:var(--bg); padding:16px; border-radius:12px; font-size:16px; white-space:pre-wrap; overflow-wrap:anywhere }
+.guide article { overflow-wrap:anywhere }
+.guide p code { white-space:nowrap }
+@media (max-width:780px) { .split { grid-template-columns:1fr; gap:36px } .hero { grid-template:"title" "show" "about" / 1fr; gap:20px; padding:10px 0 48px } .show { padding:0 } .stage { max-width:340px; margin:auto } .split .shot { max-width:352px } section { padding:44px 0 } #install code { font-size:13.5px } }
+@media (max-width:440px) { .bar { flex-wrap:wrap; gap:4px } .bar button { padding:11px 9px; font-size:14px } .language select { min-height:44px } }
+@media (max-width:360px) { main, footer { padding-inline:16px } .bar button { padding-inline:7px } }

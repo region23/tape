@@ -7,56 +7,36 @@
 <meta name="description" content="Программа записывает созвоны и расшифровывает их прямо на компьютере. Zoom, Телемост, МТС Линк, eXpress и звонки в браузере. Бесплатная, с открытым кодом.">
 <meta property="og:title" content="Tape — запись и расшифровка созвонов">
 <meta property="og:description" content="Записывает созвоны и расшифровывает их прямо на компьютере. Бесплатно, код открыт.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Tape">
+<meta property="og:locale" content="ru_RU">
+<meta property="og:locale:alternate" content="en_US">
+<meta property="og:image:alt" content="Кассета Tape">
 <meta property="og:image" content="https://tape.makeitbeta.ru/icon.png">
-<meta property="og:url" content="https://tape.makeitbeta.ru/">
+<meta property="og:url" content="https://tape.makeitbeta.ru/?lang=ru">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="canonical" href="https://tape.makeitbeta.ru/">
-<style>
-:root { --bg:#eef1f6; --card:#fff; --ink:#1b202c; --soft:#566079; --line:#d5dbe6; --red:#d92f2b; --link:#24589c; color-scheme:light dark }
-@media (prefers-color-scheme:dark) { :root { --bg:#161a23; --card:#202634; --ink:#eef1f6; --soft:#a7b1c6; --line:#333b4d; --red:#e5453f; --link:#8fb8f0 } }
-* { box-sizing:border-box }
-body { margin:0; background:var(--bg); color:var(--ink); font:18px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif }
-main, footer { max-width:1040px; margin:auto; padding:0 24px }
-a { color:var(--link) }
-h1 { font-size:clamp(38px,6vw,64px); line-height:1.06; letter-spacing:-.025em; margin:0; text-wrap:balance }
-h2 { font-size:30px; line-height:1.2; letter-spacing:-.015em; margin:0 0 20px }
-h3 { font-size:19px; margin:0 0 6px }
-p { margin:0 0 16px } .soft { color:var(--soft) }
-.hero { display:grid; grid-template:"title show" auto "about show" 1fr / 1.1fr .9fr; gap:20px 56px; padding:72px 0 64px }
-.show { grid-area:show; padding-top:24px } .about { grid-area:about }
-.hero p { font-size:21px; max-width:30em }
-.hero > *, .split > * { min-width:0 }
-.tape { width:100%; height:auto; display:block }
-.reel { transform-box:fill-box; transform-origin:center }
-.stage { position:relative; aspect-ratio:1.28; display:grid; place-items:center }
-.stage::after { content:""; position:absolute; z-index:-1; left:18%; right:18%; bottom:3%; height:9%; border-radius:50%; background:#000; opacity:.28; filter:blur(18px) }
-.stage canvas { position:absolute; inset:0; width:100%; height:100%; visibility:hidden; cursor:grab; touch-action:pan-y } .stage canvas:active { cursor:grabbing }
-.solid canvas { visibility:visible; filter:drop-shadow(0 0 1px rgba(27,32,44,.6)) } .solid svg { visibility:hidden }
-.hero .state { display:flex; align-items:center; justify-content:center; gap:10px; margin:8px 0 0; font-size:19px; font-weight:600; font-variant-numeric:tabular-nums }
-#dot { width:12px; height:12px; border-radius:50%; background:#8d95a5; transition:background .3s }
-#install { max-width:540px; margin-top:28px }
-#install code { display:block; background:var(--ink); color:var(--bg); border-radius:12px; padding:16px 18px; font:15px/1.6 ui-monospace,Menlo,Consolas,monospace }
-#install code > span { display:block; padding-left:1.2em; text-indent:-1.2em; overflow-wrap:anywhere } #install .url { display:inline-block; text-indent:0 }
-#install .small { margin:12px 0 20px }
-.bar { display:flex; justify-content:space-between; align-items:center; background:var(--ink); color:var(--bg); border-radius:12px 12px 0 0; padding:8px 8px 0 }
-.bar[hidden] { display:none } #install .bar:not([hidden]) ~ div code { border-radius:0 0 12px 12px }
-.bar button { border:0; border-radius:8px; background:none; color:inherit; font:600 15px/1 inherit; font-family:inherit; padding:11px 14px; cursor:pointer }
-.bar [data-os] { opacity:.65 } .bar [data-os]:hover { opacity:1 }
-.bar [aria-pressed=true] { opacity:1; background:color-mix(in srgb,var(--bg) 18%,transparent) }
-.bar .copy { background:var(--red); color:#fff }
-.bar button:focus-visible, a:focus-visible { outline:3px solid var(--link); outline-offset:2px }
-.hero .small { font-size:15px; max-width:none }
-section { padding:56px 0; border-top:1px solid var(--line) }
-.split { display:grid; grid-template-columns:352px 1fr; gap:56px; align-items:center }
-.shot { width:100%; height:auto; border-radius:14px; border:1px solid var(--line); display:block }
-.wide { margin-top:28px }
-.text { max-width:42em }
-footer { padding-top:28px; padding-bottom:56px; border-top:1px solid var(--line); display:flex; flex-wrap:wrap; gap:8px 28px; font-size:16px }
-@media (max-width:780px) { .split { grid-template-columns:1fr; gap:36px } .hero { grid-template:"title" "show" "about" / 1fr; gap:20px; padding:40px 0 48px } .show { padding:0 } .stage { max-width:340px; margin:auto } .split .shot { max-width:352px } section { padding:44px 0 } #install code { font-size:13.5px } }
-</style>
+<link rel="canonical" href="https://tape.makeitbeta.ru/?lang=ru">
+<link rel="alternate" hreflang="ru" href="https://tape.makeitbeta.ru/?lang=ru">
+<link rel="alternate" hreflang="en" href="https://tape.makeitbeta.ru/en/">
+<link rel="alternate" hreflang="x-default" href="https://tape.makeitbeta.ru/">
+<script src="locale.js"></script>
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
 <main>
+  <div class="language">
+    <label hidden>
+      <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+        <circle cx="10" cy="10" r="8.5"/><ellipse cx="10" cy="10" rx="4" ry="8.5"/><path d="M1.5 10h17"/>
+      </svg>
+      <select id="language" aria-label="Язык сайта">
+        <option value="auto">Авто · Русский</option>
+        <option value="ru" lang="ru">Русский</option>
+        <option value="en" lang="en">English</option>
+      </select>
+    </label>
+    <noscript><a lang="en" hreflang="en" href="en/index.html">English</a></noscript>
+  </div>
   <div class="hero">
     <h1>Запись и расшифровка созвонов</h1>
     <div class="show">
@@ -70,7 +50,9 @@ footer { padding-top:28px; padding-bottom:56px; border-top:1px solid var(--line)
       </svg>
         <canvas role="img" aria-label="Объёмная кассета Tape. Цвет и катушки показывают состояние записи"></canvas>
       </div>
-      <p class="state"><span id="dot"></span><span id="state">Ожидание</span></p>
+      <p class="state"><span id="dot"></span><span id="state" data-recording="Запись" data-paused="Пауза"
+        data-saving="Сохранение аудио" data-transcribing="Распознавание речи"
+        data-summarizing="Подготовка итогов" data-ready="Расшифровка и итоги готовы">Ожидание</span></p>
     </div>
     <div class="about">
       <p class="soft">Tape записывает ваши созвоны и расшифровывает их прямо на компьютере. Регистрироваться не нужно, аудио никуда не отправляется.</p>
@@ -78,7 +60,7 @@ footer { padding-top:28px; padding-bottom:56px; border-top:1px solid var(--line)
       <div id="install">
         <div class="bar" hidden>
           <span role="group" aria-label="Операционная система"><button type="button" data-os="mac">Mac</button><button type="button" data-os="windows">Windows</button></span>
-          <button type="button" class="copy">Копировать</button>
+          <button type="button" class="copy" aria-live="polite" data-copied="Готово" data-manual="Нажмите">Копировать</button>
         </div>
         <div data-for="mac">
           <code><span>brew install --cask region23/tap/tape</span></code>
@@ -87,19 +69,19 @@ footer { padding-top:28px; padding-bottom:56px; border-top:1px solid var(--line)
         <div data-for="windows">
           <code><span>scoop bucket add region23 <span class="url">https://github.com/region23/<wbr>scoop-bucket</span></span>
 <span>scoop install region23/tape</span></code>
-          <p class="soft small">Для Windows 11, через <a href="https://scoop.sh">Scoop</a>. Автозапись звонков пока работает только на Mac.</p>
+          <p class="soft small">Для Windows 11 x64 нужны <a href="https://scoop.sh">Scoop</a> и Git. Автозапись звонков пока работает только на Mac.</p>
         </div>
       </div>
     </div>
   </div>
 
   <section class="split">
-    <img class="shot" src="recording.png" width="626" height="706" alt="Меню Tape во время записи: таймер, уровни двух дорожек, пауза и остановка">
+    <img class="shot" src="recording.png" width="626" height="706" alt="Меню Tape с таймером, уровнями двух дорожек, кнопками паузы и остановки">
     <div>
-      <h2>Запись из строки меню</h2>
-      <p>Нажмите «Записать…», когда начался звонок. На Mac можно включить автозапись: Tape сам заметит звонок в приложении или браузере и спросит, записать ли его.</p>
-      <p>Tape берёт звук только из приложения со звонком, поэтому музыка из плеера в запись не попадёт. Микрофон пишется отдельно, так проще понять, где вы, а где собеседники.</p>
-      <p>Если 15 минут никто не говорит, запись остановится сама. Расшифровка идёт в фоне, и следующий звонок можно записывать сразу.</p>
+      <h2>Запись из строки меню или трея</h2>
+      <p>В Windows сначала выберите приложение в разделе «Запись». Когда начнётся звонок, получите согласие участников и нажмите «Записать…». На Mac можно включить автозапись. Когда Tape заметит звонок, он спросит, записать ли его.</p>
+      <p>Tape записывает весь звук выбранного приложения. В браузере это все вкладки. Микрофон пишется отдельно, даже если вы выключили его в звонке. Чтобы вас не было слышно, поставьте Tape на паузу.</p>
+      <p>Через 15 минут тишины запись остановится сама. Tape распознаёт русскую и английскую речь в фоне. Следующий звонок можно записывать сразу.</p>
     </div>
   </section>
 
@@ -111,16 +93,17 @@ footer { padding-top:28px; padding-bottom:56px; border-top:1px solid var(--line)
 
   <section>
     <h2>Все встречи в одном окне</h2>
-    <p class="text">В таблице видно, что готово у каждой встречи: расшифровка, имена, итоги. Зелёный значок открывает готовое, серый запускает то, чего не хватает.</p>
+    <p class="text">В таблице видно, у каких встреч уже есть расшифровка, имена и итоги. Зелёный значок открывает готовое, серый запускает то, чего не хватает.</p>
     <img class="shot wide" src="meetings.png" width="1406" height="994" loading="lazy" alt="Таблица встреч со значками расшифровки, спикеров и итогов">
     <p class="text wide">Нажмите на название, чтобы открыть карточку встречи. В ней можно прослушать запись, поправить имена и подвести итоги заново.</p>
-    <img class="shot wide" src="meeting.png" width="1406" height="994" loading="lazy" alt="Карточка встречи: плеер, расшифровка, спикеры, итоги и событие календаря">
+    <img class="shot wide" src="meeting.png" width="1406" height="994" loading="lazy" alt="Карточка встречи с плеером, расшифровкой, спикерами, итогами и событием календаря">
   </section>
 
   <section>
     <h2>Итоги и файлы</h2>
-    <p class="text">Итоги пишет языковая модель, которую вы подключаете сами. Она может работать на вашем компьютере, например в oMLX, Ollama или LM Studio, или на чужом сервере. На чужой сервер уйдёт только текст разговора, и сначала Tape спросит разрешения. Что писать в итогах, можно задать своим промптом. Без модели у вас будут запись и расшифровка.</p>
-    <p class="text">Каждая встреча хранится в своей папке: звук в MP3, расшифровка и итоги в Markdown. Их можно открыть в любом редакторе, даже если вы удалите Tape. Старую запись, аудио или видео, можно импортировать.</p>
+    <p class="text">Итоги пишет языковая модель, которую вы подключаете сами. Она может работать на вашем компьютере, например в oMLX, Ollama или LM Studio, или на чужом сервере. С вашего разрешения Tape отправит на внешний сервер только текст, включая расшифровку и инструкции. Что писать в итогах, можно задать своим промптом. Без модели у вас будут запись и расшифровка.</p>
+    <p class="text">В папке каждой встречи лежат звук в MP3, расшифровка и итоги в Markdown. Их можно открыть в любом редакторе, даже если вы удалите Tape. Старую запись, аудио или видео, можно импортировать.</p>
+    <a class="guide-link" data-local href="transcribe/index.html">Как расшифровать аудио или видео в Markdown <span aria-hidden="true">→</span></a>
   </section>
 
 </main>
@@ -131,23 +114,6 @@ footer { padding-top:28px; padding-bottom:56px; border-top:1px solid var(--line)
   <span class="soft">Лицензия MIT</span>
 </footer>
 <script src="cassette.js"></script>
-<script>
-const install = document.getElementById("install"), copy = install.querySelector(".copy");
-const windows = /win/i.test(navigator.userAgentData?.platform || navigator.platform);
-const panel = os => install.querySelector(`[data-for=${os}]`);
-function choose(os) {
-  for (const b of install.querySelectorAll("[data-os]")) b.setAttribute("aria-pressed", b.dataset.os === os);
-  for (const name of ["mac", "windows"]) panel(name).hidden = name !== os;
-}
-install.addEventListener("click", e => { if (e.target.dataset.os) choose(e.target.dataset.os); });
-copy.addEventListener("click", async () => {
-  const code = install.querySelector("[data-for]:not([hidden]) code");
-  try { await navigator.clipboard.writeText([...code.children].map(line => line.textContent).join("\n")); copy.textContent = "Готово"; }
-  catch { getSelection().selectAllChildren(code); copy.textContent = windows ? "Нажмите Ctrl+C" : "Нажмите ⌘C"; }
-  setTimeout(() => { copy.textContent = "Копировать"; }, 2000);
-});
-install.querySelector(".bar").hidden = false;
-choose(windows ? "windows" : "mac");
-</script>
+<script src="install.js"></script>
 </body>
 </html>

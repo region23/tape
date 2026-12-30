@@ -3,6 +3,7 @@
 (() => {
 const box = document.getElementById("tape"), canvas = box.querySelector("canvas");
 const label = document.getElementById("state"), dot = document.getElementById("dot");
+const captions = { idle: label.textContent, ...label.dataset };
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 
 const DARK = [.014,.018,.032], RED = [.8,.008,.024], BLUE = [.004,.1,.8], GREEN = [.008,.125,.035];
@@ -19,9 +20,9 @@ let dragX = 0, dragY = 0, held = null;
 
 function caption() {
   const time = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
-  const text = { idle: "Ожидание", recording: `Запись ${time}`, paused: `Пауза ${time}`,
-    processing: ["Сохранение аудио", "Распознавание речи", "Подготовка итогов"][Math.min(2, Math.floor(since / 2))],
-    ready: "Расшифровка и итоги готовы" }[state];
+  const text = { idle: captions.idle, recording: `${captions.recording} ${time}`, paused: `${captions.paused} ${time}`,
+    processing: [captions.saving, captions.transcribing, captions.summarizing][Math.min(2, Math.floor(since / 2))],
+    ready: captions.ready }[state];
   if (label.textContent !== text) label.textContent = text;
 }
 function enter(name) {
