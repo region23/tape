@@ -30,6 +30,7 @@ priv struct App {
     length: u64 = 0
     update: str = ""
     update_checked: u64 = 0
+    copied_until: u64 = 0
     rehearsal: i32 = 0 // Only --smoke moves this.
     login: i32 = 0
     login_checked: u64 = 0

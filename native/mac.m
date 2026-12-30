@@ -196,7 +196,7 @@ static NSColor *doneColor(void) {
 }
 - (void)mouseEntered:(NSEvent *)event { self.hovered = YES; self.needsDisplay = YES; }
 - (void)mouseExited:(NSEvent *)event { self.hovered = NO; self.needsDisplay = YES; }
-- (void)resetCursorRects { if (self.style == 31) [self addCursorRect:self.bounds cursor:NSCursor.pointingHandCursor]; }
+- (void)resetCursorRects { if (self.style == 31 || self.style == 33) [self addCursorRect:self.bounds cursor:NSCursor.pointingHandCursor]; }
 - (void)drawLink {
     NSMutableParagraphStyle *format = [NSMutableParagraphStyle new];
     format.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -210,7 +210,7 @@ static NSColor *doneColor(void) {
     if (self.style == 31) { [self drawLink]; return; }
     BOOL row = self.style == 7 || self.style == 8;
     BOOL status = self.style >= 26 && self.style <= 28;
-    BOOL icon = self.style == 15 || self.style == 24 || status;
+    BOOL icon = self.style == 15 || self.style == 24 || self.style == 33 || status;
     BOOL accent = self.style == 5 || self.style == 6 || self.style == 8;
     BOOL over = self.enabled && self.hovered;
     NSRect rect = self.bounds;
@@ -230,6 +230,7 @@ static NSColor *doneColor(void) {
         [path fill];
     }
     NSColor *ink = accent ? NSColor.whiteColor : NSColor.labelColor;
+    if (self.style == 33) ink = self.contentTintColor ?: (over ? NSColor.systemBlueColor : NSColor.labelColor);
     if (self.style == 24) {
         ink = NSColor.whiteColor;
         [(self.enabled ? NSColor.systemBlueColor : NSColor.disabledControlTextColor) setFill];
@@ -246,8 +247,8 @@ static NSColor *doneColor(void) {
     CGFloat gap = self.image ? 24 : 0;
     CGFloat start = row ? 8 : MAX(5,round((rect.size.width - size.width - gap)/2));
     if (self.image) {
-        NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:Z(row ? 16 : self.style == 15 || status ? 15 : 12)
-            weight:row || self.style == 15 || status ? NSFontWeightRegular : NSFontWeightSemibold];
+        NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:Z(row || self.style == 33 ? 16 : self.style == 15 || status ? 15 : 12)
+            weight:self.style == 33 ? NSFontWeightMedium : row || self.style == 15 || status ? NSFontWeightRegular : NSFontWeightSemibold];
         NSColor *symbol = self.recordSymbol && self.enabled ? NSColor.systemRedColor : ink;
         cfg = [cfg configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithPaletteColors:@[symbol]]];
         NSImage *img = [self.image imageWithSymbolConfiguration:cfg];
@@ -546,7 +547,7 @@ void tape_appearance(bool dark) {
 static void anchor(NSView *view, int type, int tag, NSRect asked) {
     NSRect r = view.frame;
     CGFloat left = asked.origin.x + (inList ? 238 : 0);
-    BOOL press = (type >= 4 && type <= 9) || type == 15 || type == 24 || (type >= 26 && type <= 28) || type == 31;
+    BOOL press = (type >= 4 && type <= 9) || type == 15 || type == 24 || (type >= 26 && type <= 28) || type == 31 || type == 33;
     if (left < 212) {
         if (asked.size.height >= base.height) { r.size.height += extra.height; view.autoresizingMask = NSViewHeightSizable; }
         else if (asked.origin.y >= 450 || (tag >= 160 && tag <= 165)) { r.origin.y += extra.height; view.autoresizingMask = NSViewMinYMargin; }
@@ -591,7 +592,7 @@ void tape_control(int type, int tag, int x, int y, int w, int h, TEXT(label), TE
             }
             r = NSInsetRect(r,-2,0);
             view = f;
-        } else if ((type >= 4 && type <= 8) || type == 15 || type == 24 || (type >= 26 && type <= 28) || type == 31) {
+        } else if ((type >= 4 && type <= 8) || type == 15 || type == 24 || (type >= 26 && type <= 28) || type == 31 || type == 33) {
             TapeButton *b = [TapeButton buttonWithTitle:s target:target action:@selector(action:)];
             b.style = type;
             b.recordSymbol = type == 4 && [v isEqualToString:@"circle.fill"];
@@ -610,6 +611,18 @@ void tape_control(int type, int tag, int x, int y, int w, int h, TEXT(label), TE
             NSSize fit = sw.fittingSize;
             r = NSMakeRect(x+w-fit.width,y+round((h-fit.height)/2),fit.width,fit.height);
             view = sw;
+        } else if (type == 32) {
+            // One bezel for the selectable command and its trailing icon.
+            TapeSheet *sheet = [[TapeSheet alloc] initWithFrame:r];
+            anchor(sheet,type,tag,asked);
+            [canvas addSubview:sheet];
+            NSTextField *f = [NSTextField labelWithString:v];
+            f.font = [NSFont monospacedSystemFontOfSize:Z(14) weight:NSFontWeightRegular];
+            f.selectable = YES;
+            f.cell.usesSingleLineMode = YES;
+            CGFloat height = ceil(f.intrinsicContentSize.height);
+            r = NSMakeRect(x+Z(10), y+round((h-height)/2), w-Z(54), height);
+            view = f;
         } else if (type >= 10 && type <= 12) {
             NSTextField *f = type == 11 ? [NSSecureTextField new] : type == 12 ? [NSComboBox new] : [NSTextField new];
             f.placeholderString = s;
@@ -726,6 +739,17 @@ void tape_wave(int tag, const uint8_t *levels, size_t count, bool silent) {
         wave.needsDisplay = YES;
     }
 }
+void tape_set_icon(int tag, TEXT(label), TEXT(glyph)) {
+    @autoreleasepool {
+        TapeButton *b = (TapeButton *)find(tag);
+        if (![b isKindOfClass:TapeButton.class]) return;
+        NSString *name = STR(glyph);
+        b.title = b.toolTip = b.accessibilityLabel = STR(label);
+        b.image = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
+        b.contentTintColor = [name isEqualToString:@"checkmark"] ? doneColor() : nil;
+        b.needsDisplay = YES;
+    }
+}
 void tape_set(int tag, TEXT(text), bool add) {
     @autoreleasepool {
         NSControl *c = (NSControl *)find(tag);
@@ -768,6 +792,7 @@ size_t tape_get(int tag, char *out, size_t n) {
         } else {
             NSView *c = find(tag);
             if ([c isKindOfClass:NSPopUpButton.class]) s = @([(NSPopUpButton *)c indexOfSelectedItem]).stringValue;
+            else if ([c isKindOfClass:TapeButton.class]) s = ((TapeButton *)c).title;
             else if ([c isKindOfClass:TapeGroup.class]) s = editor(c).string;
             else if ([c isKindOfClass:NSSlider.class]) s = @([(NSSlider *)c integerValue]).stringValue;
             else s = [(NSControl *)c stringValue];
@@ -787,6 +812,21 @@ size_t tape_app_name(TEXT(bundle), char *out, size_t n) {
 }
 void tape_open(TEXT(path)) {
     @autoreleasepool { [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:STR(path)]]; }
+}
+bool tape_copy_text(TEXT(text), bool test) {
+    @autoreleasepool {
+        NSString *s = STR(text);
+        if (!s.length) return false;
+        // Smoke tests use a private pasteboard and never read the user's clipboard.
+        NSPasteboard *board = test ? [NSPasteboard pasteboardWithUniqueName] : NSPasteboard.generalPasteboard;
+        [board clearContents];
+        BOOL ok = [board setString:s forType:NSPasteboardTypeString];
+        if (test) {
+            ok = ok && [[board stringForType:NSPasteboardTypeString] isEqualToString:s];
+            [board releaseGlobally];
+        }
+        return ok;
+    }
 }
 // Only Tape's own public pages, never a file or another scheme.
 void tape_browse(TEXT(url)) {

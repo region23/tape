@@ -366,6 +366,9 @@ priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sy
         } else if !a.demo && Desktop.confirm(tr(en, "Предлагать имена по голосу?", "Suggest names by voice?"),
             tr(en, "Только для встреч с явным согласием всех участников на сравнение голосов. Перед каждой встречей убедитесь в согласии. Tape сравнит реплики локально. Новые профили не создаются.", "Use this only when all participants explicitly consent to voice matching. Check before every meeting. Tape compares clips locally and creates no new profiles."), tr(en, "Включить", "Enable")) { a.prefs.voice_match = true }
         persist_settings(a)?
+    } else if id == 194 && a.page == 27 {
+        copy_update(mut a)
+        return
     } else if id >= 91 && id <= 96 {
         about_action(mut a, id)?
         if id > 92 { return }

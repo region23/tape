@@ -23,7 +23,7 @@ scoop bucket add region23 https://github.com/region23/scoop-bucket
 scoop install region23/tape
 ```
 
-Для обновления выполните `brew update && brew upgrade --cask tape` на Mac или `scoop update tape` в Windows.
+Чтобы обновить Tape, откройте **Настройки → О программе → Обновления**. Нажмите значок двух листов справа в поле команды и завершите Tape через меню кассеты. Вставьте текст в терминал. На Mac это `brew update && brew upgrade --cask tape`. В Windows выполните в PowerShell сначала `scoop update`, затем `scoop update tape`.
 
 ## Как пользоваться
 

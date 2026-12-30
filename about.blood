@@ -1,37 +1,71 @@
 namespace tape
 
 // The only place with the version. The build script copies it to the bundle.
-priv const VERSION: str = "0.1.5"
+priv const VERSION: str = "0.1.6"
 priv const SITE: str = "https://tape.makeitbeta.ru"
 priv const CHANNEL: str = "https://t.me/pavlenkodev"
 priv const SOURCE: str = "https://github.com/region23/tape"
 priv const LATEST: str = "https://api.github.com/repos/region23/tape/releases/latest"
 priv const DAY: u64 = 86_400_000_000_000
 
+// The display and clipboard share fixed commands. Never paste data from GitHub.
+priv fn update_command(windows: bool) -> str {
+    if windows { "scoop update\r\nscoop update tape" }
+    else { "brew update && brew upgrade --cask tape" }
+}
+
+priv fn copy_caption(en: bool) -> str {
+    tr(en, "Скопировать в буфер", "Copy to clipboard")
+}
+
+priv fn copy_icon(en: bool, copied: bool) needs { Desktop } {
+    Desktop.set_icon(194, if copied { tr(en, "Скопировано", "Copied") } else { copy_caption(en) },
+        if copied { "checkmark" } else { "doc.on.doc" })
+}
+
+priv fn copy_update(mut a: App) needs { Desktop, std.sys.Clock } {
+    let en = a.prefs.ai.english
+    let copied = Desktop.copy_text(update_command(std.os.target() is .Windows), a.demo)
+    a.copied_until = if copied { std.sys.Clock.now() + 2_000_000_000 } else { 0 }
+    copy_icon(en, copied)
+    a.hint = if copied { "" } else { tr(en, "Не удалось скопировать. Выделите текст и скопируйте вручную.", "Couldn’t copy. Select the text and copy it manually.") }
+    Desktop.set(102, a.hint, false)
+}
+
+priv fn copy_tick(mut a: App) needs { Desktop, std.sys.Clock } {
+    if a.copied_until == 0 || std.sys.Clock.now() < a.copied_until { return }
+    a.copied_until = 0
+    if a.page == 27 { copy_icon(a.prefs.ai.english, false) }
+}
+
 priv fn about_page(a: App) needs { Desktop } {
     let en = a.prefs.ai.english
+    let windows = std.os.target() is .Windows
     sidebar(a, tr(en, "О программе", "About"))
     text_at(238, 74, 500, "Tape $VERSION", 2)
     text_at(238, 101, 500, tr(en, "Записывает встречи, расшифровывает их и готовит итоги. Аудио и голосовые профили остаются на этом устройстве.", "Record meetings, transcribe speech and write summaries. Audio and voice profiles stay on this device."), 1, 39)
     line(238, 157, 500)
-    text_at(238, 178, 230, tr(en, "Обновления", "Updates"), 2)
+    text_at(238, 167, 312, tr(en, "Обновления", "Updates"), 2)
     if a.update.is_empty() {
         button(91, 562, 172, 176, tr(en, "Проверить сейчас", "Check now"))
-        text_at(238, 208, 500, if std.os.target() is .Windows { tr(en, "Scoop обновляет Tape командой scoop update tape.", "To update Tape with Scoop, run scoop update tape.") }
-            else { tr(en, "Чтобы обновить Tape: brew update && brew upgrade --cask tape", "To update Tape, run brew update && brew upgrade --cask tape") }, 1)
+        text_at(238, 190, 312, if windows { tr(en, "Обновить через Scoop в PowerShell", "Update with Scoop in PowerShell") }
+            else { tr(en, "Обновить через Homebrew в Терминале", "Update with Homebrew in Terminal") }, 1)
     } else {
         button(93, 562, 172, 176, tr(en, "Что нового…", "What's new…"), 6)
-        text_at(238, 208, 500, if std.os.target() is .Windows { tr(en, "Доступна версия ${a.update}. Выполните scoop update tape", "Version ${a.update} available. Run scoop update tape") }
-            else { tr(en, "Доступна версия ${a.update}: brew update && brew upgrade --cask tape", "Version ${a.update} available. Run brew update && brew upgrade --cask tape") }, 0)
+        text_at(238, 190, 312, tr(en, "Доступна версия ${a.update}", "Version ${a.update} available"))
     }
-    text_at(238, 245, 433, tr(en, "Сообщать о новых версиях", "Notify me about updates"))
-    toggle(92, 696, 243, tr(en, "Сообщать о новых версиях", "Notify me about updates"), a.prefs.updates)
-    text_at(238, 271, 500, tr(en, "Раз в день Tape запрашивает у GitHub номер последней версии. Данные о вас и встречах не передаются.", "Once a day Tape checks GitHub for the latest version. No personal or meeting data is sent."), 1, 39)
-    line(238, 325, 500)
-    button(94, 230, 337, 500, tr(en, "Сайт · tape.makeitbeta.ru", "Website · tape.makeitbeta.ru"), 7, "globe")
-    button(95, 230, 373, 500, tr(en, "Телеграм-канал автора · t.me/pavlenkodev", "Developer’s Telegram · t.me/pavlenkodev"), 7, "paperplane")
-    button(96, 230, 409, 500, tr(en, "Исходный код и лицензии · github.com/region23/tape", "Source and licenses · github.com/region23/tape"), 7, "chevron.left.forwardslash.chevron.right")
-    text_at(238, 455, 500, tr(en, "© 2026 pavlenkodev · Лицензия MIT", "© 2026 pavlenkodev · MIT license"), 1)
+    let height: i32 = if windows { 50 } else { 40 }
+    Desktop.control(32, 193, 238, 216, 500, height, tr(en, "Команда обновления Tape", "Tape update command"), update_command(windows))
+    button(194, 698, 216 + (height-32)/2, 32, copy_caption(en), 33, "doc.on.doc")
+    let y = 230 + height
+    text_at(238, y+2, 433, tr(en, "Сообщать о новых версиях", "Notify me about updates"))
+    toggle(92, 696, y, tr(en, "Сообщать о новых версиях", "Notify me about updates"), a.prefs.updates)
+    text_at(238, y+26, 500, tr(en, "Раз в день Tape запрашивает у GitHub номер последней версии. Данные о вас и встречах не передаются.", "Once a day Tape checks GitHub for the latest version. No personal or meeting data is sent."), 1, 39)
+    line(238, y+72, 500)
+    button(94, 230, y+81, 500, tr(en, "Сайт · tape.makeitbeta.ru", "Website · tape.makeitbeta.ru"), 7, "globe")
+    button(95, 230, y+115, 500, tr(en, "Телеграм-канал автора · t.me/pavlenkodev", "Developer’s Telegram · t.me/pavlenkodev"), 7, "paperplane")
+    button(96, 230, y+149, 500, tr(en, "Исходный код и лицензии · github.com/region23/tape", "Source and licenses · github.com/region23/tape"), 7, "chevron.left.forwardslash.chevron.right")
+    text_at(238, y+186, 500, tr(en, "© 2026 pavlenkodev · Лицензия MIT", "© 2026 pavlenkodev · MIT license"), 1)
 }
 
 priv fn release(tag: str) -> Option<[u64; 3]> {

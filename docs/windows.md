@@ -9,7 +9,14 @@ scoop bucket add region23 https://github.com/region23/scoop-bucket
 scoop install region23/tape
 ```
 
-Обновляет приложение команда `scoop update tape`, удаляет `scoop uninstall tape`. Записи в «Документах» остаются.
+Для обновления откройте «Настройки → О программе → Обновления» и нажмите значок двух листов внутри поля справа. Когда появится зелёная галочка, завершите Tape через меню кассеты в трее. Вставьте обе строки в PowerShell и выполните их по порядку.
+
+```powershell
+scoop update
+scoop update tape
+```
+
+Для удаления выполните `scoop uninstall tape`. Записи в «Документах» остаются.
 
 Без Scoop распакуйте архив со [страницы релизов](https://github.com/region23/tape/releases) в папку на локальном диске и положите рядом с `Tape.exe` файл `ffmpeg.exe`. Подойдёт и FFmpeg, доступный через `PATH`. У приложения нет подписи Microsoft, поэтому при первом запуске скачанного вручную файла Windows может показать предупреждение SmartScreen.
 

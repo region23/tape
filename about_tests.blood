@@ -1,5 +1,10 @@
 namespace tape
 
+test "update commands are plain terminal input without a trailing newline" {
+    assert update_command(false) == "brew update && brew upgrade --cask tape"
+    assert update_command(true) == "scoop update\r\nscoop update tape"
+}
+
 test "only a higher release number is offered" {
     assert newer("v0.2.0", "0.1.9") == "0.2.0" && newer("1.0.0", "0.9.9") == "1.0.0"
     assert newer("v0.10.0", "0.9.0") == "0.10.0"

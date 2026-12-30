@@ -85,12 +85,52 @@ priv fn smoke_catalog(mut a: App) -> bool needs { Machine } fails { std.sys.IoEr
     true
 }
 
+// No network request or general clipboard access, even when exercising Copy.
+priv fn smoke_about(mut a: App) -> bool needs { Machine } fails { std.sys.IoError } {
+    let en = a.prefs.ai.english
+    let command = update_command(std.os.target() is .Windows)
+    for available in [false, true] {
+        a.update = if available { "9.9.9" } else { "" }
+        settings_page(mut a, 27)?
+        if field(193) != command || field(194) != copy_caption(en) { return false }
+        snapshot(a, 1, if available { "about-update" } else { "about" })?
+        if available {
+            Desktop.appearance(true)
+            snapshot(a, 1, "about-update-dark")?
+        }
+        click(mut a, 194)?
+        if !a.hint.is_empty() || a.copied_until == 0 || field(194) != tr(en, "Скопировано", "Copied") { return false }
+        if available {
+            snapshot(a, 1, "about-copied")?
+            if same_image(a, "about-copied", "about-update-dark")? { return false }
+            Desktop.resize(1040, 720)
+            click(mut a, 194)?
+            if !a.hint.is_empty() || a.copied_until == 0 { return false }
+        }
+        a.copied_until = 1
+        copy_tick(mut a)
+        if field(194) != copy_caption(en) || field(193) != command { return false }
+        if available {
+            snapshot(a, 1, "about-resized")?
+            Desktop.resize(764, 540)
+        }
+    }
+    Desktop.appearance(false)
+    a.update = ""
+    true
+}
+
 // Runs through the same actions as the status item. No TCC prompts, calendar,
 // real devices, user settings or stored credentials. Only the fixture port.
-priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
+priv fn smoke(mut a: App, about_only: bool) -> u8 needs { Machine } fails { std.sys.IoError } {
     let en = a.prefs.ai.english
     std.sys.Fs.make_dir_all(a.home)?
     Desktop.appearance(false)
+    if about_only {
+        if !smoke_about(mut a)? { return 1 }
+        std.sys.write_text(std.path.join_in(std.path.host_flavor(), a.home, "verified.txt"), field(193))?
+        return 0
+    }
     click(mut a, 1)?
     let _ = Desktop.poll(150)
     if !(std.os.target() is .Windows) {
@@ -131,11 +171,7 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
         general_page(a)
     }
     click(mut a, 27)?
-    snapshot(a, 1, "about")?
-    a.update = "9.9.9"
-    settings_page(mut a, 27)?
-    snapshot(a, 1, "about-update")?
-    a.update = ""
+    if !smoke_about(mut a)? { return 1 }
     click(mut a, 23)?
     snapshot(a, 1, "privacy")?
     a.awaiting = true

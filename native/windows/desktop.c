@@ -4,6 +4,7 @@
 #include <commctrl.h>
 #include <windowsx.h>
 #include <objbase.h>
+#include <oleacc.h>
 #include <stdio.h>
 #ifdef _MSC_VER
 #pragma comment(linker, "/entry:mainCRTStartup")
@@ -15,7 +16,7 @@ typedef struct {
     int kind, tag, group;
     RECT rect, asked;
     WCHAR *value, *tip;
-    bool hidden, checked;
+    bool hidden, checked, hovered;
     uint8_t levels[22];
     bool silent;
 } Widget;
@@ -53,7 +54,7 @@ static WCHAR *lines(WCHAR *s,bool add) {
     free(s);
     return out;
 }
-static HFONT fonts[32];
+static HFONT fonts[34];
 static HBRUSH bg, side;
 static bool dark, smoke;
 static int dpi, actions[64], queued;
@@ -73,7 +74,7 @@ static Widget *lookup(int tag) {
             if (forms[j].items[i].tag == tag) return &forms[j].items[i];
     return NULL;
 }
-static bool button(int k) { return (k>=4 && k<=9) || k==15 || k==24 || (k>=26 && k<=28) || k==31; }
+static bool button(int k) { return (k>=4 && k<=9) || k==15 || k==24 || (k>=26 && k<=28) || k==31 || k==33; }
 // Blood lays out the smallest window. The sidebar keeps its width, to its right
 // wide controls stretch and those of the right column stay at the right edge.
 static void anchor(HWND win,Widget *v) {
@@ -94,7 +95,9 @@ static void anchor(HWND win,Widget *v) {
     }
     v->rect=r;
     if (!v->h) return;
-    if (v->kind==10 || v->kind==11 || v->kind==21) InflateRect(&r,-px(3),-px(5));
+    if (v->kind==10 || v->kind==11 || v->kind==21 || v->kind==32) InflateRect(&r,-px(3),-px(5));
+    // Keep the full field border, reserving 32 + 8 points for the copy button.
+    if (v->kind==32) r.right-=px(40);
     if (v->kind==12 || v->kind==19) r.bottom+=px(200);
     MoveWindow(v->h,r.left,r.top,r.right-r.left,r.bottom-r.top,TRUE);
 }
@@ -121,7 +124,7 @@ static const WCHAR *symbol(const WCHAR *name) {
         {L"chevron.left",L"\ue76b"},{L"chevron.right",L"\ue76c"}, {L"xmark",L"\ue711"},
         {L"checkmark",L"\ue73e"}, {L"checkmark.circle",L"\ue73e"}, {L"checkmark.circle.fill",L"\ue73e"},
         {L"arrow.up.forward.square",L"\ue8a7"}, {L"slider.horizontal.3",L"\ue9e9"},
-        {L"doc.text",L"\ue8a5"}, {L"list.clipboard",L"\ue9d5"}, {L"text.badge.checkmark",L"\ue9d5"},
+        {L"doc.text",L"\ue8a5"}, {L"doc.on.doc",L"\ue8c8"}, {L"list.clipboard",L"\ue9d5"}, {L"text.badge.checkmark",L"\ue9d5"},
         {L"ellipsis.circle",L"\ue712"}, {L"list.bullet.rectangle",L"\ue8fd"}, {L"person.wave.2",L"\ue720"},
         {L"info.circle",L"\ue946"}, {L"paperplane",L"\ue724"}, {L"chevron.left.forwardslash.chevron.right",L"\ue943"}
     };
@@ -135,12 +138,12 @@ static void paint_widget(DRAWITEMSTRUCT *d) {
     int k = v->kind, saved = SaveDC(d->hDC);
     RECT r = d->rcItem;
     HDC dc = d->hDC;
-    bool row = k==7 || k==8, icon = k==15 || k==16 || k==24 || (k>=26 && k<=28);
+    bool row = k==7 || k==8, icon = k==15 || k==16 || k==24 || (k>=26 && k<=28) || k==33;
     bool accent = k==5 || k==6 || k==8 || k==24;
     bool disabled = d->itemState & ODS_DISABLED;
     bool left = GetParent(v->h)==tape_windows[1] && v->rect.left < px(211);
     COLORREF color = accent ? 0xffffff : k==1 || k==16 ? secondary() : ink();
-    FillRect(dc,&r,left ? side : bg);
+    FillRect(dc,&r,k==33 ? (dark ? side : GetStockObject(WHITE_BRUSH)) : left ? side : bg);
     if (k==25) {
         int mid=r.bottom/2;
         COLORREF tint=!wcscmp(v->value,L"blue") ? RGB(30,133,244) : RGB(158,72,214);
@@ -159,7 +162,12 @@ static void paint_widget(DRAWITEMSTRUCT *d) {
         int x = v->checked ? r.right-px(18) : r.left+px(2);
         rounded(dc,(RECT){x,r.top+px(2),x+px(16),r.bottom-px(2)},px(16),0xffffff,0xffffff);
     } else {
-        if (button(k) && (accent || k==4 || (d->itemState & ODS_SELECTED))) {
+        if (k==33) {
+            color=secondary();
+            if (v->hovered || (d->itemState & ODS_FOCUS)) color=dark ? RGB(92,170,255) : RGB(0,104,197);
+            if (d->itemState & ODS_SELECTED) color=ink();
+            if (!wcscmp(v->value,L"checkmark")) color=dark ? RGB(60,214,119) : RGB(0,115,53);
+        } else if (button(k) && (accent || k==4 || (d->itemState & ODS_SELECTED))) {
             COLORREF fill = k==5 ? RGB(211,40,47) : accent ? RGB(0,104,197)
                 : dark ? 0x474442 : 0xffffff;
             if (d->itemState & ODS_SELECTED) fill = accent ? 0x984900 : 0xa39e99;
@@ -207,7 +215,7 @@ static void paint_background(HWND win,HDC dc) {
         Widget *v = &f->items[i];
         if (v->hidden) continue;
         RECT r = v->rect;
-        if (v->kind==10 || v->kind==11 || v->kind==21)
+        if (v->kind==10 || v->kind==11 || v->kind==21 || v->kind==32)
             rounded(dc,r,px(10),dark ? sidebar() : 0xffffff,dark ? 0x585453 : 0xcbcac9);
         if (v->h) continue;
         if (v->kind==17) FillRect(dc,&r,side);
@@ -256,15 +264,20 @@ static LRESULT CALLBACK dispatch(HWND win,UINT msg,WPARAM wp,LPARAM lp) {
         case WM_HSCROLL:
             if (lp && LOWORD(wp)==TB_ENDTRACK) post(GetDlgCtrlID((HWND)lp));
             return 0;
-        case WM_CTLCOLORSTATIC: return (LRESULT)bg;
         case WM_SETCURSOR: {
             Widget *v = (HWND)wp!=win ? (Widget *)GetWindowLongPtrW((HWND)wp,GWLP_USERDATA) : NULL;
-            if (!v || v->kind!=31) break;
+            if (!v || (v->kind!=31 && v->kind!=33)) break;
             SetCursor(LoadCursorW(NULL,IDC_HAND));
             return TRUE;
         }
         case WM_ERASEBKGND: paint_background(win,(HDC)wp); return 1;
         case WM_PRINTCLIENT: paint_background(win,(HDC)wp); return 0;
+        case WM_CTLCOLORSTATIC: {
+            // Read-only edits receive WM_CTLCOLORSTATIC instead of WM_CTLCOLOREDIT.
+            Widget *v=lookup(GetDlgCtrlID((HWND)lp));
+            if (!v || v->kind!=32 || v->h!=(HWND)lp) return (LRESULT)bg;
+        }
+        // fall through
         case WM_CTLCOLOREDIT:
         case WM_CTLCOLORLISTBOX:
             SetTextColor((HDC)wp,ink());
@@ -301,10 +314,21 @@ void tape_appearance(bool use_dark) {
     for (int j=0; j<2; ++j) if (tape_windows[j]) InvalidateRect(tape_windows[j],NULL,TRUE);
 }
 
+// The command's value and the copy glyph each need a separate accessible
+// name. Remove the annotation before Windows can reuse the handle.
+static void command_name(HWND h,const WCHAR *label) {
+    IAccPropServices *props=NULL;
+    if (FAILED(CoCreateInstance(&CLSID_AccPropServices,NULL,CLSCTX_INPROC_SERVER,
+                                &IID_IAccPropServices,(void **)&props))) return;
+    if (label) IAccPropServices_SetHwndPropStr(props,h,OBJID_CLIENT,CHILDID_SELF,PROPID_ACC_NAME,label);
+    else IAccPropServices_ClearHwndProps(props,h,OBJID_CLIENT,CHILDID_SELF,&PROPID_ACC_NAME,1);
+    IAccPropServices_Release(props);
+}
 static void clear(Form *f) {
     if (f->tooltip) DestroyWindow(f->tooltip);
     for (int i=0; i<f->count; ++i) {
         Widget *v = &f->items[i];
+        if ((v->kind==32 || v->kind==33) && v->h) command_name(v->h,NULL);
         if (v->h) DestroyWindow(v->h);
         free(v->tip); free(v->value);
     }
@@ -338,7 +362,7 @@ int tape_start(void) {
         int size = k==1 ? 13 : k==2 ? 17 : k==3 ? 25 : k==20 || k==25 ? 16 : k==22 ? 20 : 14;
         int weight = k==3 || k==22 ? FW_BOLD : k==2 || k==20 ? FW_SEMIBOLD : FW_NORMAL;
         fonts[k] = CreateFontW(-px(size),0,0,0,weight,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,
-            DEFAULT_PITCH,k==25 ? L"Segoe MDL2 Assets" : L"Segoe UI");
+            k==32 ? FIXED_PITCH : DEFAULT_PITCH,k==25 ? L"Segoe MDL2 Assets" : k==32 ? L"Consolas" : L"Segoe UI");
     }
     atexit(shutdown_host);
     tray_restart = RegisterWindowMessageW(L"TaskbarCreated");
@@ -430,6 +454,32 @@ static void tooltip(Widget *v,WCHAR *text) {
     SendMessageW(forms[win==tape_windows[1]].tooltip,v->tip ? TTM_UPDATETIPTEXTW : TTM_ADDTOOLW,0,(LPARAM)&t);
     free(v->tip); v->tip=text;
 }
+static LRESULT CALLBACK copy_hover(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data) {
+    Widget *v=(Widget *)data;
+    if (msg==WM_MOUSEMOVE && !v->hovered) {
+        TRACKMOUSEEVENT track={.cbSize=sizeof(track),.dwFlags=TME_LEAVE,.hwndTrack=h};
+        if (TrackMouseEvent(&track)) {
+            v->hovered=true;
+            InvalidateRect(h,NULL,FALSE);
+        }
+    } else if (msg==WM_MOUSELEAVE && v->hovered) {
+        v->hovered=false;
+        InvalidateRect(h,NULL,FALSE);
+    } else if (msg==WM_NCDESTROY) RemoveWindowSubclass(h,copy_hover,id);
+    return DefSubclassProc(h,msg,wp,lp);
+}
+void tape_set_icon(int tag,SLICE(label),SLICE(glyph)) {
+    Widget *v=lookup(tag);
+    if (!v || v->kind!=33 || !v->h) return;
+    WCHAR *name=WIDE(label), *icon=WIDE(glyph);
+    if (!name || !*name || !icon || !*icon) { free(name); free(icon); return; }
+    free(v->value);
+    v->value=icon;
+    SetWindowTextW(v->h,name);
+    command_name(v->h,name);
+    tooltip(v,name);
+    InvalidateRect(v->h,NULL,FALSE);
+}
 void tape_enable(int tag,bool enabled,SLICE(reason)) {
     Widget *v=lookup(tag);
     if (!v || !v->h) return;
@@ -438,7 +488,7 @@ void tape_enable(int tag,bool enabled,SLICE(reason)) {
 }
 void tape_control(int k,int tag,int x,int y,int w,int h,SLICE(label),SLICE(value)) {
     Form *f=&forms[current];
-    if (f->count >= (int)ARRAYSIZE(f->items) || k<0 || k>31) return;
+    if (f->count >= (int)ARRAYSIZE(f->items) || k<0 || k>33) return;
     Widget *v=&f->items[f->count++];
     *v=(Widget){.kind=k,.tag=tag,.group=f->group,.hidden=f->hidden,.value=WIDE(value),
                 .asked={px(x),px(y),px(x+w),px(y+h)}};
@@ -452,10 +502,11 @@ void tape_control(int k,int tag,int x,int y,int w,int h,SLICE(label),SLICE(value
     if (button(k)) {
         cls=L"BUTTON"; style|=BS_OWNERDRAW|WS_TABSTOP;
         v->checked=k==9 && v->value[0]==L'1';
-    } else if (k==10 || k==11 || k==21) {
+    } else if (k==10 || k==11 || k==21 || k==32) {
         cls=L"EDIT"; text=v->value;
         x+=3; w-=6; y+=5; h-=10;
-        style|=WS_TABSTOP|(k==21 ? ES_MULTILINE|ES_WANTRETURN|ES_AUTOVSCROLL|WS_VSCROLL : ES_AUTOHSCROLL);
+        style|=WS_TABSTOP|(k==32 ? ES_READONLY|ES_MULTILINE|ES_NOHIDESEL :
+            k==21 ? ES_MULTILINE|ES_WANTRETURN|ES_AUTOVSCROLL|WS_VSCROLL : ES_AUTOHSCROLL);
         if (k==11) style|=ES_PASSWORD;
     } else if (k==12 || k==19) {
         cls=L"COMBOBOX"; text=L"";
@@ -470,6 +521,10 @@ void tape_control(int k,int tag,int x,int y,int w,int h,SLICE(label),SLICE(value
         (HMENU)(INT_PTR)tag,GetModuleHandleW(NULL),NULL);
     SetWindowLongPtrW(v->h,GWLP_USERDATA,(LONG_PTR)v);
     SendMessageW(v->h,WM_SETFONT,(WPARAM)fonts[k],TRUE);
+    if (k==33 && v->h) {
+        command_name(v->h,s);
+        SetWindowSubclass(v->h,copy_hover,1,(DWORD_PTR)v);
+    }
     if (k==19) {
         COMBOBOXINFO info={.cbSize=sizeof(info)};
         if (GetComboBoxInfo(v->h,&info)) SendMessageW(info.hwndItem,EM_SETREADONLY,TRUE,0);
@@ -480,9 +535,10 @@ void tape_control(int k,int tag,int x,int y,int w,int h,SLICE(label),SLICE(value
         SendMessageW(v->h,TBM_SETPOS,TRUE,_wtoi(v->value));
     }
     if (k==12) SetWindowTextW(v->h,v->value);
-    if (k==10 || k==11 || k==21) {
+    if (k==10 || k==11 || k==21 || k==32) {
         SendMessageW(v->h,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(px(6),px(6)));
-        SendMessageW(v->h,EM_SETCUEBANNER,TRUE,(LPARAM)s);
+        if (k==32) command_name(v->h,s);
+        else SendMessageW(v->h,EM_SETCUEBANNER,TRUE,(LPARAM)s);
         if (k==21) SendMessageW(v->h,EM_SETWORDBREAKPROC,0,(LPARAM)word_break);
     }
     anchor(tape_windows[current],v);
@@ -523,6 +579,32 @@ void tape_set(int tag,SLICE(value),bool add) {
     free(s);
 }
 size_t choose_path(int tag,char *out,size_t cap);
+bool tape_copy_text(SLICE(text),bool test) {
+    if (!textN) return false;
+    WCHAR *s=WIDE(text);
+    if (!s) return false;
+    SIZE_T bytes=(wcslen(s)+1)*sizeof(WCHAR);
+    HGLOBAL data=GlobalAlloc(GHND,bytes);
+    WCHAR *dst=data ? GlobalLock(data) : NULL;
+    if (!dst) { if (data) GlobalFree(data); free(s); return false; }
+    memcpy(dst,s,bytes);
+    GlobalUnlock(data);
+    bool ok=false;
+    if (test) {
+        const WCHAR *readback=GlobalLock(data);
+        if (readback) {
+            ok=!memcmp(readback,s,bytes);
+            GlobalUnlock(data);
+        }
+    } else if (tape_windows[1] && OpenClipboard(tape_windows[1])) {
+        ok=EmptyClipboard() && SetClipboardData(CF_UNICODETEXT,data)!=NULL;
+        if (ok) data=NULL; // The clipboard owns it after successful transfer.
+        CloseClipboard();
+    }
+    if (data) GlobalFree(data);
+    free(s);
+    return ok;
+}
 size_t tape_get(int tag,char *out,size_t cap) {
     if (tag<0) return choose_path(tag,out,cap);
     Widget *v=lookup(tag);
@@ -584,6 +666,14 @@ int tape_poll(int ms) {
     while (!queued) {
         MSG m;
         while (!queued && PeekMessageW(&m,NULL,0,0,PM_REMOVE)) {
+            // Leave Ctrl+C and the Copy context menu to the native EDIT.
+            if (m.message==WM_KEYDOWN && m.wParam=='A' && GetKeyState(VK_CONTROL)<0 && m.hwnd) {
+                Widget *v=lookup(GetDlgCtrlID(m.hwnd));
+                if (v && v->kind==32 && v->h==m.hwnd) {
+                    SendMessageW(m.hwnd,EM_SETSEL,0,-1);
+                    continue;
+                }
+            }
             if (m.message==WM_KEYDOWN && m.hwnd==editor && (m.wParam==VK_RETURN || m.wParam==VK_ESCAPE)
                 && tape_edit_command(m.wParam==VK_RETURN)) continue;
             if (m.message==WM_KEYDOWN && m.wParam==VK_ESCAPE && IsWindowVisible(tape_windows[0])) {
