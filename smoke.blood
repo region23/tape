@@ -255,6 +255,10 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
         if a.phase == .Error || std.sys.Clock.now() - started > 25_000_000_000 { return 1 }
         if a.frames >= 16000 && !paused {
             snapshot(a, 0, "recording")?
+            // Exercise the long timer in the real header without changing capture time.
+            Desktop.set(101, recording_status(en, 3661 * tape.library.SAMPLE_RATE), false)
+            snapshot(a, 0, "recording-hour")?
+            Desktop.set(101, status(a), false)
             snapshot(a, 2, "reels-a")?
             snapshot(a, 4, "contrast-recording")?
             let _ = Desktop.poll(200)

@@ -4,6 +4,8 @@ test "The timer counts captured 16 kHz frames only" {
     assert timer(16000) == "00:01"
     assert timer(3599 * 16000) == "59:59"
     assert timer(3661 * 16000) == "1:01:01"
+    assert recording_status(true, 3661 * 16000) == "REC 1:01:01"
+    assert recording_status(false, 3661 * 16000) == "Запись 1:01:01"
 }
 
 test "The idle cassette stays white while recording, processing and a finished meeting have distinct colors" {

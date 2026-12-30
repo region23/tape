@@ -61,12 +61,18 @@ priv struct App {
     excerpt: u64 = 0
 }
 
+// Leave space for the hour digit beside the two input meters.
+priv fn recording_status(en: bool, frames: u64) -> str {
+    let label = tr(en, "Запись", "REC")
+    "$label ${timer(frames)}"
+}
+
 priv fn status(a: App) -> str {
     let en = a.prefs.ai.english
     match shown(a) {
         .Idle => tr(en, "Ожидание", "Idle")
-        .Starting => tr(en, "Ожидание звука…", "Waiting for audio…")
-        .Recording => tr(en, "Запись ${timer(a.frames)}", "Recording ${timer(a.frames)}")
+        .Starting => tr(en, "Ждём звук…", "Connecting…")
+        .Recording => recording_status(en, a.frames)
         .Paused => tr(en, "Пауза ${timer(a.frames)}", "Paused ${timer(a.frames)}")
         .Ready => tr(en, "Готово", "Done")
         .Error => tr(en, "Ошибка", "Error")
@@ -250,7 +256,7 @@ priv fn menu(a: App) needs { Desktop } {
 // The time shows that a long stage is alive: a model reports nothing until it ends.
 priv fn job_text(a: App) -> str {
     if a.step == .Idle { return "" }
-    "${a.progress} · ${job_time(a)}"
+    "${job_time(a)} · ${a.progress}"
 }
 
 priv fn job_time(a: App) -> str { timer(a.step_seconds * tape.library.SAMPLE_RATE) }

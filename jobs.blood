@@ -79,7 +79,7 @@ priv fn run_stages(mut a: App, mut spoken: bool) -> str needs { Machine } {
         a.step_seconds = 0
         a.counted = if p == .Recognition { tr(en, "0 из $total", "0 of $total") } else { "" }
         a.progress = match p {
-            .Encoding => tr(en, "Проверка дорожек и экспорт MP3", "Checking tracks and exporting MP3")
+            .Encoding => tr(en, "Экспорт MP3", "Exporting MP3")
             .Recognition => tr(en, "Готово дорожек · 0 из $total", "Tracks ready · 0 of $total")
             _ => tr(en, "Модель · ${prefs.ai.model}", "Model · ${prefs.ai.model}")
         }
