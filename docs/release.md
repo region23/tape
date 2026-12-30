@@ -19,4 +19,4 @@ xcrun notarytool store-credentials tape
 
 ## Сайт
 
-Сайт публикуется вручную действием «Site» в GitHub Actions. Изображения для него обновляет `scripts/site.sh`.
+Сайт публикуется вручную действием «Site» в GitHub Actions. Изображения для сайта и README с придуманными встречами делает сценарий `--smoke-llm`, файлы `site-*.png`. Команда `scripts/site.sh ПАПКА` раскладывает их по местам.

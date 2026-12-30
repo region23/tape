@@ -388,6 +388,7 @@ priv fn smoke(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
     if !smoke_window(mut a)? { return 1 }
     if !(std.os.target() is .Windows) && !smoke_parallel(mut a)? { return 1 }
     std.sys.write_text(std.path.join_in(std.path.host_flavor(), a.home, "verified.txt"), "${a.dir}\n${m.status}\n")?
+    if std.os.target() is .MacOs { smoke_site(mut a)? }
     0
 }
 
@@ -480,4 +481,80 @@ priv fn smoke_parallel(mut a: App) -> bool needs { Machine } fails { std.sys.IoE
     let ms = (std.sys.Clock.now() - start) / 1_000_000
     std.sys.Stdio.eprintln("cancel · $ms ms · ${a.note}")
     a.rehearsal == 11 && tape.library.read(a.dir)?.status == "cancelled" && a.jobs.is_empty()
+}
+
+priv fn cast(names: Vec<str>) -> Vec<tape.library.Speaker> {
+    let list = [tape.library.Speaker { label: "Микрофон", name: "Анна", confirmed: true }]
+    for i in 0..names.len() { list.push(tape.library.Speaker { label: "Speaker ${i+1}", name: names[i].clone(), confirmed: !names[i].is_empty() }) }
+    list
+}
+
+priv fn staged(root: str, title: str, start: str, minutes: u64, speakers: Vec<tape.library.Speaker>, done: bool) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError }
+{
+    let .Ok(t) = try std.time.parse_rfc3339(start) else { fail std.sys.IoError { path: start.clone(), kind: .Invalid } }
+    let dir = std.path.join_in(std.path.host_flavor(), root, title)
+    std.sys.Fs.make_dir_all(dir)?
+    let m = tape.library.Meeting {
+        id: title.clone(), start: start.clone(), start_unix: t.ns / 1000000000, offset_seconds: 10800, title: title.clone()
+        source: "capture", status: if done { "ready" } else { "transcribed" }, frames: minutes * 60 * 16000
+        speakers: speakers.clone(), transcript_file: "transcript.md", summary_file: if done { "summary.md" } else { "" }
+    }
+    if done { m.calendar_event = "demo" } else { for s in mut m.speakers { s.name = ""; s.confirmed = false } }
+    std.sys.write_text(std.path.join_in(std.path.host_flavor(), dir, "meeting.json"), std.json.encode(m))?
+    dir
+}
+
+// The real pages with invented meetings, for the site and the README.
+priv fn smoke_site(mut a: App) needs { Machine } fails { std.sys.IoError } {
+    let root = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), a.home, "Documents"), "Tape")
+    a.prefs.root = root.clone()
+    reset_meeting(mut a)
+    a.note = ""
+    a.phase = .Idle
+    let fresh = staged(root, "Демо для заказчика", "2026-12-29T17:00:00+03:00", 38, [], false)?
+    let open = staged(root, "Планёрка отдела", "2026-12-29T11:00:00+03:00", 47, cast(["", "", ""]), false)?
+    let card = staged(root, "Бюджет на январь", "2026-12-28T15:30:00+03:00", 42, cast(["Вера", "Борис"]), true)?
+    for (title, start) in [("Макет карточки товара", "2026-12-28T12:00:00+03:00"), ("Собеседование с аналитиком", "2026-12-25T16:00:00+03:00")
+        ("Обращения в поддержку", "2026-12-25T10:30:00+03:00"), ("Созвон с подрядчиком", "2026-12-24T14:00:00+03:00")
+        ("Планы на квартал", "2026-12-23T11:00:00+03:00")] { let _ = staged(root, title, start, 30, cast(["Вера"]), true)? }
+    a.step = .Recognition
+    a.job = Job { dir: fresh }
+    a.counted = "1 из 2"
+    a.progress = "Готово дорожек · 1 из 2"
+    a.step_seconds = 41
+    settings_page(mut a, 28)?
+    snapshot(a, 1, "site-meetings")?
+    a.step = .Idle
+    a.job = Job {}
+    a.dir = card.clone()
+    a.heard = card.clone()
+    a.playing = true
+    settings_page(mut a, 24)?
+    Desktop.set(175, player_time(1004000, 2520000), false)
+    Desktop.set(176, "${slider_of(1004000, 2520000)}", false)
+    snapshot(a, 1, "site-meeting")?
+    a.heard = ""
+    a.playing = false
+    a.dir = open.clone()
+    a.people = ["Анна", "Борис", "Вера", "Глеб"]
+    let m = tape.library.read(open)?
+    a.who = Review { revision: m.transcript_file, meeting: "Планёрка отдела   ·   29.12.2026 в 11:00", rows: cast(["Борис", "Вера", ""]), hints: ["", "", "", ""] }
+    for at in [4000u64, 12000, 95000, 341000] { a.who.samples.push([tape.speech.Clip { start_ms: at, end_ms: at+6000 }]) }
+    settings_page(mut a, 26)?
+    snapshot(a, 1, "site-names")?
+    a.phase = .Recording
+    a.live = true
+    a.app = TELEMOST
+    a.frames = 1457 * 16000
+    a.prefs.automatic = true
+    a.meters = Meters {}
+    for i in 0..METER_COLUMNS {
+        a.meters.remote[i] = ((i*7+3) % 15 + 4).to_u8()
+        a.meters.mic[i] = if i < 14 { ((i*5+2) % 13 + 3).to_u8() } else { 2 }
+    }
+    menu(a)
+    snapshot(a, 0, "site-recording")?
+    a.live = false
+    a.phase = .Idle
 }
