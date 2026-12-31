@@ -15,6 +15,8 @@ meeting.json
 transcript.md
 summary.md
 profiles.json
+profiles-redimnet2-b2.json
+*.gguf
 settings.json
 /.speech/
 transcript-*.md

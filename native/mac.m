@@ -974,14 +974,15 @@ bool tape_edit_command(bool submit) {
 bool tape_click(int tag) {
     @autoreleasepool {
         NSView *view = tag == 1 ? item.button : find(tag);
-        if (![view isKindOfClass:NSButton.class] || ![(NSButton *)view isEnabled] || view.hiddenOrHasHiddenAncestor) return false;
+        if ((![view isKindOfClass:NSButton.class] && ![view isKindOfClass:NSSwitch.class]) ||
+            ![(NSControl *)view isEnabled] || view.hiddenOrHasHiddenAncestor) return false;
         if (tag != 1) {
             [view scrollRectToVisible:NSInsetRect(view.bounds,0,-10)];
             NSView *root = view.window.contentView;
             NSPoint p = [view convertPoint:NSMakePoint(NSMidX(view.bounds),NSMidY(view.bounds)) toView:root.superview];
             if ([root hitTest:p] != view) { NSLog(@"Unreachable control %d",tag); return false; }
         }
-        [(NSButton *)view performClick:nil];
+        [(NSControl *)view performClick:nil];
         return true;
     }
 }

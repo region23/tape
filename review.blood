@@ -161,7 +161,7 @@ priv fn voice_page(a: App) needs { Desktop, std.sys.Fs } fails { std.sys.IoError
     let en = a.prefs.ai.english
     let m = tape.library.read(a.dir)?
     sidebar(a, tr(en, "Голос", "Voice"), 68)
-    let profiles = tape.profiles.list(a.home)?
+    let profiles = tape.profiles.list(a.home, a.prefs.extractor)?
     {
         if a.speaker < m.speakers.len() {
             let s = m.speakers[a.speaker]
@@ -177,7 +177,7 @@ priv fn voice_page(a: App) needs { Desktop, std.sys.Fs } fails { std.sys.IoError
                 }
                 for person in a.people { Desktop.set(140, person, true) }
                 button(71, 588, 123, 150, tr(en, "Подтвердить имя", "Confirm name"), 6)
-                text_at(238, 165, 500, tr(en, "Имя сохранится только для этой встречи.", "The name will apply to this meeting only."), 1)
+                text_at(238, 165, 500, tr(en, "Имя появится в «Спикерах». Для профиля нужно отдельное согласие.", "The name will appear in Speakers. Voice profiles require separate consent."), 1)
                 if s.label == "Микрофон" {
                     text_at(238, 207, 500, tr(en, "Это ваш микрофон. Для него голосовой профиль не нужен.", "This is your microphone. No voice profile is needed."), 1)
                 } else if !s.label.starts_with("Speaker ") {
@@ -190,29 +190,88 @@ priv fn voice_page(a: App) needs { Desktop, std.sys.Fs } fails { std.sys.IoError
             } else { text_at(238, 124, 500, tr(en, "Голоса не удалось разделить. Этим репликам нельзя назначить имя.", "Couldn’t separate voices. Names can’t be assigned to these clips."), 1, 44) }
         } else { text_at(238, 80, 500, tr(en, "Для этой записи пока нет распознанных голосов.", "No voices recognized in this recording yet.")) }
     }
+    text_at(238, 332, 500, tr(en, "Модель профилей · ${voice_model(a.prefs.extractor)}", "Profile model · ${voice_model(a.prefs.extractor)}"), 1)
     text_at(238, 260, 500, tr(en, "Для сохранения голоса прослушайте реплику, подтвердите имя и получите согласие спикера. Совпадение голосов — только подсказка.", "To save a voice, listen to a clip, confirm the name and get the speaker’s consent. Matches are suggestions only."), 1, 57)
 }
 
-// Profiles remembered with consent serve every meeting.
-priv fn profiles_page(a: App) needs { Desktop, std.sys.Fs } fails { std.sys.IoError } {
-    let en = a.prefs.ai.english
-    sidebar(a, tr(en, "Голоса", "Voices"))
-    let profiles = tape.profiles.list(a.home)?
-    text_at(238, 74, 500, tr(en, "Общая база для всех встреч", "Profiles for all meetings"), 2)
-    if profiles.is_empty() {
-        text_at(238, 112, 500, tr(en, "Пока нет сохранённых голосов.", "No saved voices yet."))
-    } else if !a.profile_edit.is_empty() {
-        input(142, 238, 112, 412, tr(en, "Имя профиля", "Profile name"), a.profile_edit)
-        icon_button(78, 660, 111, tr(en, "Отмена", "Cancel"), "xmark")
-        button(77, 706, 111, 32, tr(en, "Сохранить имя", "Save name"), 24, "checkmark")
-    } else {
-        input(141, 238, 112, 412, tr(en, "Выберите профиль", "Choose a profile"), "", 12)
-        for name in profiles { Desktop.set(141, name, true) }
-        icon_button(76, 660, 111, tr(en, "Изменить имя профиля", "Edit profile name"), "pencil")
-        icon_button(75, 706, 111, tr(en, "Удалить профиль…", "Delete profile…"), "trash")
+// A name is a caption, never an identity match. Use the latest occurrence
+// of each exact spelling. The only source of truth is the meeting metadata.
+priv struct RosterEntry { name: str, dir: str, date: str }
+priv const ROSTER_ROWS: u64 = 4
+
+priv fn roster(root: str, en: bool) -> Vec<RosterEntry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Set<str> = []
+    let rows: Vec<RosterEntry> = []
+    for item in tape.library.list(root)? {
+        let m = item.meeting
+        if m.transcript_file.is_empty() { continue }
+        for s in m.speakers {
+            if !s.confirmed || s.name.trim().is_empty() || s.label == "Speaker ?" || !names.insert(s.name.clone()) { continue }
+            rows.push(RosterEntry { name: s.name.clone(), dir: item.dir.clone(), date: meeting_time(m, "%d.%m.%y %H:%M", en) })
+        }
     }
-    text_at(238, 163, 500, tr(en, "Tape предлагает эти имена, когда слышит похожий голос. Чтобы добавить голос, откройте спикеров нужной встречи и нажмите на значок человека рядом с именем.", "Tape suggests these names for similar voices. To add a voice, open the meeting’s speakers and click the person icon beside the name."), 1, 57)
-    text_at(238, 232, 500, tr(en, "Профили хранятся на этом устройстве без шифрования.", "Profiles are stored unencrypted on this device."), 1)
+    rows
+}
+
+priv fn roster_page(mut a: App) needs { Desktop, std.sys.Fs } {
+    let en = a.prefs.ai.english
+    a.shown.clear()
+    text_at(238, 70, 300, tr(en, "Имена из встреч", "Names from meetings"), 2)
+    let .Ok(rows) = try roster(a.prefs.root, en) else {
+        text_at(238, 112, 500, tr(en, "Не удалось открыть папку встреч.", "Couldn’t open the meetings folder."))
+        return
+    }
+    let n = rows.len()
+    if n == 0 {
+        text_at(238, 112, 500, tr(en, "Здесь появятся имена, которые вы подтвердите во встречах.", "Names you confirm in meetings will appear here."), 1)
+        return
+    }
+    if a.offset >= n { a.offset = 0 }
+    let end = std.num.min(a.offset+ROSTER_ROWS, n)
+    if n > ROSTER_ROWS {
+        text_at(530, 70, 104, tr(en, "${a.offset+1}–$end из $n", "${a.offset+1}–$end of $n"), 1)
+        icon_button(97, 654, 64, tr(en, "Предыдущие имена", "Previous names"), "chevron.left")
+        icon_button(98, 692, 64, tr(en, "Следующие имена", "Next names"), "chevron.right")
+        Desktop.enable(97, a.profile_edit.is_empty() && a.offset > 0, "")
+        Desktop.enable(98, a.profile_edit.is_empty() && end < n, "")
+    }
+    text_at(238, 98, 500, tr(en, "Нажмите на имя, чтобы открыть последнюю встречу с этим именем.", "Click a name to open the latest meeting with that name."), 1)
+    group_box(238, 128, 500, (end-a.offset).to_i32()*38)
+    for i in a.offset..end {
+        let k = (i-a.offset).to_i32()
+        let y = 128 + k*38
+        if k > 0 { line(252, y, 472) }
+        a.shown.push(rows[i].dir.clone())
+        button(3300+k, 252, y+3, 322, rows[i].name, 31)
+        if !a.profile_edit.is_empty() { Desktop.enable(3300+k, false, "") }
+        text_at(590, y+8, 132, rows[i].date, 1)
+    }
+}
+
+priv fn profiles_page(mut a: App) needs { Desktop, std.sys.Fs } {
+    let en = a.prefs.ai.english
+    sidebar(a, tr(en, "Спикеры", "Speakers"), 0, 152)
+    button(200, 562, 20, 176, tr(en, "Модели голоса…", "Voice models…"), 4, "slider.horizontal.3")
+    roster_page(mut a)
+    text_at(238, 304, 500, tr(en, "Голосовые профили · ${voice_model(a.prefs.extractor)}", "Voice profiles · ${voice_model(a.prefs.extractor)}"), 2)
+    let .Ok(profiles) = try tape.profiles.list(a.home, a.prefs.extractor) else {
+        text_at(238, 344, 500, tr(en, "Не удалось прочитать профили этой модели. Проверьте права доступа.", "Couldn’t read this model’s profiles. Check file permissions."), 1, 44)
+        return
+    }
+    if profiles.is_empty() {
+        text_at(238, 344, 500, tr(en, "Пока нет сохранённых голосов.", "No saved voices yet."))
+    } else if !a.profile_edit.is_empty() {
+        input(142, 238, 338, 412, tr(en, "Имя профиля", "Profile name"), a.profile_edit)
+        icon_button(78, 660, 337, tr(en, "Отмена", "Cancel"), "xmark")
+        button(77, 706, 337, 32, tr(en, "Сохранить имя", "Save name"), 24, "checkmark")
+    } else {
+        input(141, 238, 338, 412, tr(en, "Выберите профиль", "Choose a profile"), "", 12)
+        for name in profiles { Desktop.set(141, name, true) }
+        icon_button(76, 660, 337, tr(en, "Изменить имя профиля", "Edit profile name"), "pencil")
+        icon_button(75, 706, 337, tr(en, "Удалить профиль…", "Delete profile…"), "trash")
+    }
+    text_at(238, 385, 500, tr(en, "Для подсказок по голосу откройте встречу, нажмите значок человека рядом с именем и прослушайте реплику. Нажмите «Сохранить голос…» только с согласия спикера.", "For voice suggestions, open a meeting, click the person icon by a name and listen to a clip. Choose Save voice only with the speaker’s consent."), 1, 58)
+    text_at(238, 452, 500, tr(en, "Профили хранятся на этом устройстве без шифрования.", "Profiles are stored unencrypted on this device."), 1)
 }
 
 priv fn calendar_events(start: i64) -> Option<Vec<Event>> needs { Desktop } {
@@ -251,13 +310,13 @@ priv fn review_action(mut a: App, id: i32) needs { Machine } fails { std.sys.IoE
     }
     if id == 76 {
         let name = field(141)
-        if tape.profiles.list(a.home)?.contains(name) { a.profile_edit = name }
+        if tape.profiles.list(a.home, a.prefs.extractor)?.contains(name) { a.profile_edit = name }
         else { a.hint = tr(en, "Выберите профиль из списка.", "Choose a profile from the list.") }
         return
     }
     if id == 77 && !a.profile_edit.is_empty() {
         let name = field(142).trim()
-        tape.profiles.rename(a.home,a.profile_edit,name) catch {
+        tape.profiles.rename(a.home,a.profile_edit,name,a.prefs.extractor) catch {
             std.sys.IoError { kind: .Exists, .. } => { a.hint = tr(en, "Это имя уже занято.", "Name already in use."); return }
             std.sys.IoError { kind: .Invalid, .. } => { a.hint = tr(en, "Проверьте имя профиля.", "Check the profile name."); return }
             e => fail e
@@ -271,7 +330,7 @@ priv fn review_action(mut a: App, id: i32) needs { Machine } fails { std.sys.IoE
     if id == 75 {
         let name = field(141)
         if !name.is_empty() && Desktop.confirm(tr(en, "Удалить голосовой профиль?", "Delete voice profile?"), name, tr(en, "Удалить", "Remove")) {
-            tape.profiles.remove(a.home, name)?
+            tape.profiles.remove(a.home, name, a.prefs.extractor)?
             for hint in mut a.who.hints { if hint == name { hint = "" } }
             a.hint = tr(en, "Профиль удалён.", "Profile deleted.")
         }
@@ -346,10 +405,14 @@ priv fn voice_action(mut a: App, speaker: tape.library.Speaker, id: i32) needs {
         return
     }
     if !label.starts_with("Speaker ") { return }
+    if id == 74 && field(140).trim() != speaker.name {
+        a.hint = tr(en, "Сначала подтвердите изменённое имя. Профиль не изменён.", "Confirm the edited name first. The profile is unchanged.")
+        return
+    }
     tape.library.ensure_tracks(a.dir)?
     let wav = std.path.join_in(std.path.host_flavor(), a.dir, "remote.wav")
     let clips = tape.speech.clips(wav, label)
-    if clips.is_empty() { a.hint = tr(en, "Нет подходящих реплик без пересечения голосов. Если аудио изменилось, повторите распознавание.", "No clear clips without overlapping voices. If the audio changed, transcribe it again."); return }
+    if clips.is_empty() { a.hint = tr(en, "Нет подходящих реплик без пересечения голосов. Проверьте другую метку этого спикера или другую встречу.", "No isolated clips available. Try another label for this speaker or another meeting."); return }
     if id == 72 {
         let clip = clips[a.excerpt % clips.len()]
         if Desktop.preview(wav, clip.start_ms, clip.end_ms) {
@@ -365,14 +428,15 @@ priv fn voice_action(mut a: App, speaker: tape.library.Speaker, id: i32) needs {
     let title = if id == 74 { tr(en, "Сохранить или заменить профиль «${speaker.name}»?", "Save or replace the profile for “${speaker.name}”?") } else { tr(en, "Сравнить голос с локальными профилями?", "Compare this voice with local profiles?") }
     if !Desktop.confirm(title, tr(en, "Подтвердите, что в выбранной реплике один человек и вы получили его явное согласие на обработку голоса. Данные не покинут это устройство.", "Confirm that the selected clip has one speaker who has explicitly consented to voice processing. Data stays on this device."), tr(en, "Подтверждаю", "Confirm")) { return }
     let clip = clips[(a.excerpt-1) % clips.len()]
-    let vector = tape.speech.embedding(wav, clip.start_ms, std.num.min(clip.start_ms+8000, clip.end_ms), true)
-    if vector.is_empty() { a.hint = tr(en, "Не удалось выделить голос.", "Couldn’t isolate the voice."); return }
+    let vector = tape.speech.embedding(wav, clip.start_ms, std.num.min(clip.start_ms+8000, clip.end_ms), true, a.prefs.extractor)
+    if vector.is_empty() { a.hint = tr(en, "Не удалось выделить голос. Профили не изменены. Попробуйте другую реплику.", "Couldn’t isolate the voice. Profiles are unchanged. Try another clip."); return }
     if id == 74 {
         std.sys.Fs.make_dir_all(a.home)?
-        tape.profiles.save(a.home, speaker.name, vector, true)?
+        tape.profiles.save(a.home, speaker.name, vector, true, a.prefs.extractor)?
         a.hint = tr(en, "Локальный профиль сохранён.", "Local profile saved.")
+        voice_page(a)?
     } else {
-        let name = tape.profiles.suggest(a.home, vector, true)?
+        let name = tape.profiles.suggest(a.home, vector, true, a.prefs.extractor)?
         a.hint = if name.is_empty() { tr(en, "Уверенного совпадения нет.", "No confident match.") } else { tr(en, "Возможное совпадение · $name. Проверьте и подтвердите имя вручную.", "Possible match · $name. Check and confirm manually.") }
     }
 }

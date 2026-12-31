@@ -6,6 +6,8 @@ priv struct Settings {
     ai: tape.llm.Config = tape.llm.Config {}
     keyed: bool = false
     language: str = "auto"
+    nemotron: bool = false
+    extractor: tape.speech.Extractor = .WeSpeaker
     ui_language: str = "auto"
     sources: Vec<Source> = []
     automatic: bool = false
@@ -44,17 +46,23 @@ priv fn encode_audio(dir: str, root: str, source: str) -> tape.llm.Reply
     tape.llm.Reply { text: tape.library.import_audio(root, source)? }
 }
 
-priv fn recognize_audio(dir: str, selected_language: str, done: Atomic<u64>, en: bool = false) -> tape.llm.Reply
+priv fn recognize_audio(dir: str, prefs: Settings, done: Atomic<u64>) -> tape.llm.Reply
     needs { Files } fails { std.sys.IoError }
 {
     let m = tape.library.read(dir)?
+    let en = prefs.ai.english
+    let selected_language = prefs.language
+    if prefs.nemotron && !tape.speech.installed(.Nemotron) {
+        if m.status == "encoded" { tape.library.status(dir, "stt_failed")? }
+        return problem(tr(en, "Нет модели Nemotron. Выберите sherpa-onnx в разделе «Спикеры» и повторите.", "Nemotron is missing. Choose sherpa-onnx under Speakers and retry."))
+    }
     // Both packaged tracks are in Russian. Exercise detection in Auto, but
     // don't force another language on this fixture when a manual mode is set.
     let language = if m.source == "synthetic" && selected_language != "auto" { "ru" } else { selected_language.clone() }
     tape.library.ensure_tracks(dir)?
     let remote = std.path.join_in(std.path.host_flavor(), dir, "remote.wav")
-    let text = if m.source == "import" { tape.speech.recognize_with_clips(remote, language) }
-        else { tape.speech.recognize_meeting(std.path.join_in(std.path.host_flavor(), dir, "mic.wav"), remote, language, done) }
+    let text = if m.source == "import" { tape.speech.recognize_with_clips(remote, language, prefs.nemotron) }
+        else { tape.speech.recognize_meeting(std.path.join_in(std.path.host_flavor(), dir, "mic.wav"), remote, language, done, prefs.nemotron) }
     let .Some(raw) = text else {
         tape.library.status(dir, "stt_failed")?
         return problem(tr(en, "Не удалось запустить распознавание речи. Проверьте локальные модели и дорожки WAV.", "Couldn’t start transcription. Check local models and WAV tracks."))
@@ -65,7 +73,9 @@ priv fn recognize_audio(dir: str, selected_language: str, done: Atomic<u64>, en:
         tape.library.status(dir, "no_speech")?
         return problem(tr(en, "Речь не обнаружена. Аудио сохранено.", "No speech detected. Audio saved."))
     }
-    tape.library.save_transcript(dir, "$words\n", "TinyASR API 10 · en-ru-uk INT4 · $language")?
+    let model = if prefs.nemotron { "TinyASR-RU-IT · API 10 · en-ru-uk INT4 · Nemotron 3 Q8 · $language" }
+        else { "TinyASR-RU-IT · API 10 · en-ru-uk INT4 · $language" }
+    tape.library.save_transcript(dir, "$words\n", model)?
     tape.llm.Reply { text: tr(en, "Расшифровка готова", "Transcript ready") }
 }
 
@@ -112,7 +122,7 @@ priv fn process(p: Phase, dir: str, source: str, prefs: Settings, key: str, done
     try {
         match p {
             .Encoding => encode_audio(dir, prefs.root, source)?
-            .Recognition => recognize_audio(dir, prefs.language, done, en)?
+            .Recognition => recognize_audio(dir, prefs, done)?
             .Summary => summarize_audio(dir, prefs.ai, key)?
             _ => problem(tr(en, "Неизвестный этап", "Unknown step"))
         }

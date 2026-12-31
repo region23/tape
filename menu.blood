@@ -322,10 +322,10 @@ priv fn sidebar(a: App, title: str, back: i32 = 0, tools: i32 = 0) needs { Deskt
     let en = a.prefs.ai.english
     Desktop.view(1, 764, 540, "Tape")
     Desktop.control(17, 0, 0, 0, 212, 540, "", "")
-    let labels = [tr(en, "Встречи", "Meetings"), tr(en, "Общие", "General"), tr(en, "Запись", "Recording"), tr(en, "ИИ и речь", "AI & speech"), tr(en, "Приватность", "Privacy"), tr(en, "Голоса", "Voices"), tr(en, "О программе", "About")]
+    let labels = [tr(en, "Встречи", "Meetings"), tr(en, "Общие", "General"), tr(en, "Запись", "Recording"), tr(en, "ИИ и речь", "AI & speech"), tr(en, "Приватность", "Privacy"), tr(en, "Спикеры", "Speakers"), tr(en, "О программе", "About")]
     let icons = ["list.bullet.rectangle", "gearshape", "mic", "sparkles", "checkmark.shield", "person.2", "info.circle"]
     let pages = [28i32, 20, 21, 22, 23, 29, 27]
-    let current = if a.page is 24 | 25 | 26 { 28i32 } else { a.page } // One meeting is a view of the list.
+    let current = if a.page is 24 | 25 | 26 { 28i32 } else if a.page == 200 { 29 } else { a.page } // One meeting is a view of the list.
     for i in 0..labels.len() {
         let id = pages[i]
         let y = 18 + 41 * i.to_i32() + if i > 0 { 25 } else { 0 }
@@ -346,8 +346,8 @@ priv fn sidebar(a: App, title: str, back: i32 = 0, tools: i32 = 0) needs { Deskt
     Desktop.control(31, 162, 58, 416, 80, 24, tr(en, "Отменить", "Cancel"), "")
     Desktop.control(1, 161, 58, 395, 136, 48, " ", "")
     show_job(a)
-    if back > 0 { icon_button(back, 232, 20, if back == 99 { tr(en, "Все встречи", "All meetings") } else if back == 170 { tr(en, "К встрече", "Back to meeting") } else { tr(en, "Все голоса встречи", "All meeting voices") }, "chevron.left") }
-    if !title.is_empty() { text_at(if back > 0 { 272 } else { 238 }, 19, if back > 0 { 421 - tools } else { 455 }, title, 3, 34) }
+    if back > 0 { icon_button(back, 232, 20, if back == 203 { tr(en, "К спикерам", "Back to speakers") } else if back == 99 { tr(en, "Все встречи", "All meetings") } else if back == 170 { tr(en, "К встрече", "Back to meeting") } else { tr(en, "Все голоса встречи", "All meeting voices") }, "chevron.left") }
+    if !title.is_empty() { text_at(if back > 0 { 272 } else { 238 }, 19, if back > 0 { 421 - tools } else { 455 - tools }, title, 3, 34) }
     Desktop.control(1, 102, 238, 487, 500, 48, a.hint, "")
 }
 
@@ -387,7 +387,7 @@ priv fn ai_page(a: App) needs { Desktop } {
     Desktop.control(19, 30, 235, 105, 506, 34, tr(en, "Язык распознавания", "Speech language"), "")
     let automatic = tr(en, "Авто · Русский, English, Українська", "Auto · Russian, English, Ukrainian")
     for name in [automatic, tr(en, "Русский", "Russian"), "English", tr(en, "Українська", "Ukrainian")] {
-        Desktop.set(30, "TinyASR   /   $name", true)
+        Desktop.set(30, "TinyASR-RU-IT   /   $name", true)
     }
     Desktop.set(30, speech_index(a.prefs.language), false)
     Desktop.control(1, 195, 238, 145, 500, 35, speech_hint(en, a.prefs.language), "")

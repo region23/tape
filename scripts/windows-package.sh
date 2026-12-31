@@ -4,6 +4,8 @@ set -eu
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^priv const VERSION: str = "\(.*\)"$/\1/p' about.blood)
 [ -n "$version" ] || { echo "No version in about.blood" >&2; exit 1; }
+asr_manifest=$PWD/scripts/asr-model.sha256
+(cd build/windows/.speech && shasum -a 256 --strict -c "$asr_manifest")
 for file in Tape.exe fixtures/mic.pcm fixtures/remote.pcm .speech/tape-asr.exe .speech/tape-speakers.exe \
     .speech/onnxruntime.dll .speech/sherpa-onnx-c-api.dll .speech/en-ru-uk.tzf .speech/silero_vad.onnx \
     .speech/tinylid.bin .speech/segment.onnx .speech/speaker.onnx .speech/echo.onnx; do

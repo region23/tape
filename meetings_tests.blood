@@ -94,3 +94,65 @@ test "a meeting card names every step in order" {
     a.jobs.push(Job { dir: "/m", first: .Recognition })
     assert meeting_steps(a, m)[1].look == "blue" && meeting_steps(a, m)[3].look == "green"
 }
+
+test "the speakers list follows confirmed meeting captions independently of summaries and profiles" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-roster")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.join("meetings")?
+        let dir = tape.library.begin_synthetic(root)?
+        tape.library.save_transcript(dir, "[00:01] **Speaker 1**: A\n[00:02] **Speaker 2**: B\n[00:03] **Фрагмент 1**: C\n", "fixture")?
+        assert roster(root, false)?.is_empty()
+        let rows = tape.library.read(dir)?.speakers
+        rows[0].name = "А"
+        rows[1].name = "А"
+        rows[2].name = "Б"
+        for s in mut rows { s.confirmed = true }
+        assert tape.library.apply_names(dir, rows)?
+        assert roster(root, false)?.len() == 2
+        tape.library.save_summary(dir, "# Итоги", "fixture")?
+        assert !tape.library.apply_names(dir, rows)?
+        assert !std.sys.Fs.exists(t.join("profiles.json")?)?
+        tape.profiles.save(t.path(), "А", [1.0, 0.0], true)?
+        let original = std.sys.Fs.read(t.join("profiles.json")?)?
+        rows[0].name = "В"
+        rows[1].name = ""
+        rows[1].confirmed = false
+        assert tape.library.apply_names(dir, rows)?
+        let updated = roster(root, true)?
+        assert updated.len() == 2 && updated[0].name == "В" && updated[1].name == "Б"
+        assert updated[0].dir == dir
+        tape.library.save_transcript(dir, "[00:01] **Speaker 1**: A", "fixture")?
+        assert roster(root, false)?.is_empty()
+        assert std.sys.Fs.read(t.join("profiles.json")?)? == original
+    }
+}
+
+@target(os: "macos")
+test "speaker pages use the latest meeting with each spelling and keep profiles separate" {
+    provide { Desktop, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("tape-roster-pages")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.join("meetings")?
+        let older = staged(root, "first", "2026-01-01T10:00:00Z", 5, cast(["B", "C", "D", "E"]), true)?
+        let latest = staged(root, "second", "2026-01-02T10:00:00Z", 5, cast(["B"]), true)?
+        tape.profiles.save(t.path(), "Separate", [0.0, 1.0], true)?
+        let a = App { prefs: Settings { root }, home: t.path().clone(), demo: true }
+        assert Desktop.start() == 1
+        settings_page(mut a, 29)?
+        assert a.shown.len() == 4 && field(3301) == "B" && a.shown[1] == latest
+        a.offset = ROSTER_ROWS
+        settings_page(mut a, 29)?
+        assert a.shown.len() == 1 && field(3300) == "E" && a.shown[0] == older
+        a.offset = 0
+        settings_page(mut a, 29)?
+        assert field(3301) == "B"
+        Desktop.set(141, "Separate", false)
+        review_action(mut a, 76)?
+        settings_page(mut a, 29)?
+        assert field(142) == "Separate"
+        review_action(mut a, 78)?
+        assert tape.profiles.list(t.path())? == ["Separate"]
+        Desktop.show(-2)
+    }
+}

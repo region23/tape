@@ -248,11 +248,31 @@ priv fn without_echo(local: Vec<Word>, remote: Vec<Word>) -> Vec<Word> {
     kept
 }
 
-priv fn diarize_block(wav: str, dir: str, start_ms: u64, end_ms: u64) -> Vec<Turn> needs { std.sys.Process, std.sys.Fs } {
-    let bin = std.path.join_in(std.path.host_flavor(), dir, if std.os.target() is .Windows { "tape-speakers.exe" } else { "tape-speakers" })
+priv fn speaker_binary(dir: str, name: str) -> str {
+    std.path.join_in(std.path.host_flavor(), dir, if std.os.target() is .Windows { "$name.exe" } else { name.clone() })
+}
+
+// Keep model availability separate from permission to process a voice.
+@derive(Copy, Eq)
+pub enum OptionalModel { Nemotron, ReDimNet2 }
+
+@derive(std.Json, Copy, Eq)
+pub enum Extractor { WeSpeaker, ReDimNet2 }
+
+pub fn installed(which: OptionalModel) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let dir = runtime()
+    let redim = which == .ReDimNet2
+    let bin = speaker_binary(dir, if redim { "tape-redim" } else { "tape-nemotron" })
+    let model = std.path.join_in(std.path.host_flavor(), dir, if redim { "redimnet2-b2.onnx" } else { "nemotron-q8.gguf" })
+    (std.sys.Fs.exists(bin) ?? false) && (std.sys.Fs.exists(model) ?? false)
+}
+
+priv fn diarize_block(wav: str, dir: str, start_ms: u64, end_ms: u64, nemotron: bool) -> Vec<Turn> needs { std.sys.Process, std.sys.Fs } {
+    let bin = speaker_binary(dir, if nemotron { "tape-nemotron" } else { "tape-speakers" })
     if !(std.sys.Fs.exists(bin) ?? false) { return [] }
     let cmd = std.sys.command(bin)
-    cmd.args = [std.path.join_in(std.path.host_flavor(), dir, "segment.onnx"), std.path.join_in(std.path.host_flavor(), dir, "speaker.onnx")]
+    cmd.args = if nemotron { [std.path.join_in(std.path.host_flavor(), dir, "nemotron-q8.gguf")] }
+        else { [std.path.join_in(std.path.host_flavor(), dir, "segment.onnx"), std.path.join_in(std.path.host_flavor(), dir, "speaker.onnx")] }
     let .Some(raw) = (infer(wav, move cmd, start_ms, end_ms, true) ?? .None) else { return [] }
     let turns = std.json.decode<Vec<Turn>>(raw) ?? []
     // Cluster numbers start at arbitrary values. Number anonymous speakers
@@ -282,18 +302,18 @@ priv fn append_block(mut turns: Vec<Turn>, block: Vec<Turn>, offset: u64, first_
     next
 }
 
-priv fn diarize(wav: str, dir: str) -> Vec<Turn> needs { std.sys.Process, std.sys.Fs } {
+priv fn diarize(wav: str, dir: str, nemotron: bool) -> Vec<Turn> needs { std.sys.Process, std.sys.Fs } {
     let .Ok(info) = try std.sys.Fs.lstat(wav) else { return [] }
     if info.len <= 44 { return [] }
     let duration = (info.len - 44 + 31) / 32
-    if duration <= 3600000 { return diarize_block(wav, dir, 0, 0) }
+    if duration <= 3600000 { return diarize_block(wav, dir, 0, 0, nemotron) }
     // Balance the windows rather than leaving a very short last window.
     let count = (duration + 1799999) / 1800000
     let turns: Vec<Turn> = []
     let next: u64 = 0
     for i in 0..count {
         let start = duration * i / count
-        let block = diarize_block(wav, dir, start, duration * (i+1) / count)
+        let block = diarize_block(wav, dir, start, duration * (i+1) / count, nemotron)
         next = append_block(mut turns, block, start, next)
     }
     turns
@@ -429,18 +449,18 @@ priv fn hear(dir: str, wav: str, language: str) -> Option<Vec<Word>> needs { std
     parse(decode_track(dir, Track { wav: wav.clone() }, language, plan)?)
 }
 
-priv fn voices(dir: str, wav: str, heard: Vec<Word>) -> Vec<Turn> needs { std.sys.Process, std.sys.Fs } {
+priv fn voices(dir: str, wav: str, heard: Vec<Word>, nemotron: bool = false) -> Vec<Turn> needs { std.sys.Process, std.sys.Fs } {
     if heard.is_empty() { return [] }
-    diarize(wav, dir)
+    diarize(wav, dir, nemotron)
 }
 
 /// Store only anonymous turn boundaries for instant preview. Never save an
 /// embedding here. The cache is optional: a read-only folder keeps its text.
-pub fn recognize_with_clips(wav: str, language: str) -> Option<str>
+pub fn recognize_with_clips(wav: str, language: str, nemotron: bool = false) -> Option<str>
 needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let dir = runtime()
     let heard = hear(dir, wav, language)?
-    let turns = voices(dir, wav, heard)
+    let turns = voices(dir, wav, heard, nemotron)
     let body = render(heard, turns, false)
     save_index(wav, turns) catch { std.sys.IoError { .. } => return .Some(body) }
     .Some(body)
@@ -468,7 +488,7 @@ priv fn follows_playback(mic: Vec<Utterance>, far: Vec<Utterance>) -> bool {
 }
 
 /// Both tracks of one meeting, without the loudspeaker echo in the microphone.
-pub fn recognize_meeting(mic: str, remote: str, language: str, done: Atomic<u64>) -> Option<str>
+pub fn recognize_meeting(mic: str, remote: str, language: str, done: Atomic<u64>, nemotron: bool = false) -> Option<str>
 needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let dir = runtime()
     let auto = language == "auto"
@@ -480,7 +500,7 @@ needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let local = parse(decode_track(dir, input, language, language_plan(near))?)?
     done.store(1, .Release)
     let far = parse(decode_track(dir, Track { wav: remote.clone() }, language, language_plan(distant))?)?
-    let turns = voices(dir, remote, far)
+    let turns = voices(dir, remote, far, nemotron)
     let clean = if auto { without_echo(local, far) }
         else { own_words(dir, Track { wav: mic.clone(), far: remote.clone() }, language, local, far) }
     let body = merge(render(clean, [], true), render(far, turns, false))
@@ -564,14 +584,21 @@ pub fn clips(wav: str, speaker: str) -> Vec<Clip> needs { std.sys.Fs } {
 
 /// A consent flag is required even for an in-memory embedding. Call only
 /// for an isolated, user-confirmed excerpt. No disk storage here.
-pub fn embedding(wav: str, start_ms: u64, end_ms: u64, consent: bool) -> Vec<f64>
+pub fn embedding(wav: str, start_ms: u64, end_ms: u64, consent: bool, model: Extractor = .WeSpeaker) -> Vec<f64>
 needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     if !consent || end_ms < start_ms || end_ms - start_ms < 2000 || end_ms - start_ms > 30000 { return [] }
     let dir = runtime()
-    let cmd = std.sys.command(std.path.join_in(std.path.host_flavor(), dir, if std.os.target() is .Windows { "tape-speakers.exe" } else { "tape-speakers" }))
-    cmd.args = [std.path.join_in(std.path.host_flavor(), dir, "speaker.onnx")]
+    let redim = model == .ReDimNet2
+    if redim && end_ms - start_ms > 8000 { return [] }
+    let cmd = std.sys.command(speaker_binary(dir, if redim { "tape-redim" } else { "tape-speakers" }))
+    cmd.args = [std.path.join_in(std.path.host_flavor(), dir, if redim { "redimnet2-b2.onnx" } else { "speaker.onnx" })]
     let .Some(raw) = (infer(wav, move cmd, start_ms, end_ms, true) ?? .None) else { return [] }
-    std.json.decode<Vec<f64>>(raw) ?? []
+    let vector = std.json.decode<Vec<f64>>(raw) ?? []
+    if vector.len() != (if redim { 192 } else { 256 }) { return [] }
+    let square = 0.0
+    for x in vector { square += x * x }
+    if !square.is_finite() || square < 1.0e-24 { return [] }
+    vector
 }
 
 /// Tape's 32-bit WAV size limit keeps timestamps below 38 hours.

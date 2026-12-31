@@ -63,9 +63,14 @@ priv fn new_review(dir: str, m: tape.library.Meeting, en: bool = false) -> Revie
         samples, hints: Vec.filled<str>(m.speakers.len(), "") }
 }
 
-priv fn match_profiles(dir: str, home: str, rows: Vec<tape.library.Speaker>, consent: bool) -> Vec<str> needs { Files } {
+priv struct Matches { hints: Vec<str>, failed: bool = false }
+
+priv fn match_profiles(dir: str, home: str, rows: Vec<tape.library.Speaker>, consent: bool, model: tape.speech.Extractor = .WeSpeaker) -> Matches needs { Files } {
     let hints = Vec.filled<str>(rows.len(), "")
-    if !consent || (tape.profiles.list(home) ?? []).is_empty() { return hints }
+    if !consent { return Matches { hints } }
+    let .Ok(profiles) = try tape.profiles.list(home, model) else { return Matches { hints, failed: true } }
+    if profiles.is_empty() { return Matches { hints } }
+    let failed = false
     let wav = std.path.join_in(std.path.host_flavor(), dir, "remote.wav")
     for i in 0..rows.len() {
         let row = rows[i]
@@ -73,13 +78,14 @@ priv fn match_profiles(dir: str, home: str, rows: Vec<tape.library.Speaker>, con
         let clips = tape.speech.clips(wav, row.label)
         for j in 0..std.num.min(2,clips.len()) {
             let c = clips[j]
-            let vector = tape.speech.embedding(wav, c.start_ms, c.end_ms, consent)
-            let candidate = tape.profiles.suggest(home, vector, consent) ?? ""
+            let vector = tape.speech.embedding(wav, c.start_ms, c.end_ms, consent, model)
+            if vector.is_empty() { failed = true; hints[i] = ""; break }
+            let .Ok(candidate) = try tape.profiles.suggest(home, vector, consent, model) else { failed = true; hints[i] = ""; break }
             if candidate.is_empty() || (j > 0 && candidate != hints[i]) { hints[i] = ""; break }
             hints[i] = candidate
         }
     }
-    hints
+    Matches { hints, failed }
 }
 
 // Many fragments still arrive in parts, a normal meeting fits one scrolled list.
@@ -135,6 +141,7 @@ priv fn identification_page(a: App) needs { Desktop } {
         }
     }
     if scrolled { Desktop.group(0, false) }
+    text_at(238, 422, 500, tr(en, "Имена появятся в «Спикерах». Голосовые профили сохраняются отдельно.", "Names appear in Speakers. Voice profiles are saved separately."), 1)
     let paged = n > voice_rows()
     if paged {
         icon_button(82, 238, 443, tr(en, "Предыдущие голоса", "Previous voices"), "chevron.left")

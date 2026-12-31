@@ -6,6 +6,16 @@ priv const MIN_MARGIN: f64 = 0.10
 priv const MAX_BYTES: u64 = 8_388_608
 priv const EXTRACTOR: str = "wespeaker_en_voxceleb_resnet34.onnx"
 
+// Even identical names or dimensions cannot bridge two embedding spaces.
+// Existing installations keep the original file and extractor identifier.
+priv fn profile_path(root: str, model: tape.speech.Extractor) -> str {
+    std.path.join_in(std.path.host_flavor(), root, if model == .ReDimNet2 { "profiles-redimnet2-b2.json" } else { "profiles.json" })
+}
+
+priv fn extractor(model: tape.speech.Extractor) -> str {
+    if model == .ReDimNet2 { "redimnet2-b2-vox2-lm-v1.0.0" } else { EXTRACTOR }
+}
+
 @derive(std.Json)
 priv struct Profile {
     priv name: str
@@ -38,7 +48,7 @@ priv fn norm(v: Vec<f64>) -> f64 {
     sum.sqrt()
 }
 
-priv fn load(path: str) -> Vec<Profile> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn load(path: str, model: tape.speech.Extractor) -> Vec<Profile> needs { std.sys.Fs } fails { std.sys.IoError } {
     let stat = std.sys.Fs.lstat(path) catch {
         std.sys.IoError { kind: .NotFound, .. } => return []
         e => fail e
@@ -50,43 +60,43 @@ priv fn load(path: str) -> Vec<Profile> needs { std.sys.Fs } fails { std.sys.IoE
     let raw = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_BYTES)?
     let .Ok(text) = try raw.to_str() else { fail invalid(path) }
     let .Ok(data) = try std.json.decode<Storage>(text) else { fail invalid(path) }
-    if data.extractor != EXTRACTOR { fail invalid(path) }
+    if data.extractor != extractor(model) { fail invalid(path) }
     let names: Set<str> = []
     for p in data.profiles {
-        if !valid_name(p.name) || norm(p.vector) == 0.0 || !names.insert(p.name.clone()) {
+        if (model == .ReDimNet2 && p.vector.len() != 192) || !valid_name(p.name) || norm(p.vector) == 0.0 || !names.insert(p.name.clone()) {
             fail invalid(path)
         }
     }
     data.profiles
 }
 
-priv fn store(path: str, move profiles: Vec<Profile>) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn store(path: str, move profiles: Vec<Profile>, model: tape.speech.Extractor) needs { std.sys.Fs } fails { std.sys.IoError } {
     if profiles.is_empty() {
         std.sys.Fs.remove(path)?
         return
     }
-    let text = std.json.encode(Storage { extractor: EXTRACTOR, profiles })
+    let text = std.json.encode(Storage { extractor: extractor(model), profiles })
     if text.len() > MAX_BYTES { fail invalid(path) }
     // Host Fs.write publishes atomically with mode 0600 for new files on POSIX.
     std.sys.write_text(path, text)?
 }
 
-pub fn list(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let profiles = load(std.path.join_in(std.path.host_flavor(), root, "profiles.json"))?
+pub fn list(root: str, model: tape.speech.Extractor = .WeSpeaker) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let profiles = load(profile_path(root, model), model)?
     [p.name.clone() for p in profiles]
 }
 
 /// Requires explicit permission for each creation or replacement.
-pub fn save(root: str, name: str, embedding: Vec<f64>, consent: bool)
+pub fn save(root: str, name: str, embedding: Vec<f64>, consent: bool, model: tape.speech.Extractor = .WeSpeaker)
     needs { std.sys.Fs } fails { std.sys.IoError }
 {
     if !consent { fail std.sys.IoError { kind: .Denied, path: "profiles.json" } }
-    let path = std.path.join_in(std.path.host_flavor(), root, "profiles.json")
+    let path = profile_path(root, model)
     let label = name.trim()
-    if !valid_name(label) || norm(embedding) == 0.0 { fail invalid(path) }
+    if (model == .ReDimNet2 && embedding.len() != 192) || !valid_name(label) || norm(embedding) == 0.0 { fail invalid(path) }
     let lock = std.sys.Fs.lock_path(path)?
     defer std.sys.Fs.Lock.release(move lock)
-    let profiles = load(path)?
+    let profiles = load(path, model)?
     let found = for p in mut profiles {
         if p.name == label {
             p.vector = embedding.clone()
@@ -94,14 +104,14 @@ pub fn save(root: str, name: str, embedding: Vec<f64>, consent: bool)
         }
     } else { false }
     if !found { profiles.push(Profile { name: label, vector: embedding.clone() }) }
-    store(path, move profiles)?
+    store(path, move profiles, model)?
 }
 
-pub fn remove(root: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let path = std.path.join_in(std.path.host_flavor(), root, "profiles.json")
+pub fn remove(root: str, name: str, model: tape.speech.Extractor = .WeSpeaker) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = profile_path(root, model)
     let lock = std.sys.Fs.lock_path(path)?
     defer std.sys.Fs.Lock.release(move lock)
-    let profiles = load(path)?
+    let profiles = load(path, model)?
     let label = name.trim()
     let kept: Vec<Profile> = []
     let found = false
@@ -109,18 +119,18 @@ pub fn remove(root: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError
         if p.name == label { found = true }
         else { kept.push(p) }
     }
-    if found { store(path, move kept)? }
+    if found { store(path, move kept, model)? }
 }
 
 /// Return an empty string on absent consent, weak or ambiguous evidence.
 /// No meeting metadata is read or changed by this operation.
-pub fn suggest(root: str, embedding: Vec<f64>, consent: bool) -> str
+pub fn suggest(root: str, embedding: Vec<f64>, consent: bool, model: tape.speech.Extractor = .WeSpeaker) -> str
     needs { std.sys.Fs } fails { std.sys.IoError }
 {
-    if !consent { return "" }
+    if !consent || (model == .ReDimNet2 && embedding.len() != 192) { return "" }
     let length = norm(embedding)
     if length == 0.0 { return "" }
-    let profiles = load(std.path.join_in(std.path.host_flavor(), root, "profiles.json"))?
+    let profiles = load(profile_path(root, model), model)?
     let best: f64 = -1.0
     let runner_up: f64 = -1.0
     let label = ""
@@ -141,18 +151,18 @@ pub fn suggest(root: str, embedding: Vec<f64>, consent: bool) -> str
 }
 
 /// A label change must not overwrite another person's vector.
-pub fn rename(root: str, old: str, replacement: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let path = std.path.join_in(std.path.host_flavor(), root, "profiles.json")
+pub fn rename(root: str, old: str, replacement: str, model: tape.speech.Extractor = .WeSpeaker) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = profile_path(root, model)
     let name = replacement.trim()
     if !valid_name(name) { fail invalid(path) }
     let lock = std.sys.Fs.lock_path(path)?
     defer std.sys.Fs.Lock.release(move lock)
-    let profiles = load(path)?
+    let profiles = load(path, model)?
     let found = false
     for p in mut profiles {
         if p.name == name && name != old { fail std.sys.IoError { path, kind: .Exists } }
         if p.name == old { p.name = name.clone(); found = true }
     }
     if !found { fail invalid(path) }
-    store(path, move profiles)?
+    store(path, move profiles, model)?
 }

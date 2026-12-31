@@ -190,7 +190,7 @@ test "automatic suggestions require consent and never mutate confirmed identitie
             tape.library.Speaker { label: "Фрагмент 00:00:02.321" }
         ]
         let absent = match_profiles(t.path(), t.path(), rows, false)
-        assert absent.len() == 4 && absent[0].is_empty()
+        assert !absent.failed && absent.hints.len() == 4 && absent.hints[0].is_empty()
         assert std.sys.Fs.list(t.path())?.is_empty()
         assert rows[2].name == "Анна"
     }
@@ -209,7 +209,7 @@ test "synthetic profile comparison suggests a label without changing the meeting
         let t = std.r#test.TempDir.with_prefix("tape-profile-fixture")?
         defer std.r#test.TempDir.close_quiet(move t)
         let candidate: Vec<tape.library.Speaker> = [tape.library.Speaker { label: "Speaker 1" }]
-        assert match_profiles(t.path(), t.path(), candidate, true)[0].is_empty()
+        assert match_profiles(t.path(), t.path(), candidate, true).hints[0].is_empty()
         let .Some(dir) = std.sys.Env.var("TAPE_SYNTHETIC_PROFILES") else { return }
         let wav = t.join("remote.wav")?
         std.sys.Fs.write(wav,std.sys.Fs.read(std.path.join_in(std.path.host_flavor(),dir,"meeting.wav"))?)?
@@ -224,9 +224,29 @@ test "synthetic profile comparison suggests a label without changing the meeting
         let vector = tape.speech.embedding(wav,sample.start_ms,sample.end_ms,true)
         tape.profiles.save(t.path(), "Синтез", vector, true)?
         let names = match_profiles(t.path(),t.path(),rows,true)
-        assert names[0] == "Синтез"
-        assert names[1].is_empty() && names[2].is_empty()
+        assert !names.failed && names.hints[0] == "Синтез"
+        assert names.hints[1].is_empty() && names.hints[2].is_empty()
         assert rows[0].name.is_empty() && !rows[0].confirmed
+        let original = std.sys.Fs.read(t.join("profiles.json")?)?
+        if tape.speech.installed(.Nemotron) {
+            let mixed = tape.speech.recognize_with_clips(wav, "en", true) ?? ""
+            assert mixed.contains("Thursday") && mixed.contains("Wednesday") && mixed.contains("Speaker 1")
+        }
+        if tape.speech.installed(.ReDimNet2) {
+            let clips = tape.speech.clips(wav, "Speaker 1")
+            assert !clips.is_empty()
+            let c = clips[0]
+            assert tape.speech.embedding(wav, c.start_ms, c.end_ms, false, .ReDimNet2).is_empty()
+            let probe = tape.speech.embedding(wav, c.start_ms, c.end_ms, true, .ReDimNet2)
+            assert probe.len() == 192
+            assert match_profiles(t.path(), t.path(), rows, true, .ReDimNet2).hints[0].is_empty()
+            tape.profiles.save(t.path(), "Other", probe, true, .ReDimNet2)?
+            let other = match_profiles(t.path(), t.path(), rows, true, .ReDimNet2)
+            assert !other.failed && other.hints[0] == "Other"
+            assert other.hints[1].is_empty() && other.hints[2].is_empty()
+            assert match_profiles(t.path(), t.path(), rows, false, .ReDimNet2).hints[0].is_empty()
+            assert std.sys.Fs.read(t.join("profiles.json")?)? == original
+        }
     }
 }
 
@@ -238,4 +258,80 @@ test "the summary lists only distinct confirmed speakers independently of model 
     ]
     assert with_speakers("# План",rows) == "# План\n\n**Подтверждённые спикеры** · А\\_Б"
     assert with_speakers("# План",[]) == "# План"
+}
+
+test "a failed extraction is distinct from no match and cannot replace a profile" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-bad-clip")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        tape.profiles.save(t.path(), "One", [1.0, 0.0], true)?
+        let original = std.sys.Fs.read(t.join("profiles.json")?)?
+        // The index matches the file, but the WAV header is deliberately invalid.
+        let wav = t.join("remote.wav")?
+        std.sys.Fs.write(wav, Vec.filled<u8>(80044, 0))?
+        let info = std.sys.Fs.lstat(wav)?
+        let index = "{\"size\":${info.len},\"modified_ns\":${info.modified.ns},\"turns\":[{\"start\":0.0,\"end\":2.5,\"speaker\":0}]}"
+        std.sys.write_text("${wav}.clips.json", index)?
+        let speakers: Vec<tape.library.Speaker> = [tape.library.Speaker { label: "Speaker 1" }]
+        assert !match_profiles(t.path(), t.path(), speakers, false).failed
+        let result = match_profiles(t.path(), t.path(), speakers, true)
+        assert result.failed && result.hints[0].is_empty()
+        assert std.sys.Fs.read(t.join("profiles.json")?)? == original
+    }
+}
+
+test "legacy speech hints are ignored without resetting other preferences" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-old-speech")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("settings.json")?
+        std.sys.write_text(path, r#"{"root":"meetings","language":"ru","dictionary":"legacy-term","nemotron":true}"#)?
+        let a = App { prefs: settings(path, "meetings")?, home: t.path() }
+        assert a.prefs.language == "ru" && a.prefs.nemotron && !a.prefs.voice_match
+        assert std.sys.Fs.read_text(path)?.contains("legacy-term")
+        persist_settings(a)?
+        let saved = std.sys.Fs.read_text(path)?
+        assert !saved.contains("dictionary") && !saved.contains("legacy-term")
+        assert settings(path, "meetings")?.nemotron
+    }
+}
+
+test "voice model choices survive restart without enrolling anyone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-speech-options")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("settings.json")?
+        std.sys.write_text(path, r#"{"root":"meetings","language":"ru"}"#)?
+        let a = App { prefs: settings(path, "meetings")?, home: t.path() }
+        assert a.prefs.extractor == .WeSpeaker && !a.prefs.nemotron
+        a.prefs.extractor = .ReDimNet2
+        a.prefs.nemotron = true
+        persist_settings(a)?
+        let saved = settings(path, "meetings")?
+        assert saved.nemotron && saved.extractor == .ReDimNet2
+        assert saved.language == "ru" && !saved.voice_match
+        assert tape.profiles.list(t.path())?.is_empty() && tape.profiles.list(t.path(), .ReDimNet2)?.is_empty()
+    }
+}
+
+test "missing optional diarizer does not loop on startup or replace a reviewed transcript" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-missing-model")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = tape.library.begin_synthetic(t.path())?
+        tape.library.status(dir, "encoded")?
+        let prefs = Settings { root: t.path(), nemotron: true }
+        let vars = std.sys.EnvMap.from([("TAPE_SPEECH_DIR", t.join("missing")?)]) ?? std.sys.EnvMap.empty()
+        provide { std.sys.Env.Fixed(move vars) } {
+            let done = Atomic.new<u64>(0)
+            assert process(.Recognition, dir, "", prefs, "", done).error.contains("Nemotron")
+            assert tape.library.read(dir)?.status == "stt_failed"
+            assert tape.library.unfinished(t.path())?.is_empty()
+            tape.library.save_transcript(dir, "[00:00:00.500] **Speaker 1**: Example", "fixture")?
+            let before = tape.library.read(dir)?
+            assert process(.Recognition, dir, "", prefs, "", done).error.contains("Nemotron")
+            let after = tape.library.read(dir)?
+            assert after.transcript_file == before.transcript_file && after.status == before.status
+        }
+    }
 }

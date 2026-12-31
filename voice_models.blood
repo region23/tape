@@ -1,0 +1,50 @@
+namespace tape
+
+priv fn voice_model(model: tape.speech.Extractor) -> str {
+    if model == .ReDimNet2 { "ReDimNet2 B2" } else { "WeSpeaker ResNet34" }
+}
+
+priv fn voice_models_page(a: App) needs { Desktop, std.sys.Fs, std.sys.Env } {
+    let en = a.prefs.ai.english
+    sidebar(a, tr(en, "Модели голоса", "Voice models"), 203)
+    let nemotron = tape.speech.installed(.Nemotron)
+    let redim = tape.speech.installed(.ReDimNet2)
+    let device = if std.os.target() is .Windows { "CPU" } else { "Metal / CPU" }
+    text_at(238, 72, 500, tr(en, "Разделение голосов", "Speaker diarization"), 2)
+    group_box(238, 105, 500, 66)
+    text_at(252, 116, 392, "Nemotron 3 Q8 · $device")
+    toggle(201, 680, 125, tr(en, "Разделять голоса через Nemotron 3", "Use Nemotron 3 for diarization"), a.prefs.nemotron)
+    text_at(252, 141, 392, if !nemotron { tr(en, "Модель не входит в эту сборку", "Model not included in this build") }
+        else { tr(en, "До восьми голосов в одном фрагменте записи", "Up to eight speakers per recording window") }, 1)
+    text_at(238, 184, 500, tr(en, "Если выключено, Tape использует sherpa-onnx. Смена модели действует при следующем распознавании.", "When off, Tape uses sherpa-onnx. Changes apply the next time you transcribe audio."), 1, 46)
+    text_at(238, 248, 500, tr(en, "Узнавание знакомых голосов", "Recognizing familiar voices"), 2)
+    group_box(238, 281, 500, 66)
+    text_at(252, 292, 392, "ReDimNet2 B2 · CPU")
+    toggle(202, 680, 301, tr(en, "Использовать профили ReDimNet2 B2", "Use ReDimNet2 B2 profiles"), a.prefs.extractor == .ReDimNet2)
+    text_at(252, 317, 392, if !redim { tr(en, "Модель не входит в эту сборку", "Model not included in this build") }
+        else { tr(en, "Если выключено, используется WeSpeaker ResNet34", "When off, Tape uses WeSpeaker ResNet34") }, 1)
+    text_at(238, 360, 500, tr(en, "У каждой модели свои профили. Чтобы вернуться к прежним, выберите их модель. Сравнение голосов включается отдельно в «Приватности».", "Each model has its own profiles. Switch back to access earlier profiles. Enable voice matching separately under Privacy."), 1, 60)
+    text_at(238, 433, 500, tr(en, "Обе модели экспериментальные. Проверяйте подсказки имён.", "Both models are experimental. Review suggested names."), 1, 42)
+    Desktop.enable(201, nemotron || a.prefs.nemotron, "")
+    Desktop.enable(202, redim || a.prefs.extractor == .ReDimNet2, "")
+}
+
+priv fn change_voice_model(mut a: App, id: i32) needs { Desktop, std.sys.Fs, std.sys.Env } {
+    let en = a.prefs.ai.english
+    let before = a.prefs.clone()
+    if id == 201 { a.prefs.nemotron = !before.nemotron }
+    else { a.prefs.extractor = if before.extractor == .WeSpeaker { .ReDimNet2 } else { .WeSpeaker } }
+    if (id == 201 && a.prefs.nemotron && !tape.speech.installed(.Nemotron)) ||
+        (id == 202 && a.prefs.extractor == .ReDimNet2 && !tape.speech.installed(.ReDimNet2)) ||
+        (try persist_settings(a)).is_err() {
+        a.prefs = before
+        a.hint = tr(en, "Не удалось сменить модель. Проверьте установку и права доступа.", "Couldn’t switch models. Check installation and permissions.")
+    } else {
+        if id == 202 {
+            a.who.hints = Vec.filled<str>(a.who.rows.len(), "")
+            a.excerpt = 0
+        }
+        a.hint = tr(en, "Выбор сохранён.", "Selection saved.")
+    }
+    voice_models_page(a)
+}

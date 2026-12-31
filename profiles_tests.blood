@@ -92,3 +92,29 @@ test "renaming a local profile preserves its vector and rejects collisions" {
         assert suggest(t.path(), [0.0,1.0], true)? == "B"
     }
 }
+
+test "extractors have independent consent, storage and lifetimes even for the same name" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-extractors")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let v = Vec.filled<f64>(192, 0.125)
+        save(t.path(), "One", [1.0, 0.0], true)?
+        let old = std.sys.Fs.read(t.join("profiles.json")?)?
+        assert list(t.path(), .ReDimNet2)?.is_empty()
+        assert (try save(t.path(), "One", v, false, .ReDimNet2)).is_err()
+        assert (try save(t.path(), "One", [1.0, 0.0], true, .ReDimNet2)).is_err()
+        save(t.path(), "One", v, true, .ReDimNet2)?
+        assert suggest(t.path(), v, false, .ReDimNet2)?.is_empty()
+        assert suggest(t.path(), v, true, .ReDimNet2)? == "One"
+        assert suggest(t.path(), v, true)?.is_empty()
+        rename(t.path(), "One", "Two", .ReDimNet2)?
+        assert list(t.path(), .ReDimNet2)? == ["Two"]
+        assert list(t.path())? == ["One"]
+        remove(t.path(), "Two", .ReDimNet2)?
+        assert !std.sys.Fs.exists(t.join("profiles-redimnet2-b2.json")?)?
+        std.sys.Fs.write(t.join("profiles-redimnet2-b2.json")?, old)?
+        assert (try list(t.path(), .ReDimNet2)).is_err()
+        assert (try save(t.path(), "One", v, true, .ReDimNet2)).is_err()
+        assert std.sys.Fs.read(t.join("profiles.json")?)? == old
+    }
+}

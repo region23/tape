@@ -327,7 +327,7 @@ priv fn launch() -> u8 needs { Machine } fails { std.sys.IoError } {
     let mode = args.get_cloned(0) ?? ""
     let demo = mode == "--smoke" || mode == "--smoke-llm"
     if !demo && !mode.is_empty() && mode != "--sources" {
-        std.sys.Stdio.eprintln("Tape [--sources | --smoke DIR [about] | --smoke-llm DIR [MODEL PORT [CONTEXT]]]")
+        std.sys.Stdio.eprintln("Tape [--sources | --smoke DIR [about|speakers|speech-options] | --smoke-llm DIR [MODEL PORT [CONTEXT]]]")
         return 2
     }
     let en = Desktop.system_english()
@@ -374,8 +374,8 @@ priv fn launch() -> u8 needs { Machine } fails { std.sys.IoError } {
     let runtime = bundled ?? (std.sys.Env.var("TAPE_SPEECH_DIR") ?? ".speech")
     let system = std.sys.Env.var("SystemRoot") ?? r"C:\Windows"
     let vars = std.sys.EnvMap.from([("TAPE_SPEECH_DIR", runtime), ("TAPE_FIXTURES_DIR", fixtures), ("SystemRoot", system), ("HOME", base)]) ?? std.sys.EnvMap.empty()
-    let about_only = mode == "--smoke" && args.get_cloned(2) == .Some("about")
-    provide { std.sys.Env.Fixed(move vars) } { run_ui(mut a, about_only)? }
+    let scenario = if mode == "--smoke" { args.get_cloned(2) ?? "" } else { "" }
+    provide { std.sys.Env.Fixed(move vars) } { run_ui(mut a, scenario)? }
 }
 
 priv fn ui_step(mut a: App) needs { Machine } {
@@ -400,9 +400,9 @@ priv fn ui_step(mut a: App) needs { Machine } {
     handle(mut a, action) catch { e => fault(mut a, io_message(e, a.prefs.ai.english)) }
 }
 
-priv fn run_ui(mut a: App, about_only: bool) -> u8 needs { Machine } fails { std.sys.IoError } {
+priv fn run_ui(mut a: App, scenario: str) -> u8 needs { Machine } fails { std.sys.IoError } {
     icon(.Idle, 0, status(a))
-    if a.demo { return smoke(mut a, about_only)? }
+    if a.demo { return smoke(mut a, scenario)? }
     recall(mut a)
     resume(mut a)
     if !a.hint.is_empty() || a.page == 21 {

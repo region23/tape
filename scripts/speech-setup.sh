@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 project=$PWD
 [ "$(uname -sm)" = "Darwin arm64" ] || { echo "Requires macOS arm64" >&2; exit 1; }
 asr=c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+weights=https://huggingface.co/alesha-pro/TinyASR-RU-IT/resolve/c3d8df9b27118436ae9df41742723c4b245c2f48
 sherpa=sherpa-onnx-v1.12.29-onnxruntime-1.20.1-osx-universal2-shared
 segment=sherpa-onnx-pyannote-segmentation-3-0
 speaker=wespeaker_en_voxceleb_resnet34.onnx
@@ -16,16 +17,13 @@ mkdir -p src/lid include models out
 export MACOSX_DEPLOYMENT_TARGET=26.0
 while read -r hash file; do
     case "$file" in
-        "$speaker") release=speaker-recongition-models ;;
-        "$segment.tar.bz2") release=speaker-segmentation-models ;;
-        "$sherpa.tar.bz2") release=v1.12.29 ;;
-        *) release= ;;
+        models/en-ru-uk.tzf.gz) url="$weights/en-ru-uk.tzf.gz" ;;
+        models/TinyASR-RU-IT-LICENSE) url="$weights/LICENSE" ;;
+        "$speaker") url="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/$file" ;;
+        "$segment.tar.bz2") url="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/$file" ;;
+        "$sherpa.tar.bz2") url="https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.29/$file" ;;
+        *) url="https://raw.githubusercontent.com/dkaraush/tinyasr/$asr/$file" ;;
     esac
-    if [ -n "$release" ]; then
-        url="https://github.com/k2-fsa/sherpa-onnx/releases/download/$release/$file"
-    else
-        url="https://raw.githubusercontent.com/dkaraush/tinyasr/$asr/$file"
-    fi
     if [ -n "${TAPE_SPEECH_ARCHIVES:-}" ]; then
         cp "$TAPE_SPEECH_ARCHIVES/$file" "$file"
     else
@@ -41,6 +39,8 @@ for model in en-ru-uk.tzf silero_vad.onnx tinylid.bin; do
     gzip -dc "models/$model.gz" > "out/$model"
 done
 cp LICENSE out/TinyASR-LICENSE
+cp models/TinyASR-RU-IT-LICENSE out/
+(cd out && shasum -a 256 --strict -c "$project/scripts/asr-model.sha256")
 
 tar -xjf "$segment.tar.bz2" "$segment/model.onnx" "$segment/LICENSE"
 mv "$segment/model.onnx" out/segment.onnx
@@ -58,8 +58,16 @@ clang -O2 -Wall -Wextra -Werror -Iinclude -I"$sherpa/include" -isystem echo/onnx
     out/libonnxruntime.1.20.1.dylib -Lout -lsherpa-onnx-c-api -Wl,-dead_strip,-rpath,@loader_path -o out/tape-asr
 clang -O2 -Wall -Wextra -Werror -I"$sherpa/include" "$project/native/speech_speakers.c" \
     -Lout -lsherpa-onnx-c-api -Wl,-rpath,@loader_path -o out/tape-speakers
+if [ "${TAPE_VOICE_MODELS:-0}" = 1 ]; then
+    "$project/scripts/redim.sh"
+    cp -p "$project/build/redim/redimnet2-b2.onnx" "$project/build/redim/ReDimNet2-LICENSE" out/
+    clang -O2 -Wall -Wextra -Werror -isystem echo/onnxruntime/include/onnxruntime/core/session \
+        "$project/native/speech_redim.c" out/libonnxruntime.1.20.1.dylib -Wl,-rpath,@loader_path -o out/tape-redim
+    "$project/scripts/nemotron.sh" macos "$work/out"
+fi
 mkdir -p "$project/.speech"
 # The former echo canceller.
-rm -f "$project/.speech/echo.gguf" "$project/.speech/ggml-LICENSE" "$project/.speech/LocalVQE-LICENSE"
+rm -f "$project/.speech/echo.gguf" "$project/.speech/LocalVQE-LICENSE"
+if [ ! -f "$project/.speech/tape-nemotron" ]; then rm -f "$project/.speech/ggml-LICENSE"; fi
 cp -p out/* "$project/.speech/"
 echo "Ready: $project/.speech"

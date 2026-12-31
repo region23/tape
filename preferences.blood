@@ -35,7 +35,8 @@ priv fn settings_page(mut a: App, target: i32) needs { Machine } fails { std.sys
         24 => meeting_page(a)?
         25 => voice_page(a)?
         28 => meetings_page(mut a)?
-        29 => profiles_page(a)?
+        29 => profiles_page(mut a)
+        200 => voice_models_page(a)
         26 => {
             let m = tape.library.read(a.dir)?
             if m.speakers.is_empty() { a.page = 28; meetings_page(mut a)? }
@@ -271,12 +272,23 @@ priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sy
         if (id >= 82 && id <= 85) || id == 167 || (id >= 3100 && id < 3300) { identify(mut a, id)?; return }
         remember_draft(mut a)
     }
-    if (id >= 20 && id <= 23) || (id >= 27 && id <= 29) || id == 99 {
-        let page = if id == 99 { 28 } else { id }
+    if (id >= 20 && id <= 23) || (id >= 27 && id <= 29) || id == 99 || (id == 200 && a.page == 29) || (id == 203 && a.page == 200) {
+        let page = if id == 99 { 28 } else if id == 203 { 29 } else { id }
         if page != a.page { settings_page(mut a, page)? }
         return
     }
-    if id == 97 || id == 98 || (id >= 4000 && id < 5000) {
+    if a.page == 200 && (id == 201 || id == 202) { change_voice_model(mut a, id); return }
+    if a.page == 29 && (id == 97 || id == 98 || (id >= 3300 && id < 3300+ROSTER_ROWS.to_i32())) {
+        if id == 97 && a.offset >= ROSTER_ROWS { a.offset -= ROSTER_ROWS }
+        if id == 98 { a.offset += ROSTER_ROWS }
+        if id >= 3300 && a.shown.get_cloned((id-3300).to_u64()) is .Some(dir) {
+            let _ = meeting_action(mut a, dir, 1)
+        }
+        let next = a.page
+        settings_page(mut a, next)?
+        return
+    }
+    if a.page == 28 && (id == 97 || id == 98 || (id >= 4000 && id < 5000)) {
         meetings_action(mut a, id)
         let next = a.page
         settings_page(mut a, next)?
@@ -407,7 +419,7 @@ priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sy
         }
     } else {
         review_action(mut a, id)?
-        if id == 60 || id == 72 || id == 73 || id == 176 {
+        if id == 60 || (id >= 72 && id <= 74) || id == 176 {
             Desktop.set(102, a.hint, false)
             return
         }

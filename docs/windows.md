@@ -1,5 +1,7 @@
 # Tape для Windows x64
 
+В Tape 0.1.8 для Windows x64 речь распознаёт та же TinyASR-RU-IT, что и на Mac. [Сборка из Scoop](speech.md#расширенная-сборка) также включает Nemotron 3 и ReDimNet2 на CPU. Кросс-сборка на Mac не подтверждает работу на оборудовании Windows.
+
 ## Установка
 
 Нужны Windows 11 x64 и [Scoop](https://scoop.sh). Для подключения репозиториев ему нужен Git: `scoop install git`. Scoop скачает Tape и FFmpeg и создаст ярлык в меню «Пуск».
@@ -51,7 +53,7 @@ Get-Content -Encoding UTF8 (Join-Path $dir verified.txt)
 
 ## Сборка
 
-На macOS нужны Blood 0.0.26 и локальный LLVM-MinGW UCRT. Для сборки адаптеров распознавания нужен Rust 1.99.1, исходники TinyASR и Windows-библиотеки sherpa-onnx. Скрипт проверяет контрольные суммы и использует имеющиеся модели из `.speech`. Если папки или файла `.speech/tinylid.bin` нет, подготовьте модели по [инструкции](speech.md).
+На macOS нужны Blood 0.0.26 и локальный LLVM-MinGW UCRT. Для сборки адаптеров распознавания нужен Rust 1.99.1, исходники TinyASR и Windows-библиотеки sherpa-onnx. Скрипт проверяет контрольные суммы и использует модели из `.speech`. При первой сборке и при переходе с прежних весов подготовьте модели по [инструкции](speech.md#установка-на-macos-arm64). Имя файла `en-ru-uk.tzf` осталось прежним.
 
 ```sh
 export CC_WINDOWS="$PWD/build/windows-probe/llvm/bin/x86_64-w64-mingw32-clang"

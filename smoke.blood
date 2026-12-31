@@ -120,13 +120,96 @@ priv fn smoke_about(mut a: App) -> bool needs { Machine } fails { std.sys.IoErro
     true
 }
 
+// Launch twice with the same empty test home. Only the first process edits
+// the synthetic transcript. The second must rebuild the list from disk.
+priv fn smoke_speakers(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
+    let restart = std.sys.Fs.exists(a.prefs.root)?
+    if !restart {
+        a.dir = tape.library.begin_synthetic(a.prefs.root)?
+        tape.library.append_tones(a.dir, 0, 96000)?
+        tape.library.stop(a.dir)?
+        tape.library.finalize(a.dir)?
+        tape.library.save_transcript(a.dir, "[00:00:01.000] **Speaker 1**: A\n[00:00:04.000] **Speaker 2**: B\n", "fixture")?
+        settings_page(mut a, 26)?
+        Desktop.set(3000, "One", false)
+        Desktop.set(3001, "One", false)
+        click(mut a, 85)?
+        click(mut a, 29)?
+        if a.shown.len() != 1 || field(3300) != "One" { return 1 }
+        click(mut a, 3300)?
+        if a.page != 26 || field(3001) != "One" { return 1 }
+        Desktop.set(3001, "Two", false)
+        click(mut a, 85)?
+    }
+    settings_page(mut a, 29)?
+    if a.shown.len() != 2 || field(3300) != "One" || field(3301) != "Two" ||
+        !tape.profiles.list(a.home)?.is_empty() { return 1 }
+    snapshot(a, 1, if restart { "speakers-restart" } else { "speakers-saved" })?
+    click(mut a, 3301)?
+    if a.page != 26 || field(3000) != "One" || field(3001) != "Two" { return 1 }
+    click(mut a, 3201)?
+    if field(140) != "Two" { return 1 }
+    // The test tones have no isolated speech. Never offer to enroll them.
+    click(mut a, 74)?
+    if !field(102).contains(tr(a.prefs.ai.english, "Нет подходящих реплик", "No isolated clips")) { return 1 }
+    Desktop.set(140, "Draft", false)
+    click(mut a, 74)?
+    if field(140) != "Draft" || !field(102).contains(tr(a.prefs.ai.english, "Профиль не изменён", "profile is unchanged")) { return 1 }
+    if !tape.profiles.list(a.home)?.is_empty() { return 1 }
+    0
+}
+
+// Exercise the actual settings actions and the packaged synthetic tracks.
+// The demo's empty home never consults a real library or enrolls a voice.
+priv fn smoke_speech_options(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
+    settings_page(mut a, 22)?
+    snapshot(a, 1, "speech-language")?
+    click(mut a, 29)?
+    click(mut a, 200)?
+    if a.page != 200 { return 1 }
+    let nemotron = tape.speech.installed(.Nemotron)
+    let redim = tape.speech.installed(.ReDimNet2)
+    if nemotron { click(mut a, 201)? }
+    if redim { click(mut a, 202)? }
+    if a.prefs.nemotron != nemotron || (a.prefs.extractor == .ReDimNet2) != redim || a.prefs.voice_match { return 1 }
+    snapshot(a, 1, "voice-models")?
+    Desktop.resize(964, 650)
+    snapshot(a, 1, "voice-models-wide")?
+    Desktop.resize(764, 540)
+    click(mut a, 203)?
+    if a.page != 29 { return 1 }
+    snapshot(a, 1, "voice-model-profiles")?
+    let dir = tape.library.begin_synthetic(a.prefs.root)?
+    let fixtures = std.sys.Env.var("TAPE_FIXTURES_DIR") ?? "build/fixtures"
+    let mic = std.path.join_in(std.path.host_flavor(), fixtures, "mic.pcm")
+    let far = std.path.join_in(std.path.host_flavor(), fixtures, "remote.pcm")
+    let _ = tape.library.append_fixture(dir, 0, 224000, mic, far)?
+    tape.library.stop(dir)?
+    tape.library.finalize(dir)?
+    let reply = process(.Recognition, dir, "", a.prefs, "", Atomic.new<u64>(0))
+    if !reply.error.is_empty() { std.sys.Stdio.eprintln(reply.error); return 1 }
+    let m = tape.library.read(dir)?
+    if !m.asr_model.starts_with("TinyASR-RU-IT · ") || m.asr_model.contains("Nemotron") != nemotron || m.transcript_file.is_empty() { return 1 }
+    let text = std.sys.Fs.read_text(std.path.join_in(std.path.host_flavor(), dir, m.transcript_file)) ?? ""
+    if !text.contains("проект") || !text.contains("вторник") || !text.contains("**Speaker 1**") { return 1 }
+    if !tape.profiles.list(a.home)?.is_empty() || !tape.profiles.list(a.home, .ReDimNet2)?.is_empty() { return 1 }
+    click(mut a, 200)?
+    if nemotron { click(mut a, 201)? }
+    if redim { click(mut a, 202)? }
+    if a.prefs.nemotron || a.prefs.extractor != .WeSpeaker || a.prefs.voice_match { return 1 }
+    std.sys.write_text(std.path.join_in(std.path.host_flavor(), a.home, "verified.txt"), "nemotron=$nemotron redim=$redim")?
+    0
+}
+
 // Runs through the same actions as the status item. No TCC prompts, calendar,
 // real devices, user settings or stored credentials. Only the fixture port.
-priv fn smoke(mut a: App, about_only: bool) -> u8 needs { Machine } fails { std.sys.IoError } {
+priv fn smoke(mut a: App, scenario: str) -> u8 needs { Machine } fails { std.sys.IoError } {
     let en = a.prefs.ai.english
     std.sys.Fs.make_dir_all(a.home)?
     Desktop.appearance(false)
-    if about_only {
+    if scenario == "speakers" { return smoke_speakers(mut a)? }
+    if scenario == "speech-options" { return smoke_speech_options(mut a)? }
+    if scenario == "about" {
         if !smoke_about(mut a)? { return 1 }
         std.sys.write_text(std.path.join_in(std.path.host_flavor(), a.home, "verified.txt"), field(193))?
         return 0
@@ -391,7 +474,8 @@ priv fn smoke(mut a: App, about_only: bool) -> u8 needs { Machine } fails { std.
     if a.page != 26 || !Desktop.visible(1) { return 1 }
     click(mut a, 1)?
     let m = tape.library.read(a.dir)?
-    if m.source != "synthetic" || m.frames != a.frames || m.transcript_file.is_empty() || !m.asr_model.ends_with(" · auto") { return 1 }
+    if m.source != "synthetic" || m.frames != a.frames || m.transcript_file.is_empty()
+        || !m.asr_model.starts_with("TinyASR-RU-IT · ") || !m.asr_model.ends_with(" · auto") { return 1 }
     let transcript = std.sys.Fs.read_text(std.path.join_in(std.path.host_flavor(), a.dir, m.transcript_file)) ?? ""
     if !transcript.contains("проект") || !transcript.contains("вторник") || transcript.contains("[RU]") || transcript.contains("[EN]") { return 1 }
     if m.title != tr(en, "Тест", "Test") { return 1 }
@@ -463,6 +547,7 @@ priv fn smoke(mut a: App, about_only: bool) -> u8 needs { Machine } fails { std.
     click(mut a, 99)?
     if a.page != 28 { return 1 }
     click(mut a, 29)?
+    if a.shown.len() != 1 || field(3300) != tr(en, "Алексей", "Alex") || !tape.profiles.list(a.home)?.is_empty() { return 1 }
     snapshot(a, 1, "voices")?
     if !smoke_window(mut a)? { return 1 }
     if !(std.os.target() is .Windows) && !smoke_parallel(mut a)? { return 1 }

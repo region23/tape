@@ -31,6 +31,10 @@ To update Tape, open **Settings → About → Updates**. Click the copy icon at 
 2. To record a call, check microphone and app audio access under **Settings → Privacy**. On Windows, select the calling app under **Recording**. Get everyone's consent, then choose **Record…**. On Mac, you can also turn on call detection so Tape asks before recording.
 3. After transcription, play a short clip for each speaker and enter their name. Check the names before generating a summary. You can skip this step or correct the names later.
 
+**Settings → Speakers** lists confirmed names from your meetings folder. Click a name to open the last meeting where you used it. Saving a voice profile for future suggestions is a separate step that requires the speaker’s explicit consent.
+
+The [extended build](docs/speech.md#расширенная-сборка) adds optional models under **Speakers → Voice models…**.
+
 Each meeting gets a folder under `Documents/Tape` by default. Play the MP3 in your audio player and open the timestamped Markdown transcript in any text editor. Summaries are also saved as Markdown.
 
 <img src="site/en/meeting.png" width="700" alt="Meeting details with audio playback, transcript, speakers and summary">
@@ -44,6 +48,8 @@ Tape lets you choose the interface, speech recognition and summary languages ind
 - **AI & speech → Summary prompt… → Summary language** defaults to **Meeting language**, which asks the model to follow the transcript. To get English notes from a Russian meeting, select **English** and click **Save**. The built-in prompt follows the interface language. Tape keeps your custom prompt intact when you switch.
 
 New installations use **Auto**. If you used the old two-pass setting, updating Tape switches it to **Auto**. If you selected Russian, English or Ukrainian manually, Tape keeps your choice.
+
+**Tape 0.1.8** for Mac and Windows uses [TinyASR-RU-IT by alesha-pro](docs/speech.md) for all three languages. The model was fine-tuned for conversational Russian mixed with English technical terms. It runs on your computer without a separate server.
 
 ## Optional summaries
 

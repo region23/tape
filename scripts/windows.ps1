@@ -29,6 +29,15 @@ try {
             Copy-Item 'build\fixtures\mic.pcm','build\fixtures\remote.pcm' "$out\fixtures\"
         }
     }
+    if ($Smoke -or (Test-Path -LiteralPath "$out\.speech\tape-asr.exe")) {
+        foreach ($line in Get-Content -LiteralPath (Join-Path $PSScriptRoot 'asr-model.sha256')) {
+            $expected, $file = $line -split '\s+', 2
+            $path = Join-Path "$out\.speech" $file
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $expected) {
+                throw "Expected TinyASR-RU-IT. Refresh the speech models before building Tape ($file)."
+            }
+        }
+    }
     if ($Smoke) {
         foreach ($path in @('Tape.exe','ffmpeg.exe','fixtures\mic.pcm','fixtures\remote.pcm',
             '.speech\tape-asr.exe','.speech\tape-speakers.exe','.speech\speaker.onnx',

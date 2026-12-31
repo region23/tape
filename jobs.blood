@@ -177,6 +177,9 @@ priv fn finish_meeting(mut a: App, spoken: bool, error: str) needs { Machine } f
     } }
     a.job.dir = dir.clone()
     if a.dir == before { moved(mut a, dir) }
+    if dir != before && a.page == 29 {
+        for path in mut a.shown { if path == before { path = dir.clone() } }
+    }
     let m = tape.library.read(dir)?
     let review = Review {}
     if spoken && !m.speakers.is_empty() {
@@ -195,10 +198,17 @@ priv fn finish_meeting(mut a: App, spoken: bool, error: str) needs { Machine } f
             show_job(a)
             let home = a.home.clone()
             let rows = review.rows.clone()
-            review.hints = scope {
-                let task = fork { match_profiles(dir, home, rows, true) }
+            let model = a.prefs.extractor
+            let matches = scope {
+                let task = fork { match_profiles(dir, home, rows, true, model) }
                 while !std.tasks.Task.is_finished(task) { job_tick(mut a) }
                 std.tasks.Task.join_ok(move task)
+            }
+            if a.prefs.voice_match && a.prefs.extractor == model {
+                review.hints = matches.hints
+                if matches.failed {
+                    warning = tr(en, "Не все голоса удалось сравнить. Проверьте профили и локальные модели.", "Some voices couldn’t be compared. Check profiles and local models.")
+                }
             }
         }
     }
@@ -217,14 +227,14 @@ priv fn finish_meeting(mut a: App, spoken: bool, error: str) needs { Machine } f
     if a.quit { return }
     recall(mut a)
     let message = if !error.is_empty() { if spoken { tr(en, "Расшифровка сохранена. $error", "Transcript saved. $error") } else { error.clone() } }
-        else if waiting { tr(en, "Назовите спикеров, и Tape подведёт итоги.", "Name the speakers to generate a summary.") }
+        else if waiting { tr(en, "$warning Назовите спикеров, и Tape подведёт итоги.", "$warning Name the speakers to generate a summary.").trim() }
         else if !warning.is_empty() { tr(en, "Встреча обработана. $warning", "Meeting processed. $warning") }
         else if m.summary_file.is_empty() { tr(en, "Расшифровка готова. Для итогов укажите модель в настройках.", "Transcript ready. Select a model in Settings for summaries.") }
         else { tr(en, "Расшифровка и итоги сохранены.", "Transcript and summary saved.") }
     end_job(mut a, if error.is_empty() { .Ready } else { .Error }, message)
     // Never cover a recording, another meeting or a form the user is editing.
     if a.dir != dir || running(a) { page_changed(mut a)?; return }
-    a.hint = if waiting { "" } else { message }
+    a.hint = if waiting { warning } else { message }
     if Desktop.visible(1) && !(a.page is 24 | 25 | 26 | 28) { page_changed(mut a)?; return }
     if spoken {
         a.who = review

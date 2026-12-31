@@ -24,8 +24,8 @@ case "$("$rustc" --version)" in
     *) echo 'Use rustc 1.99.1 to match the pinned Windows standard library.' >&2; exit 1 ;;
 esac
 [ -d .speech ] || { echo 'Missing local models. Run scripts/speech-setup.sh first.' >&2; exit 1; }
+(cd .speech && shasum -a 256 --strict -c "$project/scripts/asr-model.sha256")
 shasum -a 256 --strict -c - <<'MODELS'
-78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69  .speech/en-ru-uk.tzf
 f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31  .speech/silero_vad.onnx
 fd4535843d26625a3267b5ca269e145007c62188da718672930bb409653e64bc  .speech/tinylid.bin
 220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079  .speech/segment.onnx
@@ -100,8 +100,17 @@ cp -p "$cache/LICENSE" "$out/TinyASR-LICENSE"
 cp -p "$cache/echo/FastAEC/NOTICE" "$out/FastAEC-NOTICE"
 cp -p "$cache/LICENSE" "$out/Apache-2.0-LICENSE"
 cp -p "$cache/echo/FastAEC/fastaec/models/fastaec_16k.onnx" "$out/echo.onnx"
-rm -f "$out/echo.gguf" "$out/ggml-LICENSE" "$out/LocalVQE-LICENSE"
-for file in Pyannote-LICENSE en-ru-uk.tzf silero_vad.onnx tinylid.bin segment.onnx speaker.onnx; do
+rm -f "$out/echo.gguf" "$out/LocalVQE-LICENSE"
+if [ ! -f "$out/tape-nemotron.exe" ]; then rm -f "$out/ggml-LICENSE"; fi
+if [ "${TAPE_VOICE_MODELS:-0}" = 1 ]; then
+    "$project/scripts/redim.sh"
+    cp -p "$project/build/redim/redimnet2-b2.onnx" "$project/build/redim/ReDimNet2-LICENSE" "$out/"
+    "$cc" -O2 -Wall -Wextra -Werror -static -s -mwindows -municode \
+        -isystem "$cache/echo/onnxruntime/include/onnxruntime/core/session" \
+        "$project/native/speech_redim.c" libonnxruntime.a -o "$out/tape-redim.exe"
+    CC_WINDOWS="$cc" "$project/scripts/nemotron.sh" windows "$out"
+fi
+for file in Pyannote-LICENSE TinyASR-RU-IT-LICENSE en-ru-uk.tzf silero_vad.onnx tinylid.bin segment.onnx speaker.onnx; do
     cp -p "$project/.speech/$file" "$out/"
 done
 echo "Ready: $out. Copy its contents into .speech next to Tape.exe."
