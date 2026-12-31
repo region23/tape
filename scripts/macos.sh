@@ -32,6 +32,14 @@ cp build/fixtures/mic.pcm build/fixtures/remote.pcm "$dst/Resources/fixtures/"
 for file in "$dst/Resources/.speech/"*.dylib; do
     if lipo "$file" -verify_arch x86_64; then lipo "$file" -thin arm64 -output "$file"; fi
 done
+if [ -n "${TAPE_SIGN:-}" ]; then
+    # Rust archive debug symbols can include absolute paths to the build tree.
+    xcrun strip -S "$dst/Resources/.speech/tape-asr"
+    if LC_ALL=C grep -rlaF "$HOME/" "$dst/MacOS" "$dst/Resources/.speech"; then
+        echo "Release files contain a path inside the build user's home directory." >&2
+        exit 1
+    fi
+fi
 # Local builds are ad hoc. A release passes its Developer ID in TAPE_SIGN.
 sign() {
     if [ -n "${TAPE_SIGN:-}" ]; then codesign --force --options runtime --timestamp --sign "$TAPE_SIGN" "$@"
