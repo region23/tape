@@ -36,7 +36,6 @@ priv extern service Desktop {
     // Position and interior file boundaries are in hundredths of a percent.
     fn progress(tag: i32, value: i32, cuts: [i32]) = "tape_progress"
     fn alert(text: [u8]) = "tape_alert"
-    fn events(start: i64, mut out: [u8]) -> u64 = "tape_events"
     fn secret(mode: i32, base: [u8], key: [u8], mut out: [u8]) -> i32 = "tape_secret"
     fn call_scan(mut out: [u8]) -> i32 = "tape_call_scan"
     fn call_tabs(bundle_id: [u8], mut out: [u8]) -> i32 = "tape_call_tabs"
@@ -55,6 +54,12 @@ priv extern service Desktop {
     fn ink(color: i32, alpha: f64) = "tape_ink"
     fn draw(op: i32, x: f64, y: f64, w: f64, h: f64, r: f64) = "tape_draw"
     fn present(timer: [u8], tip: [u8]) = "tape_present"
+}
+
+// EDS lookups can wait for a backend. Keep the GTK operations on the main
+// thread. EventKit continues to be called synchronously on the main thread.
+priv shareable extern service Calendar {
+    fn events(start: i64, mut out: [u8]) -> u64 = "tape_events"
 }
 
 priv fn app_name(bundle_id: str) -> str needs { Desktop } {

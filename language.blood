@@ -38,7 +38,8 @@ priv fn speaker_title(label: str, en: bool) -> str {
 
 priv fn source_title(src: Source, en: bool) -> str {
     if en {
-        if src.identity == "https://telemost.yandex.ru" && src.label == "Телемост" { return "Telemost" }
+        if (src.identity == "https://telemost.yandex.ru" || src.identity == "telemost") && src.label == "Телемост" { return "Telemost" }
+        if src.identity == "yandex_browser" && src.label == "Яндекс Браузер" { return "Yandex Browser" }
         if src.identity == MTS_LINK && src.label == "МТС Линк" { return "MTS Link" }
         if src.identity == TELEMOST && src.label == "Телемост, приложение" { return "Telemost app" }
         if src.identity == MTS_APP && src.label == "МТС Линк, приложение" { return "MTS Link app" }

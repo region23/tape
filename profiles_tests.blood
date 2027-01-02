@@ -61,7 +61,7 @@ test "invalid input and corrupted profiles cannot replace existing data" {
     }
 }
 
-@target(os: "macos")
+@target(os: "macos", os: "linux")
 test "profile storage does not follow redirected files" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("tape-links")?

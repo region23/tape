@@ -21,7 +21,7 @@ priv struct Turn {
 
 pub fn bundle_runtime(executable: str) -> Option<str> {
     let bin = (try std.path.parent_in(std.path.host_flavor(), executable)).ok()?
-    if std.os.target() is .Windows { return .Some(std.path.join_in(std.path.host_flavor(), bin, ".speech")) }
+    if std.os.target() is .Windows | .Linux { return .Some(std.path.join_in(std.path.host_flavor(), bin, ".speech")) }
     if !bin.ends_with(".app/Contents/MacOS") { return .None }
     let contents = (try std.path.parent_in(std.path.host_flavor(), bin)).ok()?
     .Some(std.path.join_in(std.path.host_flavor(), contents, "Resources/.speech"))

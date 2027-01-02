@@ -47,7 +47,7 @@ priv fn settings_page(mut a: App, target: i32) needs { Machine } fails { std.sys
             }
         }
         _ => {
-            if !a.demo { a.login = Desktop.login(0) }
+            if !a.demo { a.login = login(0) }
             a.login_checked = std.sys.Clock.now()
             general_page(a)
         }
@@ -186,6 +186,7 @@ priv fn permitted() -> bool needs { Desktop } {
 
 priv fn edit_sources(mut a: App, id: i32) needs { Desktop } {
     let en = a.prefs.ai.english
+    let linux = std.os.target() is .Linux
     if id == 9 || id == 10 {
         if std.os.target() is .Windows && !a.prefs.automatic { a.hint = tr(en, "В Windows доступен ручной запуск записи.", "Start recording manually on Windows."); return }
         if a.prefs.automatic { a.prefs.automatic = false; return }
@@ -194,9 +195,10 @@ priv fn edit_sources(mut a: App, id: i32) needs { Desktop } {
             tr(en, "Автозапись включена, но не хватает разрешений. Проверьте раздел «Приватность».", "Auto-record is on but needs permissions. Check Privacy.")
         } else { "" }
         // Optional: calls are found without tab addresses too.
-        if !a.demo { let _ = Desktop.permission(5, true) }
+        if !a.demo && !linux { let _ = Desktop.permission(5, true) }
         return
     }
+    if linux && id is 41 | 45 | 46 { return }
     let count = a.prefs.sources.len()
     let rows = source_rows()
     if id == 43 { if a.offset >= rows { a.offset -= rows }; return }
@@ -219,7 +221,7 @@ priv fn edit_sources(mut a: App, id: i32) needs { Desktop } {
         let src = a.prefs.sources[slot].clone()
         if part == 2 {
             // Deleting a row does not exclude an application that Tape knows itself.
-            let known = src.app && known_kind(src.identity).is_some() && !(std.os.target() is .Windows)
+            let known = src.app && known_kind(src.identity).is_some() && std.os.target() is .MacOs
             let more = if known { tr(en, " Tape узнаёт это приложение и без списка. Чтобы он его не предлагал, выключите строку, а не удаляйте.", " Tape also recognizes this app automatically. To silence prompts, turn off its switch.") } else { "" }
             if !a.demo && !Desktop.confirm(tr(en, "Удалить источник «${source_title(src, en)}»?", "Remove source “${source_title(src, en)}”?"), tr(en, "Существующие записи останутся в папке встреч.$more", "Existing recordings will stay in the meetings folder.$more"), tr(en, "Удалить", "Remove")) { return }
             let _ = a.prefs.sources.try_remove(slot)
@@ -243,8 +245,15 @@ priv fn edit_sources(mut a: App, id: i32) needs { Desktop } {
         site.enabled = !(std.os.target() is .Windows)
         site
     } else {
-        let bundle_id = field(-3)
+        let bundle_id = field(if linux { -4 } else { -3 })
         if bundle_id.is_empty() { return }
+        if linux {
+            bundle_id = linux_binary(bundle_id)
+            if bundle_id.is_empty() {
+                a.hint = tr(en, "Аудиосервер не сообщил имя программы. Запустите запись вручную.", "No executable name reported. Start recording manually.")
+                return
+            }
+        }
         Source { label: bundle_id.clone(), app: true, identity: bundle_id, enabled: !(std.os.target() is .Windows) }
     }
     for i in 0..count {
@@ -253,7 +262,7 @@ priv fn edit_sources(mut a: App, id: i32) needs { Desktop } {
     }
     if update {
         let old = a.prefs.sources[slot].clone()
-        if src.identity == old.identity || old.label == "eXpress" { src.label = old.label.clone() }
+        if src.identity == old.identity || (!linux && old.label == "eXpress") { src.label = old.label.clone() }
         if src.identity == old.identity && src.path == old.path { src.enabled = old.enabled }
         a.prefs.sources[slot] = src
         a.hint = tr(en, "Изменения сохранены.", "Changes saved.")
@@ -343,7 +352,7 @@ priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sy
                 a.hint = tr(en, "Ключ удалён.", "Key deleted.")
             } else { a.hint = tr(en, "Не удалось удалить ключ.", "Couldn’t delete key.") }
         } else { return }
-    } else if id == 40 {
+    } else if id == 40 && !(std.os.target() is .Linux) {
         let app = field(-3)
         if !app.is_empty() { a.prefs.selected_app = app; persist_settings(a)? }
     } else if id == 45 {
@@ -356,15 +365,25 @@ priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sy
             Desktop.set(102, a.hint, false)
             return
         }
-        if before != std.json.encode(a.prefs) { persist_settings(a)? }
+        if before != std.json.encode(a.prefs) {
+            persist_settings(a)?
+            if std.os.target() is .Linux && Desktop.visible(0) { menu(a) }
+        }
         settings_page(mut a, 21)?
         return
     } else if (id >= 50 && id <= 52) || id == 57 {
         request_permission(mut a, if id == 57 { 5 } else { id-49 })
         return
     } else if id == 58 {
+        let linux = std.os.target() is .Linux
         if !a.prefs.calendar_match && (a.demo || a.permission_status[3] != 1) {
-            a.hint = tr(en, "Сначала разрешите Tape чтение календаря.", "Allow calendar access first.")
+            a.hint = if linux { tr(en, "Проверьте Evolution Data Server и обновите статус.", "Check Evolution Data Server and refresh.") }
+                else { tr(en, "Сначала разрешите Tape чтение календаря.", "Allow calendar access first.") }
+        } else if linux && !a.prefs.calendar_match && !Desktop.confirm(
+            tr(en, "Разрешить Tape читать события?", "Allow Tape to read events?"),
+            tr(en, "Tape будет искать встречи по времени записи в выбранных календарях Evolution Data Server. Вы увидите названия и сможете выбрать имена приглашённых. События не запускают запись.", "Tape will look up the recording time in calendars selected in Evolution Data Server. You can choose an event title and invitee names. Events never start a recording."),
+            tr(en, "Разрешить", "Allow")) {
+            a.hint = tr(en, "Поиск событий выключен.", "Calendar lookup is off.")
         } else {
             a.prefs.calendar_match = !a.prefs.calendar_match
             if !a.prefs.calendar_match { a.events.clear(); a.people.clear() }

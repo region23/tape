@@ -1,5 +1,7 @@
 # Сборка и проверки
 
+[Сборка Linux и пакет для Ubuntu 24.04](linux.md) · [Сборка Windows](windows.md#сборка)
+
 ## Сборка на Mac
 
 Нужны macOS 26 или новее на Apple Silicon, Apple Clang 17+ или LLVM Clang 18+, [Blood **0.0.30**](https://github.com/anomalyco/blood/releases/tag/v0.0.30), FFmpeg с libmp3lame, Cargo и системный голос Milena. Cargo собирает стороннюю библиотеку TinyASR, голос нужен для тестовых дорожек. Проверки других языков используют голоса Samantha, Lesya и Daniel.

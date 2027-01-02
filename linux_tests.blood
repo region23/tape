@@ -1,0 +1,109 @@
+namespace tape
+
+test "XDG keeps only absolute user directories" {
+    let vars = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "relative"), ("XDG_DATA_HOME", "/tmp/local storage")]) ?? std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(move vars) } {
+        assert xdg_dir("XDG_DATA_HOME", "/home/demo", ".local/share") == "/tmp/local storage"
+        assert xdg_dir("XDG_CONFIG_HOME", "/home/demo", ".config") == "/home/demo/.config"
+    }
+}
+
+test "Linux autostart is opt-in and does not change someone else's launcher" {
+    provide { std.sys.MemFs } {
+        let folder = "/home/demo/.config/autostart"
+        let path = std.path.join(folder, "local.tape.recorder.desktop")
+        let app = "/opt/Tape Test/Tape"
+        assert linux_login(folder, app, 0)? == 0
+        assert !std.sys.Fs.exists(folder)?
+        for bad in ["Tape", "/a%F", "/a\nHidden=true", "/a\" b", r"/a$HOME"] {
+            assert linux_login(folder, bad, 1)? == -1
+        }
+        assert linux_login(folder, app, 1)? == 1
+        assert std.sys.Fs.read_text(path)?.contains("Exec=\"/opt/Tape Test/Tape\"\n")
+        assert linux_login(folder, app, 0)? == 1
+        assert linux_login(folder, app, 2)? == 0 && !std.sys.Fs.exists(path)?
+        std.sys.write_text(path, "another launcher")?
+        for command in [0i32, 1, 2] { assert linux_login(folder, app, command)? == -2 }
+        assert std.sys.Fs.read_text(path)? == "another launcher"
+    }
+}
+
+@target(os: "linux")
+test "Linux migrates to opt-in rules once and never reuses a saved stream" {
+    provide { std.sys.MemFs } {
+        let old = Settings { root: "/test", automatic: true, calendar_match: true, selected_app: "stale" }
+        std.sys.write_text("settings.json", std.json.encode(old))?
+        let cfg = settings("settings.json", "/test")?
+        assert !cfg.automatic && !cfg.calendar_match && cfg.selected_app.is_empty()
+        assert cfg.linux_rules && cfg.sources.len() == linux_presets().len()
+        cfg.automatic = true
+        cfg.calendar_match = true
+        cfg.sources.clear()
+        cfg.selected_app = "7.12.3.8.91/zoom:Zoom"
+        std.sys.write_text("settings.json", std.json.encode(cfg))?
+        let next = settings("settings.json", "/test")?
+        assert next.automatic && next.calendar_match && next.sources.is_empty() && next.selected_app.is_empty()
+        assert key_store(true) == "the Linux keyring"
+    }
+}
+
+test "Linux binds call evidence to a listed executable and a unique stream" {
+    let rows = linux_presets()
+    let one = "99.24.13.4.71/zoom:Meeting · #24"
+    let two = "99.25.13.4.71/zoom:Music · #25"
+    assert linux_binary(one) == "zoom"
+    for row in ["2 $one", "4 $one", "7 13.1.1.2.3/:Zoom", "7 13.1.1.2.3/zoom-helper:Zoom",
+        "6 $one\n6 $two", "7 $one\n7 $two"] {
+        assert linux_candidate(linux_uses(row, rows)).is_none()
+    }
+    let .Some(u) = linux_candidate(linux_uses("6 $one\n4 $two", rows)) else { assert false; return }
+    assert u.bundle == one && u.mic && u.sound
+    for row in mut rows { if row.identity == "zoom" { row.enabled = false } }
+    assert !linux_allowed(rows, one) && linux_uses("7 $one", rows).is_empty()
+    assert !linux_allowed([], one)
+}
+
+test "Linux browsers and additional clients need an explicit call playback role" {
+    let rows = linux_presets()
+    rows.push(Source { label: "Example", app: true, identity: "corp-app", enabled: true })
+    for binary in ["chrome", "firefox", "corp-app"] {
+        let stream = "1.9.4.3.101/$binary:Example"
+        assert linux_candidate(linux_uses("6 $stream", rows)).is_none()
+        let .Some(u) = linux_candidate(linux_uses("7 $stream", rows)) else { assert false; return }
+        assert u.bundle == stream
+    }
+}
+
+test "Linux waits for sustained duplex, follows mute and respects a refusal" {
+    let rows = linux_presets()
+    let stream = "1.12.4.3.101/express:eXpress"
+    let call = linux_candidate(linux_uses("6 $stream", rows))
+    let mute = linux_uses("4 $stream", rows)
+    let g = Gate {}
+    let now: u64 = 0
+    assert feed(mut g, call, mut now, 3) == .Wait
+    assert feed(mut g, linux_candidate(mute), mut now, 1) == .Wait
+    assert feed(mut g, call, mut now, 4) == .Begin
+    assert feed(mut g, call, mut now, 65) == .Wait
+    assert feed(mut g, .Some(mute[0].clone()), mut now, 90) == .Wait
+    assert feed(mut g, call, mut now, 6) == .Wait
+    assert feed(mut g, .Some(mute[0].clone()), mut now, 20, true) == .Wait
+    assert feed(mut g, .None, mut now, 14, true) == .Wait
+    assert feed(mut g, .None, mut now, 1, true) == .Stop
+}
+
+@target(os: "linux")
+test "Linux calendar lookup requires consent and a real capture even on later visits" {
+    provide { Desktop } {
+        let a = App { prefs: initial_settings("/test"), home: "/test" }
+        let m = tape.library.Meeting { id: "1", start: "", start_unix: 5, offset_seconds: 0, source: "capture", status: "encoded" }
+        assert !calendar_access(a) && meeting_steps(a, m)[4].id == 64
+        a.prefs.calendar_match = true
+        a.demo = true
+        assert !calendar_access(a)
+        m.source = "import"
+        assert meeting_steps(a, m).len() == 4
+        m.source = "synthetic"
+        assert meeting_steps(a, m).len() == 4
+    }
+}

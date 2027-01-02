@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tape — Meeting recorder and transcription for Mac and Windows</title>
+<title>Tape — Meeting recorder and transcription for Mac, Windows and Linux</title>
 <meta name="description" content="Record calls and transcribe English, Russian and Ukrainian on your computer. Tape detects the language of each utterance. Free and open source.">
-<meta property="og:title" content="Tape — Meeting recorder and transcription for Mac and Windows">
+<meta property="og:title" content="Tape — Meeting recorder and transcription for Mac, Windows and Linux">
 <meta property="og:description" content="Record and transcribe meetings on your computer. Your audio stays on your device. Free and open source.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Tape">
@@ -57,10 +57,10 @@
     <div class="about">
       <p class="soft">Tape records calls and turns speech into text on your computer. Your audio stays on your device. No account required.</p>
       <p class="soft">Use Tape with Zoom, Teams, Telegram, Yandex Telemost, MTS Link, eXpress, or calls in your browser. You can add other apps too.</p>
-      <p class="soft small">Tape 0.1.7 is available in English and Russian. It follows your system language by default. Switch under Settings → General → Interface language.</p>
+      <p class="soft small">Tape 0.2.1 is available in English and Russian. It follows your system language by default. Switch under Settings → General → Interface language.</p>
       <div id="install">
         <div class="bar" hidden>
-          <span role="group" aria-label="Operating system"><button type="button" data-os="mac">Mac</button><button type="button" data-os="windows">Windows</button></span>
+          <span role="group" aria-label="Operating system"><button type="button" data-os="mac">Mac</button><button type="button" data-os="windows">Windows</button><button type="button" data-os="linux">Linux</button></span>
           <button type="button" class="copy" aria-live="polite" data-copied="Copied" data-manual="Press">Copy</button>
         </div>
         <div data-for="mac">
@@ -70,9 +70,15 @@
         <div data-for="windows">
           <code><span>scoop bucket add region23 <span class="url">https://github.com/region23/<wbr>scoop-bucket</span></span>
 <span>scoop install region23/tape</span></code>
-          <p class="soft small">Install with <a href="https://scoop.sh">Scoop</a> and Git on Windows 11 x64. Automatic call detection is currently available only on Mac.</p>
+          <p class="soft small">Install with <a href="https://scoop.sh">Scoop</a> and Git on Windows 11 x64.</p>
         </div>
-        <p class="soft small">You can now copy the update command from Settings → About → Updates. Click the copy icon at the right end of the command field, quit Tape from the cassette menu, then run the command in Terminal or PowerShell.</p>
+        <div data-for="linux">
+          <code><span>wget -qO tape.sources <span class="url">https://tape.makeitbeta.ru/<wbr>tape.sources &amp;&amp;</span></span>
+<span>sudo install -m 644 tape.sources <span class="url">/etc/apt/sources.list.d/ &amp;&amp;</span></span>
+<span>sudo apt update &amp;&amp; <span class="url">sudo apt install tape-recorder</span></span></code>
+          <p class="soft small">For Ubuntu 24.04 on x86-64 and ARM64. These commands add the Tape repository and install the app. APT updates Tape along with the rest of your system.</p>
+        </div>
+        <p class="soft small updates">On Mac and Windows, copy the update command from Settings → About → Updates. Click the copy icon at the right end of the command field, quit Tape from the cassette menu, then run the command in Terminal or PowerShell.</p>
       </div>
     </div>
   </div>
@@ -81,8 +87,8 @@
     <img class="shot" src="recording.png" width="626" height="706" alt="Tape menu showing a timer, two audio meters, and buttons to pause or stop recording">
     <div>
       <h2>Record from the menu bar or system tray</h2>
-      <p>On Windows, first select your calling app under Recording. When the call starts, get everyone’s consent and click Record. On a Mac, you can turn on automatic call detection so Tape asks before recording.</p>
-      <p>Tape captures all audio from the selected app. For a browser, that includes every tab. Your microphone is recorded separately, even when you mute yourself in the call. Pause Tape to stop recording both tracks.</p>
+      <p>On Windows, first select your calling app under Recording. When the call starts, get everyone’s consent and click Record. On Mac and Linux, you can turn on automatic call detection so Tape asks before recording.</p>
+      <p>On Mac and Windows, Tape records all audio from the selected app, including every browser tab. On Linux, Tape records the selected audio stream, which can include several tabs. Your microphone is recorded separately, even when you mute yourself in the call. Pause Tape to stop recording both tracks.</p>
       <p>Recording stops after 15 minutes of silence. Tape transcribes in the background, so you can record your next call right away.</p>
       <p>In Auto mode, Tape uses pauses to split speech into segments. It detects English, Russian or Ukrainian for each segment and transcribes it once, all on your computer. For a meeting in one language, you can select it manually under AI &amp; speech.</p>
     </div>
@@ -90,7 +96,7 @@
 
   <section>
     <h2>Name the speakers before you summarize</h2>
-    <p class="text">After a call, listen to a clip of each voice Tape picked up. Enter names so the transcript and summary can show who said what. On Mac, you can also choose names from a calendar invitation.</p>
+    <p class="text">After a call, listen to a clip of each voice Tape picked up. Enter names so the transcript and summary can show who said what. On Mac and Linux, you can also choose names from a calendar invitation. On Linux, this requires Evolution Data Server.</p>
     <img class="shot wide" src="names.png" width="1406" height="994" loading="lazy" alt="Speaker review with audio clips and a name field for each voice">
   </section>
 

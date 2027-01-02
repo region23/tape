@@ -35,14 +35,19 @@ priv fn scan(sources: Vec<Source>) -> Option<Vec<Use>> needs { Desktop } {
     let n = Desktop.call_scan(mut data.items.slice_mut(0, 16384))
     if n < 0 { return .None }
     let .Ok(text) = try std.text.from_utf8_slice(data.view_of()[..n.to_u64()]) else { return .None }
-    .Some(parse_uses(text, sources))
+    .Some(if std.os.target() is .Linux { linux_uses(text, sources) } else { parse_uses(text, sources) })
 }
 
 // The user may think over the prompt for a while. A single slow answer must
 // not cancel a confirmed start.
 priv fn still_calling(a: App, bundle: str) -> bool needs { Desktop } {
     for _ in 0..5 {
-        for u in scan(a.prefs.sources) ?? [] { if u.bundle == bundle { return true } }
+        let uses = scan(a.prefs.sources) ?? []
+        if std.os.target() is .Linux {
+            if linux_candidate(uses) is .Some(u) && u.bundle == bundle { return true }
+        } else {
+            for u in uses { if u.bundle == bundle { return true } }
+        }
         let _ = Desktop.poll(100)
     }
     false
@@ -96,6 +101,7 @@ priv fn find_call(mut a: App, uses: Vec<Use>, now: u64) -> Option<Use> needs { D
         if a.call.gate.site.is_some() { found.page = held_page(a.call.gate.site, browser_tabs(mut a, held, now, true)) }
         return .Some(found)
     }
+    if std.os.target() is .Linux { return linux_candidate(uses) }
     let best: Option<Use> = .None
     let top = 0
     for item in uses {
@@ -126,13 +132,17 @@ priv fn call_tick(mut a: App) needs { Machine } fails { std.sys.IoError } {
     if now < a.call.checked + 800 { return }
     a.call.checked = now
     let held = a.call.gate.session.clone()
-    let excluded = !held.is_empty() && call_kind(a.prefs.sources, held) is .None
-    if !a.prefs.automatic || !permitted() || excluded {
+    let linux = std.os.target() is .Linux
+    let excluded = !held.is_empty() && (if linux { !linux_allowed(a.prefs.sources, held) } else { call_kind(a.prefs.sources, held) is .None })
+    if !a.prefs.automatic || excluded || (!linux && !permitted()) {
         a.call.gate = Gate {}
         call_ended(mut a)?
         return
     }
-    let .Some(uses) = scan(a.prefs.sources) else { return }
+    let .Some(uses) = scan(a.prefs.sources) else {
+        if linux && held.is_empty() { a.call.gate = Gate {} }
+        return
+    }
     let use = find_call(mut a, uses, now)
     match observe(mut a.call.gate, use, now, a.live) {
         .Wait => {}

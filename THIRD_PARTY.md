@@ -5,7 +5,7 @@
 | Компонент | Для чего | Лицензия |
 | --- | --- | --- |
 | [TinyASR и TinyLID](https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84#license), включая модель TinyLID | Движок распознавания речи и определение языка | Apache-2.0, файл `TinyASR-LICENSE` |
-| [tinyasr-server](https://github.com/alesha-pro/tinyasr-server/blob/2e45ef69587fa4644ea64aba48ce5c7b118be7d7/patches/tinyasr-engine-v2.patch) | На Mac в `src/kernels.rs` TinyASR внесено исправление индекса ARM i8mm | Apache-2.0, Copyright 2026 alesha-pro, файл `Apache-2.0-LICENSE` |
+| [tinyasr-server](https://github.com/alesha-pro/tinyasr-server/blob/2e45ef69587fa4644ea64aba48ce5c7b118be7d7/patches/tinyasr-engine-v2.patch) | На Mac и Linux ARM64 в `src/kernels.rs` TinyASR внесено исправление индекса ARM i8mm | Apache-2.0, Copyright 2026 alesha-pro, файл `Apache-2.0-LICENSE` |
 | [TinyASR-RU-IT v2 от alesha-pro](https://huggingface.co/alesha-pro/TinyASR-RU-IT/tree/f485418f3326d2b9c07fa233f4f529b9678b3b40), дообученная версия [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) | Веса INT4 для русского, английского и украинского языков из `en-ru-uk.tzf.gz` | [Apache-2.0](https://huggingface.co/alesha-pro/TinyASR-RU-IT/blob/f485418f3326d2b9c07fa233f4f529b9678b3b40/LICENSE), файл `TinyASR-RU-IT-LICENSE` |
 | [Silero VAD](https://github.com/snakers4/silero-vad) | Поиск речи в записи | MIT |
 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | Поиск речевых фрагментов и разделение голосов | Apache-2.0 |
@@ -19,6 +19,8 @@
 | [Blood](https://github.com/anomalyco/blood) | Язык и стандартная библиотека | MIT |
 
 [FFmpeg](https://ffmpeg.org) устанавливается отдельно и запускается как внешняя программа. У сборок из Homebrew и Scoop лицензия GPL-3.0-or-later.
+
+В Linux Tape динамически подключает системные GTK 3, GLib/GIO, Cairo, libpulse, libsecret, GStreamer, библиотеки Evolution Data Server, libical-glib и JSON-GLib. Для синтетических примеров сборка вызывает eSpeak NG. Эти программы и системные библиотеки устанавливаются из дистрибутива Linux отдельно от пакета Tape.
 
 Структура стандартного промпта для итогов переведена из [Amanu](https://github.com/gsamat/amanu). Лицензия MIT, © 2026 Andrew Jones, © 2026 Samat Galimov.
 

@@ -274,19 +274,41 @@ priv fn profiles_page(mut a: App) needs { Desktop, std.sys.Fs } {
     text_at(238, 452, 500, tr(en, "Профили хранятся на этом устройстве без шифрования.", "Profiles are stored unencrypted on this device."), 1)
 }
 
-priv fn calendar_events(start: i64) -> Option<Vec<Event>> needs { Desktop } {
+priv fn read_events(start: i64) -> Option<Vec<Event>> needs { Calendar } {
     let data = Vec.filled<u8>(1048576,0)
-    let n = Desktop.events(start, mut data.items.slice_mut(0,1048576))
+    let n = Calendar.events(start, mut data.items.slice_mut(0,1048576))
+    if n == 0 || n > data.len() { return .None }
     let body = std.text.from_utf8_slice(data.view_of()[..n]) ?? ""
     (try std.json.decode<Vec<Event>>(body)).ok()
 }
 
-priv fn find_events(mut a: App) needs { Desktop, std.sys.Fs } fails { std.sys.IoError } {
+// A Linux service being installed grants no permission to open calendars.
+priv fn calendar_access(a: App) -> bool needs { Desktop } {
+    if a.demo || std.os.target() is .Windows { return false }
+    if std.os.target() is .Linux && (!a.prefs.linux_rules || !a.prefs.calendar_match) { return false }
+    Desktop.permission(3, false) == 1
+}
+
+priv fn calendar_events(mut a: App, start: i64) -> Option<Vec<Event>> needs { Machine } {
+    if !(std.os.target() is .Linux) { return read_events(start) }
+    Desktop.set(102, tr(a.prefs.ai.english, "Ищем встречи в календаре…", "Looking up calendar events…"), false)
+    scope {
+        let task = fork { read_events(start) }
+        while !std.tasks.Task.is_finished(task) { pump(mut a) }
+        std.tasks.Task.join_ok(move task)
+    }
+}
+
+priv fn find_events(mut a: App) needs { Machine } fails { std.sys.IoError } {
     let en = a.prefs.ai.english
     let m = tape.library.read(a.dir)?
     if a.demo || m.source != "capture" { a.hint = tr(en, "Календарь доступен только для записи встречи.", "Calendar matching requires a recorded meeting."); return }
-    if Desktop.permission(3, false) != 1 { a.hint = tr(en, "Запросите разрешение в разделе «Приватность».", "Request permission under Privacy."); return }
-    let .Some(events) = calendar_events(m.start_unix) else { a.hint = tr(en, "Не удалось получить события.", "Couldn’t retrieve events."); return }
+    if !calendar_access(a) {
+        a.hint = if std.os.target() is .Linux { tr(en, "Включите поиск событий в разделе «Приватность» и проверьте календарь.", "Enable calendar lookup under Privacy and check availability.") }
+            else { tr(en, "Запросите разрешение в разделе «Приватность».", "Request permission under Privacy.") }
+        return
+    }
+    let .Some(events) = calendar_events(mut a, m.start_unix) else { a.hint = tr(en, "Не удалось получить события.", "Couldn’t retrieve events."); return }
     a.events = overlaps(events, m.start_unix, a.origin)
     a.offset = 0
     a.hint = if a.events.is_empty() { tr(en, "Нет событий на это время.", "No events at this time.") } else if a.events.len() == 1 { tr(en, "Проверьте предложенное событие и нажмите на него для привязки.", "Review the suggested event and click it to link.") } else { tr(en, "Выберите событие или укажите, что встречи нет в календаре.", "Choose an event or indicate there’s no calendar entry.") }

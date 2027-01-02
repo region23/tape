@@ -49,7 +49,7 @@ priv fn read_permissions(mut a: App, force: bool) -> bool needs { Desktop } {
     if a.demo { return false }
     let changed = false
     for kind in [1i32, 2, 3, 5] {
-        if std.os.target() is .Windows && kind > 2 { break }
+        if (std.os.target() is .Windows && kind > 2) || (std.os.target() is .Linux && kind > 3) { break }
         if update_permission(mut a, kind, Desktop.permission_view(kind, force)) { changed = true }
     }
     changed
@@ -57,7 +57,7 @@ priv fn read_permissions(mut a: App, force: bool) -> bool needs { Desktop } {
 
 priv fn request_permission(mut a: App, kind: i32) needs { Desktop } {
     let en = a.prefs.ai.english
-    if a.demo || !can_request(kind, a.permission_status[kind.to_u64()]) { return }
+    if a.demo || std.os.target() is .Linux || !can_request(kind, a.permission_status[kind.to_u64()]) { return }
     let status = Desktop.permission(kind, true)
     if std.os.target() is .Windows {
         let _ = read_permissions(mut a, true)
@@ -79,6 +79,6 @@ priv fn awaited(mut a: App) -> bool needs { Desktop } {
 }
 
 priv fn privacy_tick(mut a: App) needs { Desktop } {
-    if a.demo || a.page != 23 || std.os.target() is .Windows || !Desktop.visible(1) { return }
+    if a.demo || a.page != 23 || !(std.os.target() is .MacOs) || !Desktop.visible(1) { return }
     if read_permissions(mut a, false) { privacy_page(a) }
 }

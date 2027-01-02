@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Tape
+Comment=Record and transcribe meetings locally
+Comment[ru]=Запись и расшифровка встреч на этом компьютере
+Exec=/usr/lib/tape-recorder/Tape
+Icon=local.tape.recorder
+Terminal=false
+Categories=AudioVideo;Audio;Recorder;

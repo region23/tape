@@ -130,7 +130,7 @@ test "the speakers list follows confirmed meeting captions independently of summ
 
 @target(os: "macos")
 test "speaker pages use the latest meeting with each spelling and keep profiles separate" {
-    provide { Desktop, std.sys.Host, std.tasks.PoolTasks } {
+    provide { Desktop, Calendar, std.sys.Host, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("tape-roster-pages")?
         defer std.r#test.TempDir.close_quiet(move t)
         let root = t.join("meetings")?

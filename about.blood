@@ -9,8 +9,9 @@ priv const LATEST: str = "https://api.github.com/repos/region23/tape/releases/la
 priv const DAY: u64 = 86_400_000_000_000
 
 // The display and clipboard share fixed commands. Never paste data from GitHub.
-priv fn update_command(windows: bool) -> str {
-    if windows { "scoop update\r\nscoop update tape" }
+priv fn update_command(os: std.os.Os) -> str {
+    if os is .Linux { "sudo apt update && sudo apt install tape-recorder" }
+    else if os is .Windows { "scoop update\r\nscoop update tape" }
     else { "brew update && brew upgrade --cask tape" }
 }
 
@@ -25,7 +26,7 @@ priv fn copy_icon(en: bool, copied: bool) needs { Desktop } {
 
 priv fn copy_update(mut a: App) needs { Desktop, std.sys.Clock } {
     let en = a.prefs.ai.english
-    let copied = Desktop.copy_text(update_command(std.os.target() is .Windows), a.demo)
+    let copied = Desktop.copy_text(update_command(std.os.target()), a.demo)
     a.copied_until = if copied { std.sys.Clock.now() + 2_000_000_000 } else { 0 }
     copy_icon(en, copied)
     a.hint = if copied { "" } else { tr(en, "Не удалось скопировать. Выделите текст и скопируйте вручную.", "Couldn’t copy. Select the text and copy it manually.") }
@@ -48,14 +49,15 @@ priv fn about_page(a: App) needs { Desktop } {
     text_at(238, 167, 312, tr(en, "Обновления", "Updates"), 2)
     if a.update.is_empty() {
         button(91, 562, 172, 176, tr(en, "Проверить сейчас", "Check now"))
-        text_at(238, 190, 312, if windows { tr(en, "Обновить через Scoop в PowerShell", "Update with Scoop in PowerShell") }
+        text_at(238, 190, 312, if std.os.target() is .Linux { tr(en, "Обновить через APT в терминале", "Update with APT in Terminal") }
+            else if windows { tr(en, "Обновить через Scoop в PowerShell", "Update with Scoop in PowerShell") }
             else { tr(en, "Обновить через Homebrew в Терминале", "Update with Homebrew in Terminal") }, 1)
     } else {
         button(93, 562, 172, 176, tr(en, "Что нового…", "What's new…"), 6)
         text_at(238, 190, 312, tr(en, "Доступна версия ${a.update}", "Version ${a.update} available"))
     }
     let height: i32 = if windows { 50 } else { 40 }
-    Desktop.control(32, 193, 238, 216, 500, height, tr(en, "Команда обновления Tape", "Tape update command"), update_command(windows))
+    Desktop.control(32, 193, 238, 216, 500, height, tr(en, "Команда обновления Tape", "Tape update command"), update_command(std.os.target()))
     button(194, 698, 216 + (height-32)/2, 32, copy_caption(en), 33, "doc.on.doc")
     let y = 230 + height
     text_at(238, y+2, 433, tr(en, "Сообщать о новых версиях", "Notify me about updates"))

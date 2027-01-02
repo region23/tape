@@ -54,7 +54,7 @@ test "fixtures loop independently and maintain offsets" {
     }
 }
 
-@target(os: "macos")
+@target(os: "macos", os: "linux")
 test "crash recovery ignores torn frames and verifies a real VBR MP3 and import" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("tape-codec")?
@@ -209,7 +209,7 @@ test "one name revision preserves edits, quoted names and stable IDs across repe
     }
 }
 
-@target(os: "macos")
+@target(os: "macos", os: "linux")
 test "cleanup requires good results and restores separate tracks from a verified archive" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("tape-cleanup")?
@@ -260,7 +260,7 @@ test "cleanup requires good results and restores separate tracks from a verified
     }
 }
 
-@target(os: "macos")
+@target(os: "macos", os: "linux")
 test "a copied meeting folder is adopted as a whole, a replaced track is not" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("tape-copy")?
@@ -290,7 +290,7 @@ test "a copied meeting folder is adopted as a whole, a replaced track is not" {
     }
 }
 
-@target(os: "macos")
+@target(os: "macos", os: "linux")
 test "cleanup refuses a replaced file or archive before touching any tracks" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("tape-replace")?
@@ -324,7 +324,7 @@ test "cleanup refuses a replaced file or archive before touching any tracks" {
     }
 }
 
-@target(os: "macos")
+@target(os: "macos", os: "linux")
 test "renaming keeps the archive paired, uses start time and skips occupied siblings" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("tape-rename")?

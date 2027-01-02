@@ -27,9 +27,13 @@ test "Calendar candidates must overlap actual start, possible ties preserved" {
 
 test "the MTS Link preset covers its meeting pages only" {
     let all = presets()
+    if std.os.target() is .Linux {
+        for src in all { assert src.app && !src.identity.is_empty() }
+        return
+    }
     for s in mut all {
         if s.identity != MTS_LINK { continue }
-        assert s.enabled != (std.os.target() is .Windows)
+        assert s.enabled == (std.os.target() is .MacOs)
         assert matches(s, false, "https://my.mts-link.ru/j/123/456")
         assert !matches(s, false, "https://my.mts-link.ru.evil/j/123/456")
         assert !matches(s, false, "https://mts-link.ru/j/123")

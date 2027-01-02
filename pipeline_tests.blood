@@ -51,9 +51,13 @@ test "a damaged settings file is set aside and never blocks the launch" {
         std.sys.write_text(path, std.json.encode(Settings { root: "/mine" }))?
         let old = load_settings(path, "/default", mut damaged)?
         assert old.root == "/mine" && damaged.is_empty()
+        if std.os.target() is .Linux {
+            assert old.linux_rules && old.sources.len() == linux_presets().len()
+            return
+        }
         // Settings from 0.1.0 receive the new presets once.
         assert old.sources.len() == presets().len() - 2 && old.sources[0].identity == MTS_LINK
-        let mac = !(std.os.target() is .Windows)
+        let mac = std.os.target() is .MacOs
         for src in old.sources { assert src.enabled == mac }
         // 0.1.1 already offered the MTS Link site.
         old.sources = []
@@ -98,7 +102,7 @@ test "only interrupted captures resume, oldest first, and never one being writte
 
 @target(os: "macos")
 test "a failure in the middle of a recording seals and queues the captured part" {
-    provide { Desktop, std.sys.Host, std.tasks.PoolTasks } {
+    provide { Desktop, Calendar, std.sys.Host, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("tape-interrupted")?
         defer std.r#test.TempDir.close_quiet(move t)
         let dir = tape.library.begin(t.path(), "")?
@@ -116,7 +120,7 @@ test "a failure in the middle of a recording seals and queues the captured part"
 
 @target(os: "macos")
 test "a deleted meeting folder is forgotten" {
-    provide { Desktop, std.sys.Host, std.tasks.PoolTasks } {
+    provide { Desktop, Calendar, std.sys.Host, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("tape-gone")?
         defer std.r#test.TempDir.close_quiet(move t)
         assert Desktop.start() == 1

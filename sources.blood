@@ -12,7 +12,8 @@ priv struct Source {
 // Known applications are found without this list. It names meeting sites, adds
 // other applications and switches off what should not be offered.
 priv fn presets() -> Vec<Source> {
-    let mac = !(std.os.target() is .Windows)
+    if std.os.target() is .Linux { return linux_presets() }
+    let mac = std.os.target() is .MacOs
     let list: Vec<Source> = [
         Source { label: "Телемост", identity: "https://telemost.yandex.ru", enabled: mac }
         Source { label: "eXpress", app: true, identity: if mac { EXPRESS } else { "" }, enabled: mac }
@@ -92,6 +93,8 @@ priv struct Use {
     kind: Kind = .Chat
     mic: bool = false
     sound: bool = false
+    // Linux retains an individual playback stream through a microphone mute.
+    exact_stream: bool = false
     page: Page = .Unknown
     site: Option<Source> = .None
 }
@@ -147,7 +150,7 @@ priv fn notice(mut g: Gate, use: Option<Use>, now: u64) -> Decision {
 priv fn follow(mut g: Gate, use: Option<Use>, now: u64, recording: bool) -> Decision {
     let u = use ?? Use { bundle: g.session.clone() }
     let left = u.page == .Closed
-    let alive = !left && (u.mic || (u.sound && (recording || !g.spoken)) || (!recording && u.page == .Open))
+    let alive = !left && (u.mic || (u.sound && (u.exact_stream || recording || !g.spoken)) || (!recording && u.page == .Open))
     if alive { g.seen = now; return .Wait }
     let grace: u64 = if left { 5000 } else if recording { 15000 } else { 60000 }
     if now < g.seen + grace { return .Wait }

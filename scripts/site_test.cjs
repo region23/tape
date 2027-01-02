@@ -9,6 +9,13 @@ const root = path.join(__dirname, "../site");
 const url = "https://tape.test/preview/";
 const sitemap = fs.readFileSync(path.join(root, "sitemap.xml"), "utf8");
 const errors = new Set();
+const installers = {
+  mac: "brew install --cask region23/tap/tape",
+  windows: "scoop bucket add region23 https://github.com/region23/scoop-bucket\nscoop install region23/tape",
+  linux: "wget -qO tape.sources https://tape.makeitbeta.ru/tape.sources &&\n" +
+    "sudo install -m 644 tape.sources /etc/apt/sources.list.d/ &&\n" +
+    "sudo apt update && sudo apt install tape-recorder"
+};
 async function open(browser, locale, options = {}) {
   const page = await browser.newPage({ locale, ...options });
   page.setDefaultTimeout(5000);
@@ -37,6 +44,25 @@ async function checkLanguage(page, lang, mode) {
 }
 
 async function run(browser) {
+  for (const [platform, userAgent, expected] of [
+    ["Win32", "Windows", "windows"], ["MacIntel", "Macintosh", "mac"],
+    ["Linux x86_64", "Linux", "linux"], ["Linux aarch64", "Linux Android", "mac"]
+  ]) {
+    const page = await open(browser, "ru-RU", { userAgent });
+    await page.addInitScript(platform => {
+      Object.defineProperty(navigator, "userAgentData", {value: undefined});
+      Object.defineProperty(navigator, "platform", {value: platform});
+    }, platform);
+    await page.goto(url);
+    assert.equal(await page.getAttribute("[data-os][aria-pressed=true]", "data-os"), expected);
+    if (expected === "linux") {
+      await page.evaluate(() => { navigator.clipboard.writeText = () => Promise.reject(); });
+      await page.click(".copy");
+      assert.equal(await page.textContent(".copy"), "Нажмите Ctrl+C");
+      assert.equal(await page.evaluate(() => getSelection().toString()), installers.linux);
+    }
+    await page.close();
+  }
   for (const [locale, lang, other] of [["ru-RU", "ru", "en"], ["en-GB", "en", "ru"]]) {
     const page = await open(browser, locale, { colorScheme: lang === "en" ? "dark" : "light" });
     await page.goto(url + "?utm_source=test#install", {waitUntil: "commit"});
@@ -59,16 +85,19 @@ async function run(browser) {
     await checkLanguage(page, lang, "auto");
     for (const width of [320, 375, 780, 781, 860, 1280]) {
       await page.setViewportSize({width, height: 900});
-      for (const os of ["mac", "windows"]) {
+      for (const os of Object.keys(installers)) {
         await page.click(`[data-os="${os}"]`);
         const bounds = await page.evaluate(() => document.documentElement.scrollWidth);
         assert.equal(bounds, width, `${lang} ${os} ${width}px, content ${bounds}px`);
       }
     }
-    await page.click(".copy");
-    assert.equal(await page.textContent(".copy"), lang === "ru" ? "Готово" : "Copied");
-    assert.equal(await page.evaluate(() => window.copied),
-      "scoop bucket add region23 https://github.com/region23/scoop-bucket\nscoop install region23/tape");
+    for (const [os, commands] of Object.entries(installers)) {
+      await page.click(`[data-os="${os}"]`);
+      assert.equal(await page.isVisible(".updates"), os !== "linux");
+      await page.click(".copy");
+      assert.equal(await page.textContent(".copy"), lang === "ru" ? "Готово" : "Copied");
+      assert.equal(await page.evaluate(() => window.copied), commands);
+    }
     await page.evaluate(() => { for (const img of document.images) img.loading = "eager"; });
     await page.waitForFunction(() => Array.from(document.images).every(img => img.complete));
     if (process.argv[2]) {
@@ -127,7 +156,7 @@ async function run(browser) {
   for (const lang of ["en", "ru"]) {
     await plain.click(`noscript a[lang="${lang}"]`);
     await plain.locator(`html[lang="${lang}"] h1`).waitFor();
-    assert.equal(await plain.locator("#install code:visible").count(), 2);
+    assert.equal(await plain.locator("#install code:visible").count(), 3);
     await plain.click(".guide-link");
     await plain.locator(`html[lang="${lang}"] article`).waitFor();
     await plain.click(".language a[data-local]");

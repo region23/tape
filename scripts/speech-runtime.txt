@@ -21,3 +21,9 @@ windows tape-nemotron.exe
 windows onnxruntime.dll
 windows onnxruntime_providers_shared.dll
 windows sherpa-onnx-c-api.dll
+linux tape-asr
+linux tape-speakers
+linux tape-redim
+linux tape-nemotron
+linux libonnxruntime.so
+linux libsherpa-onnx-c-api.so

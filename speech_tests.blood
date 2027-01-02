@@ -252,6 +252,10 @@ test "mixed sentence comparison keeps a short uncertain insertion in Russian" {
 }
 
 test "packaged speech is resolved from the executable" {
+    if std.os.target() is .Linux {
+        assert bundle_runtime("/opt/Tape Test/Tape") == .Some("/opt/Tape Test/.speech")
+        return
+    }
     if std.os.target() is .Windows {
         assert bundle_runtime(r"C:\Tape\Tape.exe") == .Some(r"C:\Tape\.speech")
         return

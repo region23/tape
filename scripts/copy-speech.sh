@@ -11,6 +11,11 @@ case "$1" in
         src=build/windows-ml
         dst=build/windows/.speech
         ;;
+    linux)
+        src=build/linux-ml
+        dst=build/linux/.speech
+        if [ "${2:-}" != --check ]; then dst=${2:-"$dst"}; fi
+        ;;
     *) exit 2 ;;
 esac
 files=$(awk -v os="$1" '$1 == "all" || $1 == os {print $2}' scripts/speech-runtime.txt)

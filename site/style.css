@@ -28,13 +28,15 @@ p { margin:0 0 16px } .soft { color:var(--soft) }
 #install { max-width:540px; margin-top:28px }
 #install code { display:block; background:var(--ink); color:var(--bg); border-radius:12px; padding:16px 18px; font:15px/1.6 ui-monospace,Menlo,Consolas,monospace }
 #install code > span { display:block; padding-left:1.2em; text-indent:-1.2em; overflow-wrap:anywhere } #install .url { display:inline-block; text-indent:0 }
+#install [data-for="linux"] code > span + span { margin-top:.4em }
+#install [data-for="linux"] code { font-size:12.5px; padding-inline:12px }
 #install .small { margin:12px 0 20px }
-.bar { display:flex; justify-content:space-between; align-items:center; background:var(--ink); color:var(--bg); border-radius:12px 12px 0 0; padding:8px 8px 0 }
+.bar { display:flex; flex-wrap:wrap; gap:4px; justify-content:space-between; align-items:center; background:var(--ink); color:var(--bg); border-radius:12px 12px 0 0; padding:8px 8px 0 }
 .bar[hidden] { display:none } #install .bar:not([hidden]) ~ div code { border-radius:0 0 12px 12px }
 .bar button { border:0; border-radius:8px; background:none; color:inherit; font:600 15px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; padding:11px 14px; cursor:pointer }
 .bar [data-os] { opacity:.65 } .bar [data-os]:hover { opacity:1 }
 .bar [aria-pressed=true] { opacity:1; background:color-mix(in srgb,var(--bg) 18%,transparent) }
-.bar .copy { background:var(--red); color:#fff }
+.bar .copy { background:var(--red); color:#fff; margin-left:auto }
 .language select:focus-visible, .bar button:focus-visible, a:focus-visible { outline:3px solid var(--link); outline-offset:2px }
 .hero .small { font-size:15px; max-width:none }
 section { padding:56px 0; border-top:1px solid var(--line) }
@@ -54,5 +56,5 @@ footer { padding-top:28px; padding-bottom:56px; border-top:1px solid var(--line)
 .guide article { overflow-wrap:anywhere }
 .guide p code { white-space:nowrap }
 @media (max-width:780px) { .split { grid-template-columns:1fr; gap:36px } .hero { grid-template:"title" "show" "about" / 1fr; gap:20px; padding:10px 0 48px } .show { padding:0 } .stage { max-width:340px; margin:auto } .split .shot { max-width:352px } section { padding:44px 0 } #install code { font-size:13.5px } }
-@media (max-width:440px) { .bar { flex-wrap:wrap; gap:4px } .bar button { padding:11px 9px; font-size:14px } .language select { min-height:44px } }
+@media (max-width:440px) { .bar button { padding:11px 9px; font-size:14px } .language select { min-height:44px } }
 @media (max-width:360px) { main, footer { padding-inline:16px } .bar button { padding-inline:7px } }

@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>How to turn a recording into a Markdown transcript — Tape</title>
-<meta name="description" content="Transcribe audio or video locally with Tape 0.1.7 on Mac or Windows. Check speaker names and timestamps, then open the Markdown file. No bot or account required.">
+<meta name="description" content="Transcribe audio or video locally with Tape 0.2.1 on Mac, Windows or Linux. Check speaker names and timestamps, then open the Markdown file. No bot or account required.">
 <meta property="og:title" content="How to turn a recording into a Markdown transcript — Tape">
-<meta property="og:description" content="Transcribe audio or video locally with Tape 0.1.7 on Mac or Windows. Check speaker names and timestamps, then open the Markdown file. No bot or account required.">
+<meta property="og:description" content="Transcribe audio or video locally with Tape 0.2.1 on Mac, Windows or Linux. Check speaker names and timestamps, then open the Markdown file. No bot or account required.">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Tape">
 <meta property="og:locale" content="en_US">
@@ -41,15 +41,15 @@
   <article>
     <h1>How to turn a recording into a Markdown transcript</h1>
     <p>Have an interview on your phone or an MP4 of a call? Tape can turn the file into a searchable transcript on your computer. You don’t need a bot, an account, or a subscription.</p>
-    <p><a data-local href="../index.html#install">Install Tape</a> on an Apple silicon Mac with macOS 26 or later, or a Windows 11 x64 PC. Start with a short recording you have permission to process. This guide uses Tape 0.1.7.</p>
+    <p><a data-local href="../index.html#install">Install Tape</a> on an Apple silicon Mac with macOS 26 or later, Windows 11 x64 or Ubuntu 24.04 (x86-64 or ARM64). Start with a short recording you have permission to process. This guide uses Tape 0.2.1.</p>
     <h2>1. Check the speech language</h2>
-    <p>Click the cassette in the menu bar or system tray and open <strong>Settings… → AI &amp; speech</strong>. Under <strong>Speech recognition</strong>, choose <strong>Auto · Russian, English, Ukrainian</strong>. If the entire recording is in one language, you can select it manually.</p>
+    <p>Open the Tape menu. On Linux desktops without a system tray, it appears in a separate window. Go to <strong>Settings… → AI &amp; speech</strong>. Under <strong>Speech recognition</strong>, choose <strong>Auto · Russian, English, Ukrainian</strong>. If the entire recording is in one language, you can select it manually.</p>
     <p>In Auto mode, Tape splits speech at pauses. TinyLID detects the language of each segment and TinyASR transcribes it once. Both run on your computer. Check very short replies and phrases where someone switches languages mid-sentence against the audio. Auto can pick the wrong language in those cases.</p>
     <p>New installations use Auto. If you used the old two-pass setting, updating Tape switches it to Auto. Tape keeps any language you selected manually.</p>
     <p>For local transcription only, leave the <strong>Model</strong> field under <strong>Meeting summary model</strong> empty and click <strong>Save</strong>.</p>
     <p class="soft">If you’ve already authorized a remote model, check this setting before importing. When you connect an external service for summaries, Tape asks for permission to send your instructions and transcripts, including names and timestamps, for future meetings. Audio stays on your computer.</p>
     <h2>2. Import your file</h2>
-    <p>Click the cassette again, choose <strong>Import…</strong> and select a local file such as an MP3, M4A, WAV or MP4. Tape transcribes the first audio track in a video.</p>
+    <p>In the Tape menu, choose <strong>Import…</strong> and select a local file such as an MP3, M4A, WAV or MP4. Tape transcribes the first audio track in a video.</p>
     <figure>
       <img class="shot" src="menu.png" width="626" height="588" alt="Tape menu with Import to the right of Record">
       <figcaption>Import and All meetings in the Tape menu</figcaption>
@@ -62,7 +62,7 @@
     <p>Play the recording at 1 minute 12 seconds. Check who promised what and whether they said “on Friday” or “by Friday.” Correct the text in your editor.</p>
     <p>By default, the meeting folder under <code>Documents/Tape</code> contains the MP3 and <code>transcript.md</code>. Confirming new names saves a separate version such as <code>transcript-2.md</code>.</p>
     <p>If you later connect a model for summaries, choose the output language separately under <strong>AI &amp; speech → Summary prompt… → Summary language</strong>. You can keep a Russian transcript and get the notes in English.</p>
-    <a class="guide-link" data-local href="../index.html#install">Get Tape for Mac or Windows <span aria-hidden="true">→</span></a>
+    <a class="guide-link" data-local href="../index.html#install">Get Tape for Mac, Windows or Linux <span aria-hidden="true">→</span></a>
   </article>
 </main>
 </body>

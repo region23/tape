@@ -1,16 +1,17 @@
 #!/bin/sh
 # Build the offline Sortformer subset of speech.cpp, including ggml. No
 # model catalog, speech CLI, network code, GPU redistributables or Python.
-# Usage: scripts/nemotron.sh macos|windows [output-directory]
+# Usage: scripts/nemotron.sh macos|windows|linux [output-directory]
 set -eu
 project=$(cd "$(dirname "$0")/.." && pwd)
 cache=$project/build/nemotron-cache
-case ${1:-} in
-    macos) out=${2:-"$project/build/nemotron"}; exe=tape-nemotron ;;
-    windows) out=${2:-"$project/build/nemotron-windows"}; exe=tape-nemotron.exe ;;
-    *) echo "Usage: $0 macos|windows [out]" >&2; exit 2 ;;
+platform=${1:-}
+case "$platform:$(uname -sm)" in
+    'macos:Darwin arm64') out=${2:-"$project/build/nemotron"}; exe=tape-nemotron ;;
+    'windows:Darwin arm64') out=${2:-"$project/build/nemotron-windows"}; exe=tape-nemotron.exe ;;
+    'linux:Linux aarch64'|'linux:Linux x86_64') out=${2:-"$project/build/nemotron-linux"}; exe=tape-nemotron ;;
+    *) echo "Unsupported build host or target: $0 macos|windows|linux [out]" >&2; exit 2 ;;
 esac
-[ "$(uname -sm)" = "Darwin arm64" ] || { echo "Requires macOS arm64" >&2; exit 1; }
 mkdir -p "$cache" "$out"
 out=$(cd "$out" && pwd)
 work=$(mktemp -d "$cache/work.XXXXXXXX")
@@ -34,6 +35,7 @@ fetch() {
 }
 cmake=${CMAKE:-cmake}
 if ! command -v "$cmake" >/dev/null; then
+    [ "$platform" != linux ] || { echo 'Install CMake 3.20 or newer.' >&2; exit 1; }
     # Kitware's CLI stays in this temporary workspace.
     fetch cmake-4.5.2-macos-universal.tar.gz 55d0cc30ab949dfa074a84cce5b90b45554ed035e032cd6470bc8dae09e86778 \
         https://github.com/Kitware/CMake/releases/download/v4.5.2/cmake-4.5.2-macos-universal.tar.gz
@@ -49,7 +51,9 @@ fetch "ggml-$ggml.tar.gz" a3f6c98374cc0a2ccb006998fb07e1ad905d955f860c7355d897c4
     "https://codeload.github.com/nyosegawa/ggml/tar.gz/$ggml"
 fetch LICENSE.OpenMDW-1.1 2ab44b68365473c112f5092211a38f231cb23e50de68b75a13369adbd76a74df \
     "$hf/LICENSE.OpenMDW-1.1"
-fetch "$model" 336df6350dce2ea5ff06aa6e2b249d331a859ced13305fbb45c44bdb3c0abe20 "$hf/$model"
+if [ "$platform" != linux ]; then
+    fetch "$model" 336df6350dce2ea5ff06aa6e2b249d331a859ced13305fbb45c44bdb3c0abe20 "$hf/$model"
+fi
 
 src=$work/speech.cpp-0.20.3
 tar -xzf "$cache/speech-0.20.3.tar.gz" -C "$work"
@@ -70,12 +74,16 @@ target_compile_options(tape-nemotron PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(tape-nemotron PRIVATE speech-static)
 if(WIN32)
     target_link_options(tape-nemotron PRIVATE -static -mwindows -municode -Wl,--gc-sections -s)
-else()
+elseif(APPLE)
     target_link_options(tape-nemotron PRIVATE -Wl,-dead_strip)
+else()
+    target_link_options(tape-nemotron PRIVATE -Wl,--gc-sections -s)
 endif()
 CMAKE
 if [ "$1" = macos ]; then
     set -- -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON
+elif [ "$1" = linux ]; then
+    set -- -DGGML_METAL=OFF -DGGML_ACCELERATE=OFF -DGGML_BLAS=OFF
 else
     cc=${CC_WINDOWS:-"$project/build/windows-probe/llvm/bin/x86_64-w64-mingw32-clang"}
     if [ ! -x "$cc" ]; then cc=$(command -v x86_64-w64-mingw32-clang); fi
@@ -93,7 +101,7 @@ fi
 cp "$src/LICENSE" "$out/speech-LICENSE"
 cp "$src/ggml/LICENSE" "$out/ggml-LICENSE"
 cp "$cache/LICENSE.OpenMDW-1.1" "$out/Nemotron-LICENSE"
-cp "$cache/$model" "$out/nemotron-q8.gguf"
+if [ "$platform" != linux ]; then cp "$cache/$model" "$out/nemotron-q8.gguf"; fi
 cp "$work/build/$exe" "$out/$exe"
 cat > "$out/Nemotron-NOTICE" <<EOF
 NVIDIA Nemotron 3 Diarization, 99M. https://huggingface.co/nvidia/Nemotron-3-Diarization

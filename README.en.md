@@ -2,7 +2,7 @@
 
 # Tape
 
-Tape records calls and transcribes them on your Mac or Windows PC. After a call, listen to short clips to check who said what. You can connect a language model to turn the transcript into meeting notes. No Tape account is required.
+Tape records calls and transcribes them on macOS, Windows and [Linux](docs/linux.md) (experimental). After a call, listen to short clips to check who said what. You can connect a language model to turn the transcript into meeting notes. No Tape account is required.
 
 [Русский](README.md) · [Website](https://tape.makeitbeta.ru/en/) · [Releases](https://github.com/region23/tape/releases) · [Language settings](#language-settings)
 
@@ -23,14 +23,24 @@ scoop bucket add region23 https://github.com/region23/scoop-bucket
 scoop install region23/tape
 ```
 
+On **Ubuntu 24.04** (x86-64 or ARM64), add the [signed Tape APT repository](https://github.com/region23/apt) and install Tape. The source file includes its public signing key.
+
+```sh
+wget -qO tape.sources https://tape.makeitbeta.ru/tape.sources &&
+sudo install -m 644 tape.sources /etc/apt/sources.list.d/ &&
+sudo apt update && sudo apt install tape-recorder
+```
+
 **A fresh installation of Tape needs an internet connection on first launch.** Tape automatically downloads six core files from [Tape Models](https://github.com/region23/tape-models/releases/tag/models-2), about 76 MiB in total. In **Settings → Models**, one progress bar tracks the entire pack. Once it shows **Installed**, you can transcribe meetings offline. Upgrading from 0.2.0 reuses verified files.
 
-To update Tape, open **Settings → About → Updates**. Click the copy icon at the right end of the command field and quit Tape from the cassette menu. Paste the command into your terminal. On macOS, run `brew update && brew upgrade --cask tape`. On Windows, run `scoop update` followed by `scoop update tape` in PowerShell.
+On Ubuntu, Tape updates with your other APT packages. To update it separately, quit Tape and run `sudo apt update && sudo apt install tape-recorder`. [Manual installation and Linux build instructions](docs/linux.md).
+
+To update Tape on macOS and Windows, open **Settings → About → Updates**. Click the copy icon at the right end of the command field and quit Tape from the cassette menu. Paste the command into your terminal. On macOS, run `brew update && brew upgrade --cask tape`. On Windows, run `scoop update` followed by `scoop update tape` in PowerShell.
 
 ## Try it
 
-1. Click the cassette in the Mac menu bar or Windows notification area. To try Tape without recording a call, choose **Import…** and select a sample audio or video file you own. The [step-by-step guide](https://tape.makeitbeta.ru/en/transcribe/) walks you through an import.
-2. To record a call, check microphone and app audio access under **Settings → Privacy**. On Windows, select the calling app under **Recording**. Get everyone's consent, then choose **Record…**. On Mac, you can also turn on call detection so Tape asks before recording.
+1. Click the cassette in the Mac menu bar or Windows notification area. On Linux, open the Tape window. To try Tape without recording a call, choose **Import…** and select a sample audio or video file you own. The [step-by-step guide](https://tape.makeitbeta.ru/en/transcribe/) walks you through an import.
+2. To record a call, check microphone and app audio access under **Settings → Privacy**. On Windows, select the calling app under **Recording**. Get everyone's consent, then choose **Record…**. On Linux, choose the playing stream for your call and confirm. On Mac and Linux, you can turn on **Auto-record meetings** under **Recording**. Tape asks before each recording.
 3. After transcription, play a short clip for each speaker and enter their name. Check the names before generating a summary. You can skip this step or correct the names later.
 
 **Settings → Speakers** lists confirmed names from your meetings folder. Click a name to open the last meeting where you used it. Saving a voice profile for future suggestions is a separate step that requires the speaker’s explicit consent.
@@ -51,7 +61,7 @@ Tape lets you choose the interface, speech recognition and summary languages ind
 
 New installations use **Auto**. If you used the old two-pass setting, updating Tape switches it to **Auto**. If you selected Russian, English or Ukrainian manually, Tape keeps your choice.
 
-**Tape 0.2.1** for Mac and Windows uses [TinyASR-RU-IT v2 by alesha-pro](docs/speech.md) for all three languages. The model was fine-tuned for conversational Russian mixed with English technical terms. It runs on your computer without a separate server.
+**Tape 0.2.1** uses [TinyASR-RU-IT v2 by alesha-pro](docs/speech.md) for all three languages. The model was fine-tuned for conversational Russian mixed with English technical terms. It runs on your computer without a separate server.
 
 ## Optional summaries
 
@@ -61,11 +71,12 @@ If you choose a remote server, Tape asks for permission to send it your prompt a
 
 ## Before recording
 
-- Tape captures audio from the entire selected app. For a browser, that includes every tab.
+- On macOS and Windows, Tape records the whole app, including every browser tab. On Linux, Tape captures one selected stream using PulseAudio or PipeWire with `pipewire-pulse`. That stream may include several tabs.
 - Muting your microphone in the call leaves Tape's microphone recording active. **Pause Tape** to stop recording both sides.
 - **Auto** can misidentify the language of very short replies or phrases where someone switches languages mid-sentence.
 - This is an early release tested mostly on synthetic speech. Verify names, technical terms and speaker assignments against the audio. Similar voices can be grouped together.
-- Automatic call detection and calendar integration are available on Mac only.
+- On Linux, browser calls need a stream marked as a call. If no prompt appears, select the stream manually. Turn on **Find calendar event after recording** under **Privacy** to match recorded meetings with selected Evolution Data Server calendars.
+- Windows does not yet support call detection or calendar matching.
 
 ## Development
 

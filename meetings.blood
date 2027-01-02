@@ -130,9 +130,9 @@ priv fn select_meeting(mut a: App, dir: str) needs { Desktop } {
 }
 
 // The calendar event is already chosen. Offer its people without a new search.
-priv fn invited(mut a: App, m: tape.library.Meeting) needs { Desktop } {
-    if a.demo || !a.people.is_empty() || m.calendar_event.is_empty() || Desktop.permission(3, false) != 1 { return }
-    for e in calendar_events(m.start_unix) ?? [] {
+priv fn invited(mut a: App, m: tape.library.Meeting) needs { Machine } {
+    if m.source != "capture" || !a.people.is_empty() || m.calendar_event.is_empty() || !calendar_access(a) { return }
+    for e in calendar_events(mut a, m.start_unix) ?? [] {
         if e.id == m.calendar_event && e.start - EARLY <= m.start_unix && m.start_unix < e.end { a.people = e.participants.clone() }
     }
 }

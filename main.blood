@@ -1,6 +1,6 @@
 namespace tape
 
-priv bundle Machine = { Files, Desktop, std.sys.Stdio, std.tasks.Tasks }
+priv bundle Machine = { Files, Desktop, Calendar, std.sys.Stdio, std.tasks.Tasks }
 
 priv fn set_phase(mut a: App, p: Phase, message: str) needs { Desktop, std.sys.Clock } {
     a.input_gap = false
@@ -61,7 +61,13 @@ priv fn voice_consent(prefs: Settings) -> str {
 // here: a jump to the settings looks as if the button does nothing.
 priv fn recording_target(mut a: App) -> Option<Use> needs { Machine } fails { std.sys.IoError } {
     let en = a.prefs.ai.english
-    if !(std.os.target() is .Windows) {
+    // Linux sink input IDs are short-lived. Never reuse a previous selection.
+    if std.os.target() is .Linux {
+        let stream = field(-3)
+        if stream.is_empty() { return .None }
+        return .Some(Use { bundle: stream })
+    }
+    if std.os.target() is .MacOs {
         // A refused call is still held there, and it may be the one wanted now.
         let held = a.call.gate.clone()
         a.call.gate = Gate {}
@@ -88,7 +94,7 @@ priv fn start_capture(mut a: App, live: bool, bundle: str = "", page: str = "") 
     if live {
         if a.demo { return }
         if !permitted() {
-            a.awaiting = true
+            a.awaiting = bundle.is_empty()
             a.hint = ""
             settings_page(mut a, 23)?
             return
@@ -100,11 +106,18 @@ priv fn start_capture(mut a: App, live: bool, bundle: str = "", page: str = "") 
             if target.site is .Some(s) { site = s.identity.clone() }
         }
         let consent = tr(en, "Будут слышны все звонки, вкладки и уведомления этого приложения. Закройте лишнее. Микрофон пишется, даже если он выключен в самом звонке. Подтвердите, что участники предупреждены и согласны.", "All calls, tabs and notifications in this app will be audible. Close anything private. Tape records your microphone even if muted in the call. Confirm everyone has been informed and agreed to recording.")
-        if !Desktop.confirm(tr(en, "Записать микрофон и весь звук приложения?", "Record the microphone and all audio from this app?"),
+        let linux = std.os.target() is .Linux
+        if linux {
+            consent = tr(en, "Поток может содержать звук нескольких вкладок. Микрофон по умолчанию пишется, даже если выключен в звонке. Подтвердите, что все участники согласны на запись.", "This stream may include several tabs. Tape records your default microphone even when muted in the call. Confirm everyone has agreed to recording.")
+        }
+        let title = if linux { tr(en, "Записать микрофон и выбранный поток?", "Record the microphone and selected stream?") }
+            else { tr(en, "Записать микрофон и весь звук приложения?", "Record the microphone and all audio from this app?") }
+        if !Desktop.confirm(title,
             "${app_name(bundle_id)}${if site.is_empty() { "" } else { " · $site" }}\n\n$consent${voice_consent(a.prefs)}", tr(en, "Согласен, записать", "I agree, record")) { return }
         if !bundle.is_empty() && !still_calling(a, bundle) { a.hint = tr(en, "Звонок завершён или изменился.", "The call ended or changed."); return }
         if Desktop.capture_start(bundle_id) != 1 {
-            failed(mut a, tr(en, "Запустите выбранное приложение и проверьте доступ к микрофону.", "Start the selected app and check microphone access."))
+            failed(mut a, if linux { tr(en, "Не удалось открыть микрофон или изолировать поток. Проверьте звук и выберите поток заново.", "Couldn’t open the microphone or isolate the stream. Check audio and select the stream again.") }
+                else { tr(en, "Запустите выбранное приложение и проверьте доступ к микрофону.", "Start the selected app and check microphone access.") })
             return
         }
     }
@@ -133,7 +146,8 @@ priv fn tick(mut a: App) needs { Machine } fails { std.sys.IoError } {
         if n == -2 {
             a.live = false
             finish(mut a)?
-            Desktop.alert(tr(en, "Приложение закрыто. Запись остановлена.", "App closed. Recording stopped."))
+            Desktop.alert(if std.os.target() is .Linux { tr(en, "Аудиопоток закрыт. Запись остановлена.", "Audio stream closed. Recording stopped.") }
+                else { tr(en, "Приложение закрыто. Запись остановлена.", "App closed. Recording stopped.") })
             return
         }
         if n < 0 {
@@ -192,7 +206,7 @@ priv fn credential(prefs: Settings) -> Option<str> needs { Desktop } {
     (try std.text.from_utf8_slice(data.view_of()[..size.to_u64()])).ok()
 }
 
-// Only for the short model check in the settings.
+// Keep the window responsive during bounded lookups.
 priv fn pump(mut a: App) needs { Desktop, std.sys.Clock } {
     let action = Desktop.poll(60)
     ready_tick(mut a)
@@ -334,7 +348,8 @@ priv fn launch() -> u8 needs { Machine, ModelHash } fails { std.sys.IoError } {
     let windows = std.os.target() is .Windows
     let base = std.sys.Env.var(if windows { "USERPROFILE" } else { "HOME" }) ?? ""
     if base.is_empty() { return 1 }
-    let support = if windows { std.path.join_in(std.path.host_flavor(), std.sys.Env.var("LOCALAPPDATA") ?? base.clone(), "Tape") }
+    let support = if std.os.target() is .Linux { std.path.join(xdg_dir("XDG_DATA_HOME", base, ".local/share"), "tape") }
+        else if windows { std.path.join_in(std.path.host_flavor(), std.sys.Env.var("LOCALAPPDATA") ?? base.clone(), "Tape") }
         else { std.path.join_in(std.path.host_flavor(), base, "Library/Application Support/Tape") }
     let home = if demo { args.get_cloned(1) ?? "" } else { support.clone() }
     if home.is_empty() { return 2 }
@@ -346,7 +361,7 @@ priv fn launch() -> u8 needs { Machine, ModelHash } fails { std.sys.IoError } {
     let damaged = ""
     let documents = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), base, "Documents"), "Tape")
     let path = std.path.join_in(std.path.host_flavor(), home, "settings.json")
-    let prefs = if demo { Settings { root: std.path.join_in(std.path.host_flavor(), home, "meetings"), sources: presets(), catalog: 3 } }
+    let prefs = if demo { initial_settings(std.path.join_in(std.path.host_flavor(), home, "meetings")) }
         else { load_settings(path, documents, mut damaged)? }
     en = if demo { std.sys.Env.var("TAPE_SMOKE_LANG") == .Some("en") } else { use_english(prefs.ui_language, en) }
     prefs.ai.english = en
@@ -356,7 +371,7 @@ priv fn launch() -> u8 needs { Machine, ModelHash } fails { std.sys.IoError } {
         if port < 1 || port > 65535 { return 2 }
         prefs.ai.base = "http://127.0.0.1:$port/v1"
         prefs.ai.model = args.get_cloned(2) ?? "tape-fixture"
-        if args.get_cloned(4) is .Some(tokens) {
+        if args.get_view(4) is .Some(tokens) {
             let window = std.num.parse_u64(tokens) ?? 0
             if window < 2048 { return 2 }
             prefs.ai.window = window
@@ -378,6 +393,7 @@ priv fn launch() -> u8 needs { Machine, ModelHash } fails { std.sys.IoError } {
     let store = if managed { model_root(a.home) } else { "" }
     let flat = if managed { "" } else { std.sys.Env.var("TAPE_MODELS_DIR") ?? (if windows { "build/windows-ml" } else { ".speech" }) }
     let vars = std.sys.EnvMap.from([("TAPE_SPEECH_DIR", runtime), ("TAPE_MODEL_STORE", store), ("TAPE_MODELS_DIR", flat),
+        ("XDG_CONFIG_HOME", std.sys.Env.var("XDG_CONFIG_HOME") ?? ""),
         ("TAPE_FIXTURES_DIR", fixtures), ("SystemRoot", system), ("HOME", base)]) ?? std.sys.EnvMap.empty()
     provide { std.sys.Env.Fixed(move vars) } { run_ui(mut a, scenario)? }
 }
@@ -413,6 +429,7 @@ priv fn run_ui(mut a: App, scenario: str) -> u8 needs { Machine, ModelHash } fai
     }
     recall(mut a)
     resume(mut a)
+    if std.os.target() is .Linux { menu(a) }
     if !a.hint.is_empty() || a.page == 21 {
         let hint = a.hint.clone()
         settings_page(mut a, a.page) catch { e => failed(mut a, io_message(e, a.prefs.ai.english)) }
@@ -432,7 +449,7 @@ priv fn run_ui(mut a: App, scenario: str) -> u8 needs { Machine, ModelHash } fai
 }
 
 pub fn main() -> u8 {
-    provide { Desktop, ModelHash, std.sys.Host, std.tasks.PoolTasks } {
+    provide { Desktop, Calendar, ModelHash, std.sys.Host, std.tasks.PoolTasks } {
         launch() catch { e => {
             let en = Desktop.system_english()
             Desktop.localize(en)

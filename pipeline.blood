@@ -11,6 +11,7 @@ priv struct Settings {
     ui_language: str = "auto"
     sources: Vec<Source> = []
     automatic: bool = false
+    linux_rules: bool = false
     notifications: bool = false
     calendar_match: bool = false
     voice_match: bool = false
@@ -133,7 +134,7 @@ priv fn process(p: Phase, dir: str, source: str, prefs: Settings, key: str, done
 }
 
 priv fn initial_settings(root: str) -> Settings {
-    Settings { root: root.clone(), sources: presets(), catalog: 3 }
+    Settings { root: root.clone(), sources: presets(), catalog: 3, linux_rules: std.os.target() is .Linux }
 }
 
 priv fn settings(path: str, root: str) -> Settings needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -143,7 +144,18 @@ priv fn settings(path: str, root: str) -> Settings needs { std.sys.Fs } fails { 
     let .Ok(prefs) = try std.json.decode<Settings>(text) else { fail std.sys.IoError { path: path.clone(), kind: .Invalid } }
     // The old two-pass ru+en mode and unknown codes now use local detection.
     if prefs.language != "ru" && prefs.language != "en" && prefs.language != "uk" { prefs.language = "auto" }
-    if !(std.os.target() is .Windows) {
+    if std.os.target() is .Linux {
+        // The first Linux build had no consent controls for these options.
+        // Never inherit a permission or a bundle ID from another platform.
+        if !prefs.linux_rules {
+            prefs.automatic = false
+            prefs.calendar_match = false
+            prefs.sources = linux_presets()
+            prefs.linux_rules = true
+        }
+        prefs.selected_app = ""
+    }
+    if std.os.target() is .MacOs {
         for src in mut prefs.sources {
             if src.app && src.label == "eXpress" && src.identity.is_empty() && !src.enabled { src.identity = EXPRESS }
         }
@@ -167,7 +179,7 @@ priv fn settings(path: str, root: str) -> Settings needs { std.sys.Fs } fails { 
         }
         // The list used to say what to detect, everything was off. Now it says
         // what not to offer, and nothing is recorded without an answer.
-        if !(std.os.target() is .Windows) { for src in mut prefs.sources { src.enabled = true } }
+        if std.os.target() is .MacOs { for src in mut prefs.sources { src.enabled = true } }
         prefs.catalog = 3
     }
     prefs

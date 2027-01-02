@@ -1,0 +1,73 @@
+name: Ubuntu APT
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable Tape tag (e.g. v0.2.1)
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: tape-apt
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'region23/tape' && ((github.event_name == 'release' && !github.event.release.prerelease) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      APT_SIGNING_FINGERPRINT: ED1A4DEBB64B0E00451EA68238803ACEEA38C708
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Fetch packages from the stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease \
+            | jq -e '(.isDraft or .isPrerelease) | not'
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "tape-recorder_${TAG#v}-*_*.deb" --dir "$RUNNER_TEMP/packages"
+          git clone --quiet --depth 1 --branch main https://github.com/region23/apt.git "$RUNNER_TEMP/archive"
+          cmp site/tape.sources "$RUNNER_TEMP/archive/tape.sources"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends apt-utils gnupg
+
+      - name: Verify the signing identity and sign both architectures
+        env:
+          SIGNING_KEY: ${{ secrets.TAPE_APT_SIGNING_KEY }}
+        run: |
+          export GNUPGHOME="$(mktemp -d)"
+          trap 'gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$SIGNING_KEY" | gpg --batch --import
+          unset SIGNING_KEY
+          gpg --batch --armor --export "$APT_SIGNING_FINGERPRINT" | sed -e 's/^$/./' -e 's/^/ /' > "$RUNNER_TEMP/key"
+          sed '1,/^Signed-By:$/d' site/tape.sources | cmp - "$RUNNER_TEMP/key"
+          scripts/apt-repository.sh "$RUNNER_TEMP/archive" "$RUNNER_TEMP/packages" "${TAG#v}"
+
+      - name: Download both signed packages through a private APT configuration
+        run: scripts/apt-verify.sh "$RUNNER_TEMP/archive" "$RUNNER_TEMP/packages"
+
+      - name: Publish to region23/apt
+        env:
+          DEPLOY_KEY: ${{ secrets.TAPE_APT_DEPLOY_KEY }}
+        run: |
+          cd "$RUNNER_TEMP/archive"
+          git add -- dists pool
+          git -c user.name='Tape Releases' -c user.email='region23@users.noreply.github.com' commit -m "Publish Tape $TAG for Ubuntu 24.04"
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          umask 077
+          printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/deploy"
+          unset DEPLOY_KEY
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$ssh_dir/hosts"
+          export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/hosts -i $ssh_dir/deploy"
+          git push git@github.com:region23/apt.git HEAD:main

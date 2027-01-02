@@ -245,8 +245,7 @@ priv fn finish_meeting(mut a: App, spoken: bool, error: str) needs { Machine } f
     if Desktop.visible(1) && !(a.page is 24 | 25 | 26 | 28) { page_changed(mut a)?; return }
     if spoken {
         a.who = review
-        if !a.demo && a.prefs.calendar_match && m.source == "capture" &&
-            m.calendar_event.is_empty() && Desktop.permission(3, false) == 1 { find_events(mut a)? }
+        if !a.demo && a.prefs.calendar_match && m.source == "capture" && m.calendar_event.is_empty() { find_events(mut a)? }
         if !a.events.is_empty() && m.calendar_event.is_empty() { settings_page(mut a, 24)?; return }
         if a.prefs.review && !m.speakers.is_empty() { settings_page(mut a, 26)?; return }
     }

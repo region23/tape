@@ -117,6 +117,7 @@ priv fn group_box(x: i32, y: i32, w: i32, h: i32) needs { Desktop } {
 }
 
 priv fn key_store(en: bool = false) -> str {
+    if std.os.target() is .Linux { return tr(en, "связке ключей Linux", "the Linux keyring") }
     if std.os.target() is .Windows { tr(en, "Диспетчере учётных данных", "Credential Manager") } else { "Keychain" }
 }
 
@@ -432,17 +433,28 @@ priv fn source_rows() -> u64 { if std.os.target() is .Windows { 4 } else { 60 } 
 priv fn recording_page(a: App) needs { Desktop } {
     let en = a.prefs.ai.english
     sidebar(a, tr(en, "Запись", "Recording"))
-    text_at(238, 74, 206, tr(en, "Звук приложения", "App audio"), 2)
-    let app = a.prefs.selected_app
-    text_at(238, 100, 206, if app.is_empty() { tr(en, "Приложение не выбрано", "No app selected") } else { app_name(app) }, 1)
-    button(3, 452, 81, 124, tr(en, "Тест записи", "Test recording"))
-    button(40, 586, 81, 152, tr(en, "Выбрать…", "Choose…"), 4, "macwindow")
+    let linux = std.os.target() is .Linux
+    if linux {
+        text_at(238, 74, 236, tr(en, "Микрофон и звук звонка", "Mic and call audio"), 2)
+        text_at(238, 100, 236, tr(en, "Выбор потока при старте", "Choose a stream on start"), 1)
+        button(2, 478, 81, 124, tr(en, "Записать…", "Record…"), 5, "circle.fill")
+        button(3, 612, 81, 126, tr(en, "Тест записи", "Test recording"))
+    } else {
+        text_at(238, 74, 206, tr(en, "Звук приложения", "App audio"), 2)
+        let app = a.prefs.selected_app
+        text_at(238, 100, 206, if app.is_empty() { tr(en, "Приложение не выбрано", "No app selected") } else { app_name(app) }, 1)
+        button(3, 452, 81, 124, tr(en, "Тест записи", "Test recording"))
+        button(40, 586, 81, 152, tr(en, "Выбрать…", "Choose…"), 4, "macwindow")
+    }
     line(238, 139, 500)
     text_at(238, 158, 424, tr(en, "Автозапись встреч", "Auto-record meetings"), 2)
     toggle(9, 696, 156, tr(en, "Автозапись встреч", "Auto-record meetings"), a.prefs.automatic)
     let windows = std.os.target() is .Windows
     if windows { Desktop.enable(9, false, tr(en, "В Windows доступен ручной запуск", "Manual start on Windows")) }
-    text_at(238, 184, 500, if windows { tr(en, "В Windows правила сохраняются. Запускайте запись вручную.", "Windows saves rules. Start recording manually.") } else { tr(en, "Tape сам замечает звонок и спрашивает, записать ли его.", "Tape detects calls and asks whether to record.") }, 1)
+    let info = if linux { tr(en, "Когда приложение использует микрофон и звук звонка, Tape спросит, начинать ли запись.", "When an app uses the mic and plays call audio, Tape asks before recording.") }
+        else if windows { tr(en, "В Windows правила сохраняются. Запускайте запись вручную.", "Windows saves rules. Start recording manually.") }
+        else { tr(en, "Tape сам замечает звонок и спрашивает, записать ли его.", "Tape detects calls and asks whether to record.") }
+    text_at(238, 181, 500, info, 1, 36)
     let total = a.prefs.sources.len()
     let count = if a.site_edit == .Some(total) { total + 1 } else { total }
     let end = std.num.min(a.offset+source_rows(), count)
@@ -450,12 +462,12 @@ priv fn recording_page(a: App) needs { Desktop } {
     let paged = count > source_rows()
     let rows = (end-a.offset).to_i32()
     group_box(238, 220, 500, 38 + if rows > 4 { 191 } else if count == 0 { 60 } else { rows * 54 })
-    text_at(251, 229, 200, tr(en, "Сайты и приложения", "Sites and apps"))
+    text_at(251, 229, 200, if linux { tr(en, "Приложения", "Apps") } else { tr(en, "Сайты и приложения", "Sites and apps") })
     if !windows && !paged { text_at(569, 229, 78, tr(en, "Предлагать", "Ask"), 1) }
-    button(45, 694, 223, 32, tr(en, "Добавить сайт или приложение", "Add site or app"), 24, "plus")
+    button(if linux { 42 } else { 45 }, 694, 223, 32, if linux { tr(en, "Добавить приложение по звуку", "Add app by audio stream") } else { tr(en, "Добавить сайт или приложение", "Add site or app") }, 24, "plus")
     line(238, 258, 500)
     if count == 0 {
-        text_at(254, 277, 470, tr(en, "Нажмите «+», чтобы добавить сайт или приложение.", "Click + to add a site or app."), 1)
+        text_at(254, 277, 470, if linux { tr(en, "Включите звук в приложении и нажмите «+».", "Play audio in the app and click +.") } else { tr(en, "Нажмите «+», чтобы добавить сайт или приложение.", "Click + to add a site or app.") }, 1)
         return
     }
     // Half a row stays visible at the edge, so the list looks scrollable.
@@ -476,6 +488,7 @@ priv fn recording_page(a: App) needs { Desktop } {
         } else {
             let src = a.prefs.sources[i]
             let detail = if src.app { if src.identity.is_empty() { tr(en, "Выберите приложение", "Choose an app") } else { src.identity.clone() } } else { "${src.identity}${src.path}" }
+            if linux && !linux_client(src.identity) { detail.push(tr(en, " · нужен признак звонка", " · phone role required")) }
             symbol(x+13, y+15, if src.app { "macwindow" } else { "globe" })
             text_at(x+47, y+7, 283, if src.app && src.label == src.identity { app_name(src.identity) } else { source_title(src, en) })
             text_at(x+47, y+26, 283, detail, 1)
@@ -504,12 +517,13 @@ priv fn privacy_page(a: App) needs { Desktop } {
     let en = a.prefs.ai.english
     sidebar(a, tr(en, "Приватность", "Privacy"))
     let windows = std.os.target() is .Windows
+    let linux = std.os.target() is .Linux
     let ready = a.permission_status[1] == 1 && a.permission_status[2] == 1
-    text_at(238, 74, 460, if !ready { tr(en, "Разрешите микрофон и аудио приложения", "Allow microphone and app audio") } else if windows { tr(en, "Разрешения Windows", "Windows permissions") } else { tr(en, "Разрешения macOS", "macOS permissions") }, 2)
+    text_at(238, 74, 460, if linux { tr(en, "Звук и календарь", "Audio and calendar") } else if !ready { tr(en, "Разрешите микрофон и аудио приложения", "Allow microphone and app audio") } else if windows { tr(en, "Разрешения Windows", "Windows permissions") } else { tr(en, "Разрешения macOS", "macOS permissions") }, 2)
     icon_button(54, 706, 68, tr(en, "Обновить статус разрешений", "Refresh permissions"), "arrow.clockwise")
     let labels = [tr(en, "Микрофон", "Microphone"), tr(en, "Аудио приложения", "App audio"), tr(en, "Календарь", "Calendar"), tr(en, "Вкладки браузера", "Browser tabs")]
     let icons = ["mic", "speaker.wave.2", "calendar", "macwindow"]
-    let n: u64 = if windows { 2 } else { 4 }
+    let n: u64 = if windows { 2 } else if linux { 3 } else { 4 }
     group_box(238, 110, 500, n.to_i32()*46)
     for i in 0..n {
         let y = 110 + i.to_i32() * 46
@@ -517,15 +531,25 @@ priv fn privacy_page(a: App) needs { Desktop } {
         let kind = if i == 3 { 5i32 } else { i.to_i32()+1 }
         let s = a.permission_status[kind.to_u64()]
         symbol(251, y+11, icons[i])
-        text_at(285, y+13, 165, labels[i])
+        text_at(285, y+13, 165, if linux && kind == 2 { tr(en, "Аудиосервер", "Audio server") } else { labels[i].clone() })
+        if linux {
+            text_at(462, y+13, 214, if s == 1 { tr(en, "Доступен", "Available") } else { tr(en, "Не обнаружен", "Not detected") }, 1)
+            if s == 1 { symbol(690, y+11, "checkmark.circle") }
+            continue
+        }
         text_at(462, y+13, 126, permission_label(s, kind, en), 1)
         if s == 1 { symbol(690, y+11, "checkmark.circle") }
         else if can_request(kind, s) {
             button(if i == 3 { 57 } else { i.to_i32()+50 }, 594, y+7, 130, if kind == 2 && !windows { tr(en, "Проверить…", "Test…") } else if s == 0 { tr(en, "Запросить…", "Request…") } else { tr(en, "Настройки…", "Settings…") })
         }
     }
-    if !windows {
+    if linux {
+        text_at(238, 265, 500, tr(en, "Выберите микрофон по умолчанию в Linux. Для звука нужен PulseAudio или pipewire-pulse.", "Set your default microphone in Linux. Audio needs PulseAudio or pipewire-pulse."), 1, 42)
+        text_at(238, 312, 500, tr(en, "Для календаря подключите учётную запись в Evolution или выберите локальный календарь в GNOME.", "For calendars, connect an account in Evolution or select a local calendar in GNOME."), 1, 42)
+    } else if !windows {
         text_at(238, 302, 500, tr(en, "Звук проверяется коротким тихим сигналом, доступ к экрану не нужен. Вкладки необязательны, по ним Tape узнаёт встречу и её конец.", "Tape plays a quiet test tone. Screen access isn’t needed. Optional tab access helps Tape detect when meetings start and end."), 1, 51)
+    }
+    if !windows {
         text_at(238, 361, 433, tr(en, "Искать встречу в календаре после записи", "Find calendar event after recording"))
         toggle(58, 696, 359, tr(en, "Искать встречу в календаре", "Find calendar event"), a.prefs.calendar_match)
     }
@@ -534,7 +558,10 @@ priv fn privacy_page(a: App) needs { Desktop } {
         line(238, 301, 500)
         text_at(238, 323, 500, tr(en, "Голоса и уведомления", "Voices & notifications"), 2)
     }
-    if a.awaiting && a.hint.is_empty() { Desktop.set(102, tr(en, "Запись ещё не началась. Выдайте оба разрешения, и Tape сам продолжит.", "Recording hasn’t started. Tape will continue once you allow both permissions."), false) }
+    if a.awaiting && a.hint.is_empty() {
+        Desktop.set(102, if linux { tr(en, "Запись не началась. Проверьте звук и обновите статус.", "Recording hasn’t started. Check audio and refresh.") }
+            else { tr(en, "Запись ещё не началась. Выдайте оба разрешения, и Tape сам продолжит.", "Recording hasn’t started. Tape will continue once you allow both permissions.") }, false)
+    }
     text_at(238, 404, 433, tr(en, "Предлагать имена по локальным профилям", "Suggest names from local profiles"))
     toggle(59, 696, 402, tr(en, "Сопоставлять голоса с согласия участников", "Match voices with participants’ consent"), a.prefs.voice_match)
     text_at(238, 447, 433, tr(en, "Уведомлять о завершении обработки", "Notify me when processing finishes"))
