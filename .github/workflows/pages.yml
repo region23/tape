@@ -1,6 +1,12 @@
-# Started by hand. site/ is published as it is.
+# The site and its signed Flatpak remote are deployed together.
 name: Site
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      check_flatpak:
+        description: Install and launch the signed package before publishing
+        type: boolean
+        default: true
 permissions:
   contents: read
   pages: write
@@ -8,12 +14,42 @@ permissions:
 concurrency: pages
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Restore the pinned Flatpak repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive=$(awk '{print $2}' flatpak/repository.sha256)
+          [[ "$archive" =~ ^Tape-([0-9]+\.[0-9]+\.[0-9]+)-flatpak-repo\.tar\.gz$ ]]
+          gh release download "v${BASH_REMATCH[1]}" --repo "$GITHUB_REPOSITORY" --pattern "$archive"
+          sha256sum --strict -c flatpak/repository.sha256
+          mkdir site/flatpak
+          tar -xzf "$archive" -C site/flatpak
+          test -s site/flatpak/summary.sig
+          for arch in aarch64 x86_64; do
+            test -s "site/flatpak/refs/heads/app/io.github.region23.Tape/$arch/stable"
+          done
+      - name: Test a fresh user installation on x86-64
+        if: inputs.check_flatpak
+        timeout-minutes: 12
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends flatpak dbus-x11 xvfb xauth
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-$(mktemp -d)}"
+          sed "s@^Url=.*@Url=file://$PWD/site/flatpak/@" site/tape.flatpakref > "$RUNNER_TEMP/tape.flatpakref"
+          flatpak install --user -y --no-related "$RUNNER_TEMP/tape.flatpakref"
+          id=io.github.region23.Tape
+          flatpak info --user "$id"
+          out="$HOME/.var/app/$id/data/qa"
+          xvfb-run -a dbus-run-session -- flatpak run --user --unshare=network "$id" --smoke "$out" about
+          grep -Fx "flatpak update $id" "$out/verified.txt"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

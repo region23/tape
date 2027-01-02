@@ -1,5 +1,37 @@
 namespace tape
 
+@target(os: "linux")
+test "Flatpak keeps meetings in its data directory and never registers a private launcher" {
+    let vars = std.sys.EnvMap.from([("FLATPAK_ID", "io.github.region23.Tape"), ("XDG_DATA_HOME", "/sandbox/data"),
+        ("XDG_CONFIG_HOME", "/host/.config"), ("TAPE_BUNDLED_CURL", "1")])?
+    provide { Desktop, std.sys.Host } {
+        provide { std.sys.Env.Fixed(move vars), std.sys.MemFs } {
+            assert flatpak()
+            let support = std.path.join(xdg_dir("XDG_DATA_HOME", "/home/demo", ".local/share"), "tape")
+            let root = default_meetings("/home/demo", support, flatpak())
+            assert settings("settings.json", root)?.root == "/sandbox/data/tape/meetings"
+            let chosen = "/run/user/1000/doc/348bed76/Work meetings"
+            std.sys.write_text("settings.json", std.json.encode(initial_settings(chosen)))?
+            assert settings("settings.json", root)?.root == chosen
+            assert curl_path() == "/app/bin/curl"
+            assert login(0) == -3 && login(1) == -3 && login(2) == -3
+            assert !std.sys.Fs.exists("/host/.config/autostart")?
+        }
+    }
+}
+
+@target(os: "linux")
+test "Flatpak can use runtime curl and ordinary Linux keeps its original paths" {
+    for package_id in ["io.github.region23.Tape", "", "io.github.region23.Tape.other"] {
+        let vars = std.sys.EnvMap.from([("FLATPAK_ID", package_id.clone())])?
+        provide { std.sys.Env.Fixed(move vars) } {
+            assert flatpak() == (package_id == "io.github.region23.Tape")
+            assert curl_path() == "/usr/bin/curl"
+            if !flatpak() { assert default_meetings("/home/demo", "/data", flatpak()) == "/home/demo/Documents/Tape" }
+        }
+    }
+}
+
 test "XDG keeps only absolute user directories" {
     let vars = std.sys.EnvMap.from([("XDG_CONFIG_HOME", "relative"), ("XDG_DATA_HOME", "/tmp/local storage")]) ?? std.sys.EnvMap.empty()
     provide { std.sys.Env.Fixed(move vars) } {

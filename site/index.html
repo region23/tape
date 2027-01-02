@@ -62,6 +62,9 @@
         <div class="bar" hidden>
           <span role="group" aria-label="Операционная система"><button type="button" data-os="mac">Mac</button><button type="button" data-os="windows">Windows</button><button type="button" data-os="linux">Linux</button></span>
           <button type="button" class="copy" aria-live="polite" data-copied="Готово" data-manual="Нажмите">Копировать</button>
+          <span class="packages" role="group" aria-label="Установка в Linux" hidden>
+            <button type="button" data-package="flatpak">Flatpak</button><button type="button" data-package="ubuntu">Ubuntu 24.04 (APT)</button>
+          </span>
         </div>
         <div data-for="mac">
           <code><span>brew install --cask region23/tap/tape</span></code>
@@ -72,7 +75,11 @@
 <span>scoop install region23/tape</span></code>
           <p class="soft small">Для Windows 11 x64 нужны <a href="https://scoop.sh">Scoop</a> и Git.</p>
         </div>
-        <div data-for="linux">
+        <div data-for="flatpak">
+          <code><span>flatpak install --user <span class="url">https://tape.makeitbeta.ru/<wbr>tape.flatpakref</span></span></code>
+          <p class="soft small">В Linux сначала <a href="https://flatpak.org/setup/">настройте Flatpak</a>. Чтобы установить приложение из репозитория Tape, выполните команду выше или откройте файл <a href="https://tape.makeitbeta.ru/tape.flatpakref">tape.flatpakref</a>. Для запуска выполните <kbd>flatpak run io.github.region23.Tape</kbd>.</p>
+        </div>
+        <div data-for="ubuntu">
           <code><span>wget -qO tape.sources <span class="url">https://tape.makeitbeta.ru/<wbr>tape.sources &amp;&amp;</span></span>
 <span>sudo install -m 644 tape.sources <span class="url">/etc/apt/sources.list.d/ &amp;&amp;</span></span>
 <span>sudo apt update &amp;&amp; <span class="url">sudo apt install tape-recorder</span></span></code>

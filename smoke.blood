@@ -88,7 +88,7 @@ priv fn smoke_catalog(mut a: App) -> bool needs { Machine } fails { std.sys.IoEr
 // No network request or general clipboard access, even when exercising Copy.
 priv fn smoke_about(mut a: App) -> bool needs { Machine } fails { std.sys.IoError } {
     let en = a.prefs.ai.english
-    let command = update_command(std.os.target())
+    let command = update_command(std.os.target(), flatpak())
     for available in [false, true] {
         a.update = if available { "9.9.9" } else { "" }
         settings_page(mut a, 27)?
@@ -210,6 +210,7 @@ priv fn smoke(mut a: App, scenario: str) -> u8 needs { Machine } fails { std.sys
     Desktop.appearance(false)
     if scenario == "model-progress" { return smoke_model_progress(mut a)? }
     if scenario == "speakers" { return smoke_speakers(mut a)? }
+    if scenario == "site" { smoke_site(mut a)?; return 0 }
     if scenario == "speech-options" { return smoke_speech_options(mut a)? }
     if scenario == "about" {
         if !smoke_about(mut a)? { return 1 }
@@ -678,7 +679,8 @@ priv fn smoke_site(mut a: App) needs { Machine } fails { std.sys.IoError } {
     snapshot(a, 1, "site-names")?
     a.phase = .Recording
     a.live = true
-    a.app = if en { "com.apple.Safari" } else { TELEMOST }
+    a.app = if std.os.target() is .Linux { "1.24.13.4.71/firefox:Firefox · #24" }
+        else if en { "com.apple.Safari" } else { TELEMOST }
     a.frames = 1457 * 16000
     a.prefs.automatic = true
     a.meters = Meters {}

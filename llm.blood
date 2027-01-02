@@ -164,8 +164,7 @@ priv struct Response {
 // and transcript are never part of argv, environment, temporary files or logs.
 priv fn transport(input: str, seconds: u64) -> std.sys.Output needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let windows = std.os.target() is .Windows
-    let system = std.sys.Env.var("SystemRoot") ?? r"C:\Windows"
-    let cmd = std.sys.command(if windows { std.path.join_in(std.path.host_flavor(), system, r"System32\curl.exe") } else { "/usr/bin/curl" })
+    let cmd = std.sys.command(tape.curl_path())
     cmd.args = ["-q", "-gsS", "--noproxy", "*", "--proto", "=http,https",
         "--connect-timeout", "5", "--max-time", "$seconds", "--max-filesize", "8388608",
         "--write-out", "\n%{http_code}", "--config", "-"]

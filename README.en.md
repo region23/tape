@@ -23,7 +23,14 @@ scoop bucket add region23 https://github.com/region23/scoop-bucket
 scoop install region23/tape
 ```
 
-On **Ubuntu 24.04** (x86-64 or ARM64), add the [signed Tape APT repository](https://github.com/region23/apt) and install Tape. The source file includes its public signing key.
+On **Linux** (x86-64 or ARM64), [set up Flatpak](https://flatpak.org/setup/). Open [tape.flatpakref](https://tape.makeitbeta.ru/tape.flatpakref) in your software center or run the commands below. The app and its updates come from Tape’s signed repository. Flatpak gets the GNOME 51 runtime from Flathub.
+
+```sh
+flatpak install --user https://tape.makeitbeta.ru/tape.flatpakref
+flatpak run io.github.region23.Tape
+```
+
+On **Ubuntu 24.04** (x86-64 or ARM64), you can also use APT. Add the [signed Tape APT repository](https://github.com/region23/apt) and install Tape. The source file includes its public signing key.
 
 ```sh
 wget -qO tape.sources https://tape.makeitbeta.ru/tape.sources &&
@@ -33,7 +40,7 @@ sudo apt update && sudo apt install tape-recorder
 
 **A fresh installation of Tape needs an internet connection on first launch.** Tape automatically downloads six core files from [Tape Models](https://github.com/region23/tape-models/releases/tag/models-2), about 76 MiB in total. In **Settings → Models**, one progress bar tracks the entire pack. Once it shows **Installed**, you can transcribe meetings offline. Upgrading from 0.2.0 reuses verified files.
 
-On Ubuntu, Tape updates with your other APT packages. To update it separately, quit Tape and run `sudo apt update && sudo apt install tape-recorder`. [Manual installation and Linux build instructions](docs/linux.md).
+To update the Flatpak, quit Tape and run `flatpak update io.github.region23.Tape`. If you installed Tape through APT, it updates with your other Ubuntu packages. [Linux installation and build instructions in Russian](docs/linux.md).
 
 To update Tape on macOS and Windows, open **Settings → About → Updates**. Click the copy icon at the right end of the command field and quit Tape from the cassette menu. Paste the command into your terminal. On macOS, run `brew update && brew upgrade --cask tape`. On Windows, run `scoop update` followed by `scoop update tape` in PowerShell.
 
@@ -47,7 +54,7 @@ To update Tape on macOS and Windows, open **Settings → About → Updates**. Cl
 
 Open **Settings → Models** to check for updates, review disk usage or remove optional models. You can also reach this page from **Speakers**. Tape downloads **Nemotron 3 Q8** for speaker diarization or **ReDimNet2 B2** for voice profiles when you enable the model.
 
-Each meeting gets a folder under `Documents/Tape` by default. Play the MP3 in your audio player and open the timestamped Markdown transcript in any text editor. Summaries are also saved as Markdown.
+Each meeting gets a folder under `Documents/Tape` by default. The Flatpak uses `~/.var/app/io.github.region23.Tape/data/tape/meetings`. Open **Settings → General → Meetings folder** to view the current folder or choose another one. Play the MP3 in your audio player and open the timestamped Markdown transcript in any text editor. Summaries are also saved as Markdown.
 
 <img src="site/en/meeting.png" width="700" alt="Meeting details with audio playback, transcript, speakers and summary">
 
@@ -76,6 +83,7 @@ If you choose a remote server, Tape asks for permission to send it your prompt a
 - **Auto** can misidentify the language of very short replies or phrases where someone switches languages mid-sentence.
 - This is an early release tested mostly on synthetic speech. Verify names, technical terms and speaker assignments against the audio. Similar voices can be grouped together.
 - On Linux, browser calls need a stream marked as a call. If no prompt appears, select the stream manually. Turn on **Find calendar event after recording** under **Privacy** to match recorded meetings with selected Evolution Data Server calendars.
+- The Flatpak version cannot open at login. For call detection, start Tape and minimize its window.
 - Windows does not yet support call detection or calendar matching.
 
 ## Development

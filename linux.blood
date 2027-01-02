@@ -1,5 +1,19 @@
 namespace tape
 
+priv const FLATPAK_ID: str = "io.github.region23.Tape"
+
+priv fn flatpak() -> bool needs { std.sys.Env } {
+    std.os.target() is .Linux && std.sys.Env.var("FLATPAK_ID") == .Some(FLATPAK_ID)
+}
+
+// A Flatpak has its own XDG data directory. Keep the first meeting there
+// until the user grants access to a folder via the native file chooser.
+priv fn default_meetings(base: str, support: str, sandbox: bool) -> str {
+    if sandbox { return std.path.join(support, "meetings") }
+    let style = std.path.host_flavor()
+    std.path.join_in(style, std.path.join_in(style, base, "Documents"), "Tape")
+}
+
 // Pulse reports executable names independently of user-facing stream labels.
 // Only these native clients can be suggested without an explicit phone role.
 priv fn linux_client(binary: str) -> bool {
@@ -91,6 +105,8 @@ priv fn linux_login(folder: str, exe: str, command: i32) -> i32 needs { std.sys.
 
 priv fn login(command: i32) -> i32 needs { Files, Desktop } {
     if std.os.target() is .Linux {
+        // XDG autostart inside a sandbox would point at a private binary.
+        if flatpak() { return -3 }
         let home = std.sys.Env.var("HOME") ?? ""
         let config = xdg_dir("XDG_CONFIG_HOME", home, ".config")
         let exe = std.sys.Process.self_path() ?? ""

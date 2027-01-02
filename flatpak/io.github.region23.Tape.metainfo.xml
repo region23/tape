@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.region23.Tape</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Tape</name>
+  <summary>Record and transcribe meetings on your computer</summary>
+  <summary xml:lang="ru">Записывайте и расшифровывайте встречи на своём компьютере</summary>
+  <developer id="io.github.region23">
+    <name>pavlenkodev</name>
+  </developer>
+  <description>
+    <p>Record a call with everyone's consent or import an audio or video file. Tape can detect when speakers switch between English, Russian and Ukrainian and transcribe each part in its original language.</p>
+    <p xml:lang="ru">Запишите звонок с согласия всех участников или импортируйте готовую аудио- или видеозапись. Если собеседники переходят с одного языка на другой, Tape может определять язык каждой реплики. Поддерживаются русский, английский и украинский.</p>
+    <p>Listen to short clips to check who said what and add names to the transcript. Tape saves the recording as an MP3 and the transcript as a Markdown file with timestamps.</p>
+    <p xml:lang="ru">Прослушайте короткие отрывки, чтобы проверить, кто что сказал, и впишите имена в расшифровку. Tape сохраняет запись в MP3, а текст с отметками времени — в Markdown.</p>
+    <p>On first launch, Tape downloads about 76 MiB of speech models. After that, you can transcribe meetings offline without an account.</p>
+    <p xml:lang="ru">При первом запуске Tape скачает модели распознавания речи объёмом около 76 МиБ. После этого расшифровка работает без интернета и регистрации.</p>
+    <p>For meeting summaries, you can connect a local language model or an external service. Tape asks for permission before sending transcripts to an external service. Audio stays on your computer.</p>
+    <p xml:lang="ru">Для итогов встречи можно подключить локальную языковую модель или внешний сервис. Перед отправкой расшифровок внешнему сервису Tape запросит разрешение. Аудио останется на компьютере.</p>
+  </description>
+  <launchable type="desktop-id">io.github.region23.Tape.desktop</launchable>
+  <url type="homepage">https://tape.makeitbeta.ru/</url>
+  <url type="vcs-browser">https://github.com/region23/tape</url>
+  <url type="bugtracker">https://github.com/region23/tape/issues</url>
+  <url type="help">https://tape.makeitbeta.ru/en/transcribe/</url>
+  <branding>
+    <color type="primary" scheme_preference="light">#8d9bb5</color>
+    <color type="primary" scheme_preference="dark">#46526b</color>
+  </branding>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/region23/tape/main/flatpak/meeting.png</image>
+      <caption>Meeting recording, transcript and speakers</caption>
+      <caption xml:lang="ru">Запись встречи, расшифровка и имена участников</caption>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="0.2.1" date="2027-01-02">
+      <url type="details">https://github.com/region23/tape/releases/tag/v0.2.1</url>
+      <description>
+        <p>One progress bar now tracks all six files in the core speech model pack. You can see how much data has downloaded and how much is left.</p>
+        <p xml:lang="ru">Теперь одна шкала показывает загрузку всех шести файлов базового комплекта моделей. Рядом видно, сколько данных уже скачано и сколько осталось.</p>
+      </description>
+    </release>
+  </releases>
+</component>

@@ -263,13 +263,16 @@ static const char css[]=
     ".tape scale {min-height:0; padding:0 8px} .tape scale slider {min-width:14px; min-height:14px}";
 int tape_start(void) {
     if (forms[0].window) return 1;
+    const char *flatpak=g_getenv("FLATPAK_ID");
+    bool sandbox=g_strcmp0(flatpak,"io.github.region23.Tape")==0;
+    if (sandbox) g_set_prgname(flatpak);
     g_set_application_name("Tape");
     if (!gtk_init_check(NULL,NULL)) {
         g_printerr("%s\n",tape_english ? "Tape needs a graphical desktop." : "Для запуска Tape нужна графическая среда.");
         return 0;
     }
     demo=tape_demo();
-    gtk_window_set_default_icon_name("local.tape.recorder");
+    gtk_window_set_default_icon_name(sandbox ? flatpak : "local.tape.recorder");
     GtkCssProvider *provider=gtk_css_provider_new();
     gtk_css_provider_load_from_data(provider,css,-1,NULL);
     gtk_style_context_add_provider_for_screen(gdk_screen_get_default(),GTK_STYLE_PROVIDER(provider),

@@ -9,7 +9,8 @@ priv const LATEST: str = "https://api.github.com/repos/region23/tape/releases/la
 priv const DAY: u64 = 86_400_000_000_000
 
 // The display and clipboard share fixed commands. Never paste data from GitHub.
-priv fn update_command(os: std.os.Os) -> str {
+priv fn update_command(os: std.os.Os, sandbox: bool = false) -> str {
+    if os is .Linux && sandbox { return "flatpak update $FLATPAK_ID" }
     if os is .Linux { "sudo apt update && sudo apt install tape-recorder" }
     else if os is .Windows { "scoop update\r\nscoop update tape" }
     else { "brew update && brew upgrade --cask tape" }
@@ -24,9 +25,9 @@ priv fn copy_icon(en: bool, copied: bool) needs { Desktop } {
         if copied { "checkmark" } else { "doc.on.doc" })
 }
 
-priv fn copy_update(mut a: App) needs { Desktop, std.sys.Clock } {
+priv fn copy_update(mut a: App) needs { Desktop, std.sys.Clock, std.sys.Env } {
     let en = a.prefs.ai.english
-    let copied = Desktop.copy_text(update_command(std.os.target()), a.demo)
+    let copied = Desktop.copy_text(update_command(std.os.target(), flatpak()), a.demo)
     a.copied_until = if copied { std.sys.Clock.now() + 2_000_000_000 } else { 0 }
     copy_icon(en, copied)
     a.hint = if copied { "" } else { tr(en, "Не удалось скопировать. Выделите текст и скопируйте вручную.", "Couldn’t copy. Select the text and copy it manually.") }
@@ -39,7 +40,7 @@ priv fn copy_tick(mut a: App) needs { Desktop, std.sys.Clock } {
     if a.page == 27 { copy_icon(a.prefs.ai.english, false) }
 }
 
-priv fn about_page(a: App) needs { Desktop } {
+priv fn about_page(a: App) needs { Desktop, std.sys.Env } {
     let en = a.prefs.ai.english
     let windows = std.os.target() is .Windows
     sidebar(a, tr(en, "О программе", "About"))
@@ -49,7 +50,8 @@ priv fn about_page(a: App) needs { Desktop } {
     text_at(238, 167, 312, tr(en, "Обновления", "Updates"), 2)
     if a.update.is_empty() {
         button(91, 562, 172, 176, tr(en, "Проверить сейчас", "Check now"))
-        text_at(238, 190, 312, if std.os.target() is .Linux { tr(en, "Обновить через APT в терминале", "Update with APT in Terminal") }
+        text_at(238, 190, 312, if flatpak() { tr(en, "Обновить через Flatpak в терминале", "Update with Flatpak in Terminal") }
+            else if std.os.target() is .Linux { tr(en, "Обновить через APT в терминале", "Update with APT in Terminal") }
             else if windows { tr(en, "Обновить через Scoop в PowerShell", "Update with Scoop in PowerShell") }
             else { tr(en, "Обновить через Homebrew в Терминале", "Update with Homebrew in Terminal") }, 1)
     } else {
@@ -57,7 +59,7 @@ priv fn about_page(a: App) needs { Desktop } {
         text_at(238, 190, 312, tr(en, "Доступна версия ${a.update}", "Version ${a.update} available"))
     }
     let height: i32 = if windows { 50 } else { 40 }
-    Desktop.control(32, 193, 238, 216, 500, height, tr(en, "Команда обновления Tape", "Tape update command"), update_command(std.os.target()))
+    Desktop.control(32, 193, 238, 216, 500, height, tr(en, "Команда обновления Tape", "Tape update command"), update_command(std.os.target(), flatpak()))
     button(194, 698, 216 + (height-32)/2, 32, copy_caption(en), 33, "doc.on.doc")
     let y = 230 + height
     text_at(238, y+2, 433, tr(en, "Сообщать о новых версиях", "Notify me about updates"))
@@ -99,12 +101,21 @@ priv fn newer(tag: str, current: str) -> str {
 @derive(std.Json)
 priv struct Release { tag_name: str = "" }
 
+// Only the read-only app or platform runtime can supply curl. All three
+// callers use an absolute path, even when clearing the child environment.
+pub fn curl_path() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        let system = std.sys.Env.var("SystemRoot") ?? r"C:\Windows"
+        return std.path.join_in(std.path.host_flavor(), system, r"System32\curl.exe")
+    }
+    if flatpak() && std.sys.Env.var("TAPE_BUNDLED_CURL") == .Some("1") { return "/app/bin/curl" }
+    "/usr/bin/curl"
+}
+
 // System curl does HTTPS, as for summaries. No version, account or device
 // details are sent. .None means that GitHub could not be asked.
 priv fn latest_release() -> Option<str> needs { std.sys.Process, std.sys.Env } {
-    let windows = std.os.target() is .Windows
-    let system = std.sys.Env.var("SystemRoot") ?? r"C:\Windows"
-    let cmd = std.sys.command(if windows { std.path.join_in(std.path.host_flavor(), system, r"System32\curl.exe") } else { "/usr/bin/curl" })
+    let cmd = std.sys.command(curl_path())
     cmd.args = ["-q", "-fsS", "--proto", "=https", "--connect-timeout", "5", "--max-time", "10",
         "--max-filesize", "1048576", "-H", "User-Agent: Tape", "-H", "Accept: application/vnd.github+json", LATEST]
     cmd.timeout_ns = 15_000_000_000

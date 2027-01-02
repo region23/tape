@@ -12,7 +12,8 @@ const errors = new Set();
 const installers = {
   mac: "brew install --cask region23/tap/tape",
   windows: "scoop bucket add region23 https://github.com/region23/scoop-bucket\nscoop install region23/tape",
-  linux: "wget -qO tape.sources https://tape.makeitbeta.ru/tape.sources &&\n" +
+  flatpak: "flatpak install --user https://tape.makeitbeta.ru/tape.flatpakref",
+  ubuntu: "wget -qO tape.sources https://tape.makeitbeta.ru/tape.sources &&\n" +
     "sudo install -m 644 tape.sources /etc/apt/sources.list.d/ &&\n" +
     "sudo apt update && sudo apt install tape-recorder"
 };
@@ -43,10 +44,21 @@ async function checkLanguage(page, lang, mode) {
   assert.ok(sitemap.includes(`<loc>${canonical}</loc>`));
 }
 
+async function chooseInstaller(page, method) {
+  const linux = method === "flatpak" || method === "ubuntu";
+  await page.click(`[data-os="${linux ? "linux" : method}"]`);
+  assert.equal(await page.isVisible(".packages"), linux);
+  if (linux) await page.click(`[data-package="${method}"]`);
+  assert.equal(await page.isVisible(`[data-for="${method}"]`), true);
+  assert.equal(await page.isVisible(".updates"), !linux);
+}
+
 async function run(browser) {
-  for (const [platform, userAgent, expected] of [
+  for (const [platform, userAgent, expected, method] of [
     ["Win32", "Windows", "windows"], ["MacIntel", "Macintosh", "mac"],
-    ["Linux x86_64", "Linux", "linux"], ["Linux aarch64", "Linux Android", "mac"]
+    ["Linux x86_64", "Linux", "linux", "flatpak"],
+    ["Linux aarch64", "Ubuntu; Linux", "linux", "ubuntu"],
+    ["Linux aarch64", "Linux Android", "mac"]
   ]) {
     const page = await open(browser, "ru-RU", { userAgent });
     await page.addInitScript(platform => {
@@ -56,10 +68,11 @@ async function run(browser) {
     await page.goto(url);
     assert.equal(await page.getAttribute("[data-os][aria-pressed=true]", "data-os"), expected);
     if (expected === "linux") {
+      assert.equal(await page.getAttribute("[data-package][aria-pressed=true]", "data-package"), method);
       await page.evaluate(() => { navigator.clipboard.writeText = () => Promise.reject(); });
       await page.click(".copy");
       assert.equal(await page.textContent(".copy"), "Нажмите Ctrl+C");
-      assert.equal(await page.evaluate(() => getSelection().toString()), installers.linux);
+      assert.equal(await page.evaluate(() => getSelection().toString()), installers[method]);
     }
     await page.close();
   }
@@ -85,19 +98,20 @@ async function run(browser) {
     await checkLanguage(page, lang, "auto");
     for (const width of [320, 375, 780, 781, 860, 1280]) {
       await page.setViewportSize({width, height: 900});
-      for (const os of Object.keys(installers)) {
-        await page.click(`[data-os="${os}"]`);
+      for (const method of Object.keys(installers)) {
+        await chooseInstaller(page, method);
         const bounds = await page.evaluate(() => document.documentElement.scrollWidth);
-        assert.equal(bounds, width, `${lang} ${os} ${width}px, content ${bounds}px`);
+        assert.equal(bounds, width, `${lang} ${method} ${width}px, content ${bounds}px`);
       }
     }
-    for (const [os, commands] of Object.entries(installers)) {
-      await page.click(`[data-os="${os}"]`);
-      assert.equal(await page.isVisible(".updates"), os !== "linux");
+    for (const [method, commands] of Object.entries(installers)) {
+      await chooseInstaller(page, method);
       await page.click(".copy");
       assert.equal(await page.textContent(".copy"), lang === "ru" ? "Готово" : "Copied");
       assert.equal(await page.evaluate(() => window.copied), commands);
     }
+    assert.equal(await page.textContent("[data-for=flatpak] kbd"), "flatpak run io.github.region23.Tape");
+    assert.equal(await page.getAttribute("a[href$='.flatpakref']", "href"), "https://tape.makeitbeta.ru/tape.flatpakref");
     await page.evaluate(() => { for (const img of document.images) img.loading = "eager"; });
     await page.waitForFunction(() => Array.from(document.images).every(img => img.complete));
     if (process.argv[2]) {
@@ -113,6 +127,7 @@ async function run(browser) {
     assert.ok(page.url().endsWith("/transcribe/"));
     const guide = await page.innerText("article");
     assert.ok(guide.includes(version));
+    assert.match(guide, /Flatpak/);
     assert.match(guide, lang === "ru" ? /Язык итогов/ : /Summary language/);
     if (lang === "en") assert.doesNotMatch(guide, /[а-яё]/i);
     const menu = page.locator("figure img");
@@ -156,7 +171,8 @@ async function run(browser) {
   for (const lang of ["en", "ru"]) {
     await plain.click(`noscript a[lang="${lang}"]`);
     await plain.locator(`html[lang="${lang}"] h1`).waitFor();
-    assert.equal(await plain.locator("#install code:visible").count(), 3);
+    assert.equal(await plain.locator("#install code:visible").count(), 4);
+    assert.equal(await plain.textContent("[data-for=flatpak] code"), installers.flatpak);
     await plain.click(".guide-link");
     await plain.locator(`html[lang="${lang}"] article`).waitFor();
     await plain.click(".language a[data-local]");

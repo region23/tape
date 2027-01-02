@@ -72,8 +72,7 @@ priv fn current_catalog(root: str) -> Option<ModelCatalog> needs { std.sys.Fs } 
 }
 
 priv fn model_curl(limit: u64, seconds: u64) -> std.sys.Command needs { std.sys.Env } {
-    let system = std.sys.Env.var("SystemRoot") ?? r"C:\Windows"
-    let cmd = std.sys.command(if std.os.target() is .Windows { model_path(system, r"System32\curl.exe") } else { "/usr/bin/curl" })
+    let cmd = std.sys.command(curl_path())
     cmd.args = ["-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5",
         "--connect-timeout", "10", "--max-time", "$seconds", "--max-filesize", "$limit", "-H", "User-Agent: Tape"]
     cmd.timeout_ns = (seconds + 5) * 1_000_000_000

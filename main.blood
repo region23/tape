@@ -341,7 +341,7 @@ priv fn launch() -> u8 needs { Machine, ModelHash } fails { std.sys.IoError } {
     let mode = args.get_cloned(0) ?? ""
     let demo = mode == "--smoke" || mode == "--smoke-llm"
     if !demo && !mode.is_empty() && mode != "--sources" {
-        std.sys.Stdio.eprintln("Tape [--sources | --smoke DIR [about|speakers|speech-options|models|model-progress] | --smoke-llm DIR [MODEL PORT [CONTEXT]]]")
+        std.sys.Stdio.eprintln("Tape [--sources | --smoke DIR [about|site|speakers|speech-options|models|model-progress] | --smoke-llm DIR [MODEL PORT [CONTEXT]]]")
         return 2
     }
     let en = Desktop.system_english()
@@ -359,7 +359,8 @@ priv fn launch() -> u8 needs { Machine, ModelHash } fails { std.sys.IoError } {
     }
     defer std.sys.Fs.Lock.release(move instance)
     let damaged = ""
-    let documents = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), base, "Documents"), "Tape")
+    let sandbox = flatpak()
+    let documents = default_meetings(base, support, sandbox)
     let path = std.path.join_in(std.path.host_flavor(), home, "settings.json")
     let prefs = if demo { initial_settings(std.path.join_in(std.path.host_flavor(), home, "meetings")) }
         else { load_settings(path, documents, mut damaged)? }
@@ -393,6 +394,8 @@ priv fn launch() -> u8 needs { Machine, ModelHash } fails { std.sys.IoError } {
     let store = if managed { model_root(a.home) } else { "" }
     let flat = if managed { "" } else { std.sys.Env.var("TAPE_MODELS_DIR") ?? (if windows { "build/windows-ml" } else { ".speech" }) }
     let vars = std.sys.EnvMap.from([("TAPE_SPEECH_DIR", runtime), ("TAPE_MODEL_STORE", store), ("TAPE_MODELS_DIR", flat),
+        ("FLATPAK_ID", if sandbox { FLATPAK_ID } else { "" }),
+        ("TAPE_BUNDLED_CURL", if sandbox && (std.sys.Fs.exists("/app/bin/curl") ?? false) { "1" } else { "" }),
         ("XDG_CONFIG_HOME", std.sys.Env.var("XDG_CONFIG_HOME") ?? ""),
         ("TAPE_FIXTURES_DIR", fixtures), ("SystemRoot", system), ("HOME", base)]) ?? std.sys.EnvMap.empty()
     provide { std.sys.Env.Fixed(move vars) } { run_ui(mut a, scenario)? }

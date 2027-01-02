@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Tape
+GenericName=Meeting Recorder
+GenericName[ru]=Запись встреч
+Comment=Record and transcribe meetings on your computer
+Comment[ru]=Записывайте и расшифровывайте встречи на своём компьютере
+Exec=tape-recorder
+Icon=io.github.region23.Tape
+Terminal=false
+Categories=AudioVideo;Audio;Recorder;
+Keywords=call;microphone;recording;speech;transcription;notes;Markdown;
+Keywords[ru]=звонок;созвон;микрофон;запись;речь;расшифровка;заметки;Markdown;

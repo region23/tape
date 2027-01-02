@@ -306,6 +306,8 @@ priv fn run_codec(move args: Vec<str>) needs { std.sys.Fs, std.sys.Process } fai
     if std.os.target() is .MacOs {
         if std.sys.Fs.exists("/opt/homebrew/bin/ffmpeg")? { binary = "/opt/homebrew/bin/ffmpeg" }
         else if std.sys.Fs.exists("/usr/local/bin/ffmpeg")? { binary = "/usr/local/bin/ffmpeg" }
+    } else if std.os.target() is .Linux && (std.sys.Fs.exists("/.flatpak-info") ?? false) {
+        binary = if std.sys.Fs.exists("/app/bin/ffmpeg")? { "/app/bin/ffmpeg" } else { "/usr/bin/ffmpeg" }
     } else if std.os.target() is .Windows {
         let exe = std.sys.Process.self_path()?
         let bin = std.path.parent_in(std.path.host_flavor(), exe) catch { NotFound { .. } => fail invalid(exe) }

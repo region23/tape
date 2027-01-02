@@ -13,6 +13,7 @@ priv fn login_command(state: i32, action: i32) -> i32 {
 priv fn login_caption(state: i32, en: bool = false) -> str {
     if state == -2 { return tr(en, "В автозагрузке уже есть другая копия Tape.", "Another copy of Tape is already set to open at login.") }
     if std.os.target() is .Linux {
+        if state == -3 { return tr(en, "В версии Flatpak автозапуск недоступен.", "Open at login is unavailable in the Flatpak version.") }
         if state < 0 { return tr(en, "Проверьте путь к Tape и доступ к папке автозапуска.", "Check the path to Tape and access to the autostart folder.") }
         return tr(en, "При входе в графическую среду откроется окно Tape.", "Tape opens when you sign in to your desktop.")
     }

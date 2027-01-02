@@ -20,7 +20,9 @@
 
 [FFmpeg](https://ffmpeg.org) устанавливается отдельно и запускается как внешняя программа. У сборок из Homebrew и Scoop лицензия GPL-3.0-or-later.
 
-В Linux Tape динамически подключает системные GTK 3, GLib/GIO, Cairo, libpulse, libsecret, GStreamer, библиотеки Evolution Data Server, libical-glib и JSON-GLib. Для синтетических примеров сборка вызывает eSpeak NG. Эти программы и системные библиотеки устанавливаются из дистрибутива Linux отдельно от пакета Tape.
+В Linux Tape динамически подключает GTK 3, GLib/GIO, Cairo, libpulse, libsecret, GStreamer, библиотеки Evolution Data Server, libical-glib и JSON-GLib. Для синтетических примеров сборка вызывает eSpeak NG. В Ubuntu библиотеки устанавливаются как зависимости пакета.
+
+В Flatpak основную часть библиотек, FFmpeg и curl предоставляет среда GNOME. Пакет Tape включает клиентские библиотеки и схему Evolution Data Server, libical, libxml2 и ICU из Ubuntu 24.04 без изменений. Уведомления и лицензии находятся в `/app/share/licenses`, список исходных пакетов и их версий — в `/app/share/licenses/sources.txt`. Исходные тексты доступны в [архиве Ubuntu](https://launchpad.net/ubuntu/noble/+sources) по имени и версии исходного пакета.
 
 Структура стандартного промпта для итогов переведена из [Amanu](https://github.com/gsamat/amanu). Лицензия MIT, © 2026 Andrew Jones, © 2026 Samat Galimov.
 

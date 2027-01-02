@@ -33,6 +33,24 @@ xcrun notarytool store-credentials tape
 
 В GitHub Actions проекта Tape настроены секреты `TAPE_APT_SIGNING_KEY` для подписи и `TAPE_APT_DEPLOY_KEY` для записи только в репозиторий пакетов. Открытый ключ встроен в [tape.sources](../site/tape.sources). Для ротации сначала распространите новый ключ среди установленных клиентов. Удаление прежнего ключа до перехода пользователей прервёт их обновления.
 
+## Flatpak
+
+Tape публикует свой подписанный репозиторий по адресу `https://tape.makeitbeta.ru/flatpak/`. Установочный файл [tape.flatpakref](../site/tape.flatpakref) содержит открытый ключ и адрес Flathub для загрузки среды GNOME. Команды для пользователей приведены в [инструкции Linux](linux.md#установка-через-flatpak).
+
+1. Обновите номер версии и описание выпуска в [AppStream](../flatpak/io.github.region23.Tape.metainfo.xml). В Ubuntu 24.04 на x86-64 и ARM64 соберите и проверьте Tape по [инструкции](linux.md#сборка-из-исходников). Для каждой архитектуры выполните команды ниже от обычного пользователя.
+
+   ```sh
+   sudo apt install flatpak appstream-compose desktop-file-utils librsvg2-common dpkg-dev evolution-data-server-common
+   flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+   flatpak install --user org.gnome.Platform//51
+   scripts/flatpak.sh
+   ```
+
+2. На отдельной машине Linux с Flatpak, OSTree и GnuPG соберите в одном рабочем каталоге исходники этой версии, `build/flatpak-x86_64` и `build/flatpak-aarch64`. Для обновления восстановите предыдущий подписанный архив в `build/flatpak-repo`, предварительно сверив его с [контрольной суммой](../flatpak/repository.sha256). Для первого выпуска оставьте этот каталог пустым.
+3. Проверьте происхождение и содержимое обеих сборок. Запустите [scripts/flatpak-repository.sh](../scripts/flatpak-repository.sh) с `GNUPGHOME`, указывающим на локальное хранилище ключа Flatpak. Скрипт проверяет совпадение открытого ключа с установочным файлом, подписывает обе сборки и индексы, создаёт архив и контрольную сумму в `build/`. Приватный ключ и сертификат отзыва храните отдельно от проекта.
+4. Добавьте к релизу `vВЕРСИЯ` два файла — `Tape-ВЕРСИЯ-flatpak-repo.tar.gz` и его `.sha256`. Скопируйте содержимое файла с суммой в `flatpak/repository.sha256`. Опубликуйте изменения в основной ветке и запустите «Site» с проверкой Flatpak. Действие загрузит закреплённый архив, сверит сумму, установит приложение на чистой системе x86-64 и проверит запуск в Xvfb до развёртывания сайта.
+5. Проверьте установку по ссылке с сайта на обеих архитектурах, затем `flatpak update --user io.github.region23.Tape` на системе с предыдущей версией. Подпись приложения и индексов должна проверяться без отключения GPG.
+
 ## Сайт
 
 Сайт публикуется вручную действием «Site» в GitHub Actions. Изображения для сайта и README с придуманными встречами делает сценарий `--smoke-llm`, файлы `site-*.png`. Команда `scripts/site.sh ПАПКА` раскладывает их по местам.

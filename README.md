@@ -23,7 +23,14 @@ scoop bucket add region23 https://github.com/region23/scoop-bucket
 scoop install region23/tape
 ```
 
-Для **Ubuntu 24.04** на x86-64 и ARM64 подключите [репозиторий Tape](https://github.com/region23/apt) и установите приложение через APT. Открытый ключ подписи уже включён в файл источника.
+В **Linux** на x86-64 и ARM64 [настройте Flatpak](https://flatpak.org/setup/). Откройте [tape.flatpakref](https://tape.makeitbeta.ru/tape.flatpakref) в центре приложений или выполните команды ниже. Приложение и обновления поступают из подписанного репозитория Tape. Из Flathub загружается среда выполнения GNOME 51.
+
+```sh
+flatpak install --user https://tape.makeitbeta.ru/tape.flatpakref
+flatpak run io.github.region23.Tape
+```
+
+В **Ubuntu 24.04** на тех же архитектурах можно выбрать APT. Подключите [репозиторий Tape](https://github.com/region23/apt) и установите пакет. Открытый ключ подписи уже включён в файл источника.
 
 ```sh
 wget -qO tape.sources https://tape.makeitbeta.ru/tape.sources &&
@@ -33,7 +40,9 @@ sudo apt update && sudo apt install tape-recorder
 
 **При первой установке Tape нужен интернет.** Приложение автоматически скачает шесть базовых файлов из [Tape Models](https://github.com/region23/tape-models/releases/tag/models-2) общим объёмом около 76 МиБ. В «Настройки → Модели» одна шкала показывает загрузку всего комплекта. Дождитесь отметки «Установлено». После этого расшифровка работает без сети. При обновлении с 0.2.0 Tape использует уже проверенные файлы.
 
-В Ubuntu Tape обновляется вместе с системой. Для отдельного обновления закройте Tape и выполните `sudo apt update && sudo apt install tape-recorder`. [Ручная установка и сборка Linux](docs/linux.md). На Mac и в Windows откройте **Настройки → О программе → Обновления**. Нажмите значок двух листов справа в поле команды и завершите Tape через меню кассеты. Вставьте текст в терминал. На Mac это `brew update && brew upgrade --cask tape`. В Windows выполните в PowerShell сначала `scoop update`, затем `scoop update tape`.
+Для обновления через Flatpak закройте Tape и выполните `flatpak update io.github.region23.Tape`. Версия из APT обновляется с остальными пакетами Ubuntu. [Установка, обновление и удаление в Linux](docs/linux.md).
+
+На Mac и в Windows откройте **Настройки → О программе → Обновления**. Нажмите значок двух листов справа в поле команды и завершите Tape через меню кассеты. Вставьте текст в терминал. На Mac это `brew update && brew upgrade --cask tape`. В Windows выполните в PowerShell сначала `scoop update`, затем `scoop update tape`.
 
 ## Как пользоваться
 
@@ -45,7 +54,7 @@ sudo apt update && sudo apt install tape-recorder
 
 В [«Настройки → Модели»](docs/model-manager.md) можно проверить обновления, посмотреть занятое место и удалить дополнительные модели. Эта же страница доступна из «Спикеры». Tape скачает **Nemotron 3 Q8** для разделения голосов или **ReDimNet2 B2** для голосовых профилей, когда вы включите нужную модель.
 
-По умолчанию в папке `Документы/Tape` хранятся записи в MP3 и тексты в Markdown. В [пошаговой инструкции](https://tape.makeitbeta.ru/transcribe/?lang=ru) показано, как импортировать запись, проверить спикеров и открыть текст с таймкодами.
+Tape сохраняет записи в MP3 и тексты в Markdown. По умолчанию встречи лежат в `Документы/Tape`, а в версии Flatpak — в `~/.var/app/io.github.region23.Tape/data/tape/meetings`. В **Настройки → Общие → Папка встреч** можно открыть текущую папку или выбрать другую. В [пошаговой инструкции](https://tape.makeitbeta.ru/transcribe/?lang=ru) показано, как импортировать запись, проверить спикеров и открыть текст с таймкодами.
 
 <img src="docs/screens/meeting.png" width="700" alt="Карточка встречи: плеер, расшифровка, спикеры, итоги, календарь">
 
@@ -76,6 +85,7 @@ sudo apt update && sudo apt install tape-recorder
 - На Mac и в Windows записывается весь звук приложения, включая вкладки браузера. В Linux записывается выбранный поток PulseAudio или PipeWire через `pipewire-pulse`. Один поток может содержать звук нескольких вкладок.
 - Микрофон пишется, даже если вы выключили его в звонке. Чтобы вас не было слышно, поставьте Tape на паузу.
 - В Linux поиск событий включается отдельно в «Приватность» и требует Evolution Data Server. В браузерах для автозаписи нужна метка звонка у потока. Если Tape не предложил запись, выберите поток вручную.
+- В версии Flatpak недоступен запуск при входе в систему. Для автозаписи откройте Tape и сверните окно.
 - В Windows автозапись и календарь пока недоступны.
 
 Что именно проверено, записано в [журнале](docs/verification.md).

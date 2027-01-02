@@ -2,6 +2,7 @@ namespace tape
 
 test "update commands are plain terminal input without a trailing newline" {
     assert update_command(.Linux) == "sudo apt update && sudo apt install tape-recorder"
+    assert update_command(.Linux, true) == "flatpak update io.github.region23.Tape"
     assert update_command(.MacOs) == "brew update && brew upgrade --cask tape"
     assert update_command(.Windows) == "scoop update\r\nscoop update tape"
 }
