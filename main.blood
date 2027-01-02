@@ -397,7 +397,8 @@ priv fn ui_step(mut a: App) needs { Machine } {
         }
     }
     let delay: i32 = if a.phase is .Starting | .Recording { 65 }
-        else if a.playing || (a.page == 23 && Desktop.visible(1)) || (a.page == 200 && a.packs.task != .Idle) { 100 }
+        else if a.page == 200 && a.packs.task != .Idle && Desktop.visible(1) { 40 }
+        else if a.playing || (a.page == 23 && Desktop.visible(1)) { 100 }
         else { 350 }
     let action = Desktop.poll(delay)
     ready_tick(mut a)

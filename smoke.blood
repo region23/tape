@@ -779,26 +779,70 @@ priv fn smoke_model_progress(mut a: App) -> u8 needs { Machine } fails { std.sys
     let dir = std.r#test.TempDir.new_in(a.home, "tape-progress")?
     defer std.r#test.TempDir.close_quiet(move dir)
     let path = dir.join("data")?
-    let item = ModelTransfer { done: 1, name: "silero_vad.onnx", path: path.clone(), size: 2 * 1048576 }
+    let catalog = initial_catalog()
+    let scale = model_scale(catalog, 8)
+    let cancel = tr(a.prefs.ai.english, "Отменить загрузку", "Cancel download")
     a.packs.task = .Startup
-    refresh_model_meter(mut a, item, 6)
+    a.packs.ready = false
+    refresh_model_meter(mut a, ModelTransfer {}, scale)
     settings_page(mut a, 200)?
-    if field(211) != "0" || !field(212).contains(item.name) { return 1 }
-    std.sys.Fs.write(path, Vec.filled<u8>(1310720, 0))?
-    refresh_model_meter(mut a, item, 6)
-    if field(211) != "62" || field(214) != "62%" || !field(213).contains(tr(a.prefs.ai.english, "Осталось", "remaining")) { return 1 }
-    snapshot(a, 1, "progress")?
-    Desktop.resize(964, 650)
-    snapshot(a, 1, "progress-wide")?
-    Desktop.resize(764, 540)
-    std.sys.Fs.write(path, Vec.filled<u8>(item.size, 0))?
-    refresh_model_meter(mut a, item, 6)
-    if field(211) != "100" || field(214) != "100%" { return 1 }
-    let next = ModelTransfer { done: 2, name: "tinylid.bin", path: dir.join("next")?, size: 4443098 }
-    refresh_model_meter(mut a, next, 6)
-    if field(211) != "0" || !field(212).contains(next.name) { return 1 }
+    if field(211) != "0" || field(208) != cancel { return 1 }
+    let boundaries = ["0", "48", "50", "56", "63", "97", "100"]
+    for i in 0..6 {
+        let w = catalog.files[i]
+        let item = ModelTransfer { done: i, name: w.name.clone(), path: path.clone(), size: w.size }
+        std.sys.Fs.write(path, [])?
+        refresh_model_meter(mut a, item, scale)
+        if field(211) != boundaries[i] || !field(212).contains(w.name) { return 1 }
+        if i == 1 { snapshot(a, 1, "progress-next")? }
+        let fd = std.sys.Fs.open(path, .ReadWriteNoFollow)?
+        defer std.sys.Fs.close(move fd)?
+        if i == 0 || i == 4 {
+            let _ = std.sys.Fs.write_at(fd, w.size/2-1, [0])?
+            refresh_model_meter(mut a, item, scale)
+            if !field(213).contains(tr(a.prefs.ai.english, "Осталось", "remaining")) { return 1 }
+            if i == 0 { snapshot(a, 1, "progress-first")? }
+            else {
+                if field(214) != "80%" { return 1 }
+                snapshot(a, 1, "progress")?
+                Desktop.resize(964, 650)
+                snapshot(a, 1, "progress-wide")?
+                Desktop.resize(764, 540)
+                Desktop.appearance(true)
+                snapshot(a, 1, "progress-dark")?
+                Desktop.appearance(false)
+            }
+        }
+        let _ = std.sys.Fs.write_at(fd, w.size-1, [0])?
+        refresh_model_meter(mut a, item, scale)
+        if field(211) != boundaries[i+1] || field(214) != "${boundaries[i+1]}%" { return 1 }
+        if i == 0 { snapshot(a, 1, "progress-boundary")? }
+        if i == 5 { snapshot(a, 1, "progress-full")? }
+        refresh_model_meter(mut a, ModelTransfer { done: i+1 }, scale)
+        if field(211) != boundaries[i+1] { return 1 }
+    }
+    // A single update can move between all three cards without leaving the page.
+    a.packs.ready = true
+    a.packs.task = .Update
+    for i in 6..8 {
+        let w = catalog.files[i]
+        let optional = ModelTransfer { done: i, name: w.name.clone(), path: path.clone(), size: w.size }
+        refresh_model_meter(mut a, optional, scale)
+        if field(212) != w.name || field(208) != cancel || field(211) != "${catalog.files[5].size * 100 / w.size}" { return 1 }
+        snapshot(a, 1, if i == 6 { "progress-nemotron" } else { "progress-redim" })?
+    }
     click(mut a, 208)?
     if !a.packs.cancelled { return 1 }
+    a.packs.task = .Idle
+    a.packs.meter = ModelMeter {}
+    voice_models_page(a)
+    if !field(208).is_empty() || !field(211).is_empty() { return 1 }
+    snapshot(a, 1, "progress-ready")?
+    a.packs.task = .Check
+    voice_models_page(a)
+    if field(208) != tr(a.prefs.ai.english, "Отменить проверку обновлений", "Cancel update check") { return 1 }
+    Desktop.resize(964, 650)
+    snapshot(a, 1, "progress-check-wide")?
     std.sys.write_text(model_path(a.home, "verified.txt"), "progress=ok")?
     0
 }

@@ -34,6 +34,8 @@ typedef struct {
     bool hidden, checked, hovered;
     uint8_t levels[22];
     bool silent;
+    int32_t cuts[5];
+    int cut_count;
 } Widget;
 typedef struct {
     Widget items[256];
@@ -136,7 +138,7 @@ static const WCHAR *symbol(const WCHAR *name) {
         {L"arrow.clockwise",L"\ue72c"}, {L"arrow.counterclockwise",L"\ue7a7"},
         {L"power",L"\ue7e8"}, {L"checkmark.shield",L"\ue72e"}, {L"person.2",L"\ue716"},
         {L"sparkles",L"\ue8bc"}, {L"macwindow",L"\ue737"}, {L"calendar",L"\ue787"},
-        {L"chevron.left",L"\ue76b"},{L"chevron.right",L"\ue76c"}, {L"xmark",L"\ue711"},
+        {L"chevron.left",L"\ue76b"},{L"chevron.right",L"\ue76c"}, {L"xmark",L"\ue711"}, {L"xmark.circle",L"\uea39"},
         {L"checkmark",L"\ue73e"}, {L"checkmark.circle",L"\ue73e"}, {L"checkmark.circle.fill",L"\ue73e"},
         {L"arrow.up.forward.square",L"\ue8a7"}, {L"slider.horizontal.3",L"\ue9e9"},
         {L"doc.text",L"\ue8a5"}, {L"doc.on.doc",L"\ue8c8"}, {L"list.clipboard",L"\ue9d5"}, {L"text.badge.checkmark",L"\ue9d5"},
@@ -333,6 +335,10 @@ void tape_appearance(bool use_dark) {
     if (side) DeleteObject(side);
     bg = CreateSolidBrush(surface()); side = CreateSolidBrush(sidebar());
     for (int j=0; j<2; ++j) if (tape_windows[j]) InvalidateRect(tape_windows[j],NULL,TRUE);
+    for (int i=0; i<forms[1].count; ++i) {
+        Widget *v=&forms[1].items[i];
+        if (v->cut_count && v->h) InvalidateRect(v->h,NULL,FALSE);
+    }
 }
 
 // The command's value and the copy glyph each need a separate accessible
@@ -489,6 +495,77 @@ static LRESULT CALLBACK copy_hover(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR 
     } else if (msg==WM_NCDESTROY) RemoveWindowSubclass(h,copy_hover,id);
     return DefSubclassProc(h,msg,wp,lp);
 }
+// Keep the native progress range and accessibility provider. Only a multi-file
+// download needs custom painting. All positions share a single 0..10000 scale.
+static void progress_shape(HDC dc,RECT r,bool first,bool last,COLORREF color) {
+    int outer=min(r.bottom-r.top,r.right-r.left), inner=min(outer,px(4));
+    if ((first || last) && outer>inner) {
+        rounded(dc,r,outer,color,color);
+        // Keep the outer cap intact and tighten the curve next to a gap.
+        if (first) r.left+=(outer-inner+1)/2;
+        if (last) r.right-=(outer-inner+1)/2;
+    }
+    rounded(dc,r,inner,color,color);
+}
+static void paint_progress(Widget *v,HDC dc) {
+    RECT r;
+    GetClientRect(v->h,&r);
+    FillRect(dc,&r,bg);
+    int width=r.right, height=min(r.bottom,px(8)), gap=px(3);
+    int top=(r.bottom-height)/2;
+    int filled=MulDiv(width,(int)SendMessageW(v->h,PBM_GETPOS,0,0),10000);
+    COLORREF track=dark ? RGB(79,79,84) : RGB(220,221,225);
+    COLORREF tint=dark ? RGB(92,170,255) : RGB(0,104,197);
+    int left=0;
+    for (int i=0; i<=v->cut_count; ++i) {
+        int right=i==v->cut_count ? width : MulDiv(width,v->cuts[i],10000)-gap/2;
+        if (right>left) {
+            RECT part={left,top,right,top+height};
+            bool first=i==0, last=i==v->cut_count;
+            progress_shape(dc,part,first,last,filled>=right ? tint : track);
+            if (filled>left && filled<right) {
+                int saved=SaveDC(dc);
+                if (saved) {
+                    IntersectClipRect(dc,left,top,filled,part.bottom);
+                    progress_shape(dc,part,first,last,tint);
+                    RestoreDC(dc,saved);
+                }
+            }
+        }
+        left=right+gap;
+    }
+}
+static LRESULT CALLBACK progress_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data) {
+    Widget *v=(Widget *)data;
+    if (msg==WM_NCDESTROY) RemoveWindowSubclass(h,progress_proc,id);
+    if (v->cut_count) {
+        if (msg==WM_ERASEBKGND) return TRUE;
+        if (msg==WM_PAINT) {
+            PAINTSTRUCT ps;
+            HDC dc=BeginPaint(h,&ps);
+            paint_progress(v,dc);
+            EndPaint(h,&ps);
+            return 0;
+        }
+        if (msg==WM_PRINTCLIENT || (msg==WM_PRINT && (lp&PRF_CLIENT))) {
+            paint_progress(v,(HDC)wp);
+            return 0;
+        }
+        if (msg==WM_SIZE) InvalidateRect(h,NULL,FALSE);
+    }
+    return DefSubclassProc(h,msg,wp,lp);
+}
+void tape_progress(int tag,int value,const int32_t *cuts,size_t count) {
+    Widget *v=lookup(tag);
+    if (!v || !v->h || v->kind!=34 || count>ARRAYSIZE(v->cuts) || (count && !cuts)) return;
+    for (size_t i=0; i<count; ++i) {
+        if (cuts[i]<=(i ? cuts[i-1] : 0) || cuts[i]>=10000) return;
+    }
+    if (count) memcpy(v->cuts,cuts,count*sizeof(*cuts));
+    v->cut_count=(int)count;
+    SendMessageW(v->h,PBM_SETPOS,max(0,min(value,10000)),0);
+    InvalidateRect(v->h,NULL,FALSE);
+}
 void tape_set_icon(int tag,SLICE(label),SLICE(glyph)) {
     Widget *v=lookup(tag);
     if (!v || v->kind!=33 || !v->h) return;
@@ -559,8 +636,9 @@ void tape_control(int k,int tag,int x,int y,int w,int h,SLICE(label),SLICE(value
     }
     if (k==34 && v->h) {
         command_name(v->h,s);
-        SendMessageW(v->h,PBM_SETRANGE32,0,100);
-        SendMessageW(v->h,PBM_SETPOS,_wtoi(v->value),0);
+        SetWindowSubclass(v->h,progress_proc,1,(DWORD_PTR)v);
+        SendMessageW(v->h,PBM_SETRANGE32,0,10000);
+        SendMessageW(v->h,PBM_SETPOS,_wtoi(v->value)*100,0);
     }
     if (k==12) SetWindowTextW(v->h,v->value);
     if (k==10 || k==11 || k==21 || k==32) {
@@ -595,7 +673,7 @@ void tape_set(int tag,SLICE(value),bool add) {
     }
     // Do not pull the knob from under the mouse.
     if (v->kind==30) { if (GetCapture()!=v->h) SendMessageW(v->h,TBM_SETPOS,TRUE,_wtoi(s)); free(s); return; }
-    if (v->kind==34) { SendMessageW(v->h,PBM_SETPOS,_wtoi(s),0); free(s); return; }
+    if (v->kind==34) { SendMessageW(v->h,PBM_SETPOS,_wtoi(s)*100,0); free(s); return; }
     if (add && (v->kind==12 || v->kind==19))
         SendMessageW(v->h,*s ? CB_ADDSTRING : CB_RESETCONTENT,0,(LPARAM)s);
     else if (v->kind==19) SendMessageW(v->h,CB_SETCURSEL,_wtoi(s),0);
@@ -640,7 +718,7 @@ size_t tape_get(int tag,char *out,size_t cap) {
     if (!v || !v->h) return 0;
     if (v->kind==34) {
         WCHAR n[16];
-        swprintf(n,16,L"%d",(int)SendMessageW(v->h,PBM_GETPOS,0,0));
+        swprintf(n,16,L"%d",(int)SendMessageW(v->h,PBM_GETPOS,0,0)/100);
         return utf8(n,out,cap);
     }
     if (v->kind==9 || v->kind==19 || v->kind==30) {

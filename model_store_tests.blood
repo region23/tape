@@ -103,17 +103,70 @@ test "model installer refuses non-directory and redirected pack paths" {
     }
 }
 
-test "download progress uses actual bytes, follows retries and bounds percentages" {
-    let item = ModelTransfer { name: "echo.onnx", done: 5, size: 4 * 1048576 }
-    let half = model_meter(item, 2097152, 6, false)
-    assert half.title == "Файл 6 из 6   ·   echo.onnx"
-    assert half.percent == 50
+test "a single optional download uses actual bytes, follows retries and bounds percentages" {
+    let scale = model_scale(initial_catalog(), 7)
+    let item = ModelTransfer { name: "nemotron-q8.gguf", done: 6, size: 4 * 1048576 }
+    let half = model_meter(item, 2097152, scale, false)
+    assert half.title == item.name && half.cuts.is_empty()
+    assert half.value == 5000
     assert half.detail == "Загружено 2,0 из 4,0 МиБ   ·   Осталось 2,0 МиБ"
-    assert model_meter(item, 0, 6, true).percent == 0
-    assert model_meter(item, 1048576, 6, true).detail.contains("3.0 MiB remaining")
-    assert model_meter(item, item.size-1, 6, true).percent == 99
-    assert model_meter(item, item.size-1, 6, false).detail.contains("<0,1 МиБ")
-    assert model_meter(item, item.size+1, 6, false).percent == 100
-    assert model_meter(item, item.size, 6, true).detail.contains("Verifying")
-    assert model_meter(ModelTransfer { done: 6 }, 0, 6, false).percent == 100
+    assert model_meter(item, 0, scale, true).value == 0
+    assert model_meter(item, 1048576, scale, true).detail.contains("3.0 MiB remaining")
+    assert model_meter(item, item.size-1, scale, true).value == 9999
+    assert model_meter(item, item.size-1, scale, false).detail.contains("<0,1 МиБ")
+    assert model_meter(item, item.size+1, scale, false).value == 10000
+    assert model_meter(item, item.size, scale, true).detail.contains("Verifying")
+    assert model_meter(ModelTransfer { done: 6 }, 0, scale, false, .Nemotron).value == 0
+    assert model_meter(ModelTransfer { done: 7 }, 0, scale, true, .Nemotron).value == 10000
+}
+
+test "progress follows the file across cards and keeps the base count separate" {
+    let catalog = initial_catalog()
+    let scale = model_scale(catalog, 8)
+    let card = ModelCard.Redim
+    for i in 0..8 {
+        let w = catalog.files[i]
+        let item = ModelTransfer { name: w.name.clone(), done: i, size: w.size }
+        let meter = model_meter(item, 0, scale, true, card)
+        if i < 6 {
+            assert meter.card == .Base
+            assert meter.title == "File ${i+1} of 6   ·   ${w.name}"
+        } else {
+            assert meter.card == (if i == 6 { ModelCard.Nemotron } else { ModelCard.Redim })
+            assert meter.title == w.name
+        }
+        card = meter.card
+        assert model_meter(ModelTransfer { done: i+1 }, 0, scale, false, card).card == card
+    }
+}
+
+test "weighted progress stays at each boundary through verification and file changes" {
+    let catalog = initial_catalog()
+    let scale = model_scale(catalog, 8)
+    assert scale.cuts == [4800, 5076, 5634, 6386, 9715]
+    let previous: i32 = 0
+    for i in 0..6 {
+        let w = catalog.files[i]
+        let item = ModelTransfer { done: i, name: w.name.clone(), size: w.size }
+        let start = model_meter(item, 0, scale, false)
+        assert start.value == previous && start.cuts == scale.cuts
+        if i == 1 { assert start.detail == "Загружено 36,5 из 76,0 МиБ   ·   Осталось 39,5 МиБ" }
+        let halfway = model_meter(item, w.size/2, scale, true)
+        let end = model_meter(item, w.size, scale, true)
+        assert previous < halfway.value && halfway.value < end.value
+        assert end.value == model_meter(ModelTransfer { done: i+1 }, 0, scale, true).value
+        assert (end.value == 10000) == (i == 5)
+        previous = end.value
+    }
+}
+
+test "updates use target sizes and a retry preserves verified files" {
+    let c = initial_catalog()
+    c.version = 3
+    for i in 0..6 { c.files[i].size = if i == 0 { 5 } else { 1 } }
+    let scale = model_scale(c)
+    assert scale.cuts == [5000, 6000, 7000, 8000, 9000]
+    let retry = ModelTransfer { done: 3, name: c.files[3].name.clone(), size: 1 }
+    assert model_meter(retry, 0, scale, true).value == 7000
+    assert model_meter(retry, 9, scale, true).value == 8000
 }

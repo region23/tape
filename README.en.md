@@ -23,7 +23,7 @@ scoop bucket add region23 https://github.com/region23/scoop-bucket
 scoop install region23/tape
 ```
 
-**The first launch of Tape 0.2.0 requires an internet connection.** Tape automatically downloads six core models from [Tape Models](https://github.com/region23/tape-models/releases/tag/models-2). They take up about 76 MiB. Check the download status in **Settings → Models**. Once the files are ready, you can transcribe meetings offline.
+**A fresh installation of Tape needs an internet connection on first launch.** Tape automatically downloads six core files from [Tape Models](https://github.com/region23/tape-models/releases/tag/models-2), about 76 MiB in total. In **Settings → Models**, one progress bar tracks the entire pack. Once it shows **Installed**, you can transcribe meetings offline. Upgrading from 0.2.0 reuses verified files.
 
 To update Tape, open **Settings → About → Updates**. Click the copy icon at the right end of the command field and quit Tape from the cassette menu. Paste the command into your terminal. On macOS, run `brew update && brew upgrade --cask tape`. On Windows, run `scoop update` followed by `scoop update tape` in PowerShell.
 
@@ -51,7 +51,7 @@ Tape lets you choose the interface, speech recognition and summary languages ind
 
 New installations use **Auto**. If you used the old two-pass setting, updating Tape switches it to **Auto**. If you selected Russian, English or Ukrainian manually, Tape keeps your choice.
 
-**Tape 0.2.0** for Mac and Windows uses [TinyASR-RU-IT v2 by alesha-pro](docs/speech.md) for all three languages. The model was fine-tuned for conversational Russian mixed with English technical terms. It runs on your computer without a separate server.
+**Tape 0.2.1** for Mac and Windows uses [TinyASR-RU-IT v2 by alesha-pro](docs/speech.md) for all three languages. The model was fine-tuned for conversational Russian mixed with English technical terms. It runs on your computer without a separate server.
 
 ## Optional summaries
 

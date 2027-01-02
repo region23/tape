@@ -3,11 +3,36 @@ namespace tape
 @derive(Copy, Eq)
 priv enum ModelTask { Idle, Startup, Verify, Check, Daily, Update, Nemotron, Redim }
 
+// A single task may download files for several cards, including during repairs.
+@derive(Copy, Eq)
+priv enum ModelCard { Base, Nemotron, Redim }
+
+// The first six files always form one pack. Use the target catalog, including
+// during updates, so the scale never changes as individual files are verified.
+priv struct ModelScale {
+    offsets: Vec<u64>
+    cuts: Vec<i32>
+    files: u64
+}
+
+priv fn model_scale(c: ModelCatalog, files: u64 = 6) -> ModelScale {
+    let offsets: Vec<u64> = [0]
+    let cuts: Vec<i32> = []
+    for i in 0..6 { offsets.push(offsets[i] + c.files[i].size) }
+    for i in 1..6 {
+        let cut = (offsets[i] * 10000 / offsets[6]).to_i32()
+        if cut > 0 && !cuts.contains(cut) { cuts.push(cut) }
+    }
+    ModelScale { offsets, cuts, files }
+}
+
 @derive(Eq)
 priv struct ModelMeter {
+    card: ModelCard = .Base
     title: str = ""
     detail: str = ""
-    percent: u64 = 0
+    value: i32 = 0
+    cuts: Vec<i32> = []
 }
 
 priv struct ModelState {
@@ -28,10 +53,9 @@ priv fn start_models(mut a: App) needs { Machine } fails { std.sys.IoError } {
     let cold = tape.speech.active_pack(model_root(a.home)) == 0
     a.packs.ready = false
     a.packs.task = .Startup
-    a.packs.meter = model_meter(ModelTransfer {}, 0, 6, a.prefs.ai.english)
-    if cold {
-        settings_page(mut a, 200)?
-    }
+    let c = current_catalog(model_root(a.home)) ?? initial_catalog()
+    a.packs.meter = model_meter(ModelTransfer {}, 0, model_scale(c), a.prefs.ai.english)
+    if cold { settings_page(mut a, 200)? }
 }
 
 priv fn model_worker(root: str, task: ModelTask, catalog: Option<ModelCatalog>, nemotron: bool, redim: bool,
@@ -63,46 +87,72 @@ priv fn model_mib(tenths: u64, en: bool) -> str {
     "${tenths / 10}$sep${tenths % 10}"
 }
 
-priv fn model_meter(item: ModelTransfer, received: u64, total: u64, en: bool) -> ModelMeter {
-    let n = item.done
-    if item.size == 0 {
-        return ModelMeter {
-            title: if n >= total { tr(en, "Сохраняем модели…", "Saving models…") }
-                else { tr(en, "Проверяем локальные файлы…", "Checking local files…") },
-            detail: tr(en, "Проверено файлов · $n из $total", "Files verified · $n of $total"),
-            percent: n * 100 / total
-        }
-    }
-    let bytes = std.num.min(received, item.size)
+priv fn model_bytes(bytes: u64, total: u64, en: bool) -> str {
     // Use the same rounded total for both parts of the display.
-    let full = (item.size * 10 + 524288) / 1048576
+    let full = (total * 10 + 524288) / 1048576
     let part = (bytes * 10 + 524288) / 1048576
     let fraction = tr(en, "<0,1", "<0.1")
     let loaded = if part == 0 && bytes > 0 { fraction.clone() } else { model_mib(part, en) }
     let size = model_mib(full, en)
     let left = if full == part { fraction } else { model_mib(full - part, en) }
-    let title = if item.name == "nemotron-q8.gguf" { "Nemotron 3 Q8" }
-        else if item.name == "redimnet2-b2.onnx" { "ReDimNet2 B2" }
-        else { tr(en, "Файл ${n + 1} из $total", "File ${n + 1} of $total") }
-    let detail = if bytes == item.size {
-        tr(en, "Загружено $size МиБ · Проверяем файл…", "Downloaded $size MiB · Verifying file…")
-    } else {
-        tr(en, "Загружено $loaded из $size МиБ   ·   Осталось $left МиБ", "Downloaded $loaded of $size MiB   ·   $left MiB remaining")
+    if bytes == total {
+        return tr(en, "Загружено $size МиБ · Проверяем файл…", "Downloaded $size MiB · Verifying file…")
     }
-    ModelMeter { title: "$title   ·   ${item.name}", detail, percent: bytes * 100 / item.size }
+    tr(en, "Загружено $loaded из $size МиБ   ·   Осталось $left МиБ", "Downloaded $loaded of $size MiB   ·   $left MiB remaining")
+}
+
+priv fn model_meter(item: ModelTransfer, received: u64, scale: ModelScale, en: bool, checking: ModelCard = .Base) -> ModelMeter {
+    let n = item.done
+    let card = match item.name {
+        "" => checking
+        "nemotron-q8.gguf" => ModelCard.Nemotron
+        "redimnet2-b2.onnx" => ModelCard.Redim
+        _ => ModelCard.Base
+    }
+    let title = if item.size == 0 {
+        if n >= scale.files { tr(en, "Сохраняем модели…", "Saving models…") }
+        else { tr(en, "Проверяем локальные файлы…", "Checking local files…") }
+    } else if card == .Base {
+        tr(en, "Файл ${n + 1} из 6   ·   ${item.name}", "File ${n + 1} of 6   ·   ${item.name}")
+    } else { item.name.clone() }
+    let detail = if item.size == 0 { tr(en, "Проверено файлов · $n из ${scale.files}", "Files verified · $n of ${scale.files}") } else { "" }
+    let bytes = std.num.min(received, item.size)
+    if card == .Base {
+        // done advances only after verification, including cache hits. A retry
+        // can lose bytes in the open file but never in the preceding segments.
+        let total = scale.offsets[6]
+        bytes = std.num.min(total, scale.offsets[std.num.min(n, 6)] + bytes)
+        if item.size > 0 || n > 0 && n < 6 { detail = model_bytes(bytes, total, en) }
+        return ModelMeter { card, title, detail, value: (bytes * 10000 / total).to_i32(), cuts: scale.cuts.clone() }
+    }
+    // Checks of the base files do not advance a single-file optional download.
+    let value = if item.size > 0 {
+        detail = model_bytes(bytes, item.size, en)
+        (bytes * 10000 / item.size).to_i32()
+    } else if n >= scale.files || card == .Nemotron && n >= 7 { 10000 } else { 0 }
+    ModelMeter { card, title, detail, value }
 }
 
 // curl writes into a private file. The size on disk includes only real bytes,
 // so the meter also follows a retry that truncates the partial file.
-priv fn refresh_model_meter(mut a: App, item: ModelTransfer, total: u64) needs { std.sys.Fs, Desktop } {
-    let bytes = if !item.path.is_empty() && (try std.sys.Fs.lstat(item.path)) is .Ok(st) && st.kind == .File { st.len } else { 0 }
-    let next = model_meter(item, bytes, total, a.prefs.ai.english)
+priv fn refresh_model_meter(mut a: App, item: ModelTransfer, scale: ModelScale) needs { std.sys.Fs, std.sys.Env, Desktop } {
+    let size: Option<u64> = if !item.path.is_empty() && (try std.sys.Fs.lstat(item.path)) is .Ok(st) && st.kind == .File { .Some(st.len) } else { .None }
+    let bytes = size ?? 0
+    let next = model_meter(item, bytes, scale, a.prefs.ai.english, a.packs.meter.card)
+    // The worker may have renamed the file between taking the snapshot and lstat.
+    if item.size > 0 && size.is_none() && next.card == a.packs.meter.card && next.value < a.packs.meter.value { return }
     if a.packs.meter == next { return }
     if a.page == 200 && Desktop.visible(1) {
-        Desktop.set(212, next.title, false)
-        Desktop.set(213, next.detail, false)
-        Desktop.set(211, "${next.percent}", false)
-        Desktop.set(214, "${next.percent}%", false)
+        let old = a.packs.meter
+        if old.card != next.card {
+            a.packs.meter = next
+            voice_models_page(a)
+            return
+        }
+        if old.title != next.title { Desktop.set(212, next.title, false) }
+        if old.detail != next.detail { Desktop.set(213, next.detail, false) }
+        if old.value != next.value || old.cuts != next.cuts { Desktop.progress(211, next.value, next.cuts) }
+        if old.value / 100 != next.value / 100 { Desktop.set(214, "${next.value / 100}%", false) }
     }
     a.packs.meter = next
 }
@@ -124,8 +174,14 @@ priv fn run_models(mut a: App) needs { Machine, ModelHash } {
     let stop = Atomic.new<bool>(false)
     a.packs.cancelled = false
     let checking = task is .Check | .Daily
-    a.packs.status = if checking { tr(en, "Проверяем обновления…", "Checking for updates…") } else { "" }
-    a.packs.meter = model_meter(ModelTransfer {}, 0, total, en)
+    a.packs.status = ""
+    let target = match task {
+        .Nemotron => ModelCard.Nemotron
+        .Redim => ModelCard.Redim
+        _ => ModelCard.Base
+    }
+    let scale = if catalog is .Some(c) { model_scale(c, total) } else { model_scale(initial_catalog(), total) }
+    a.packs.meter = model_meter(ModelTransfer {}, 0, scale, en, target)
     if a.page == 200 && Desktop.visible(1) { voice_models_page(a) }
     let result = scope {
         let worker = fork { model_worker(root, task, catalog, nemotron, redim, progress, stop) }
@@ -139,9 +195,9 @@ priv fn run_models(mut a: App) needs { Machine, ModelHash } {
             else { ui_step(mut a) }
             if !checking && !a.quit && !a.packs.cancelled {
                 let item = progress.with { mut current => current.clone() }
-                refresh_model_meter(mut a, item, total)
+                refresh_model_meter(mut a, item, scale)
                 if a.demo && !item.name.is_empty() && captured != item.name &&
-                    a.packs.meter.percent >= 15 && a.packs.meter.percent < 100 {
+                    a.packs.meter.value >= 1500 && a.packs.meter.value < 10000 {
                     captured = item.name.clone()
                     snapshot(a, 1, "transfer-$captured") catch { e => std.sys.Stdio.eprintln(io_message(e, en)) }
                 }
@@ -153,7 +209,6 @@ priv fn run_models(mut a: App) needs { Machine, ModelHash } {
     a.packs.meter = ModelMeter {}
     if a.quit { return }
     let issue = if a.packs.cancelled { ModelIssue.Cancelled } else { result.issue }
-    a.packs.status = ""
     if issue != .None && issue != .Cleanup {
         if task != .Daily { a.packs.status = model_problem(issue, en) }
         if task is .Startup | .Verify { a.packs.ready = false }

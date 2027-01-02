@@ -4,19 +4,38 @@ priv fn voice_model(model: tape.speech.Extractor) -> str {
     if model == .ReDimNet2 { "ReDimNet2 B2" } else { "WeSpeaker ResNet34" }
 }
 
-priv fn model_row(a: App, id: i32, y: i32, installed: bool, enabled: bool, title: str, size: str, description: str)
-    needs { Desktop }
+// Return the card's bottom edge so only the active row needs extra height.
+priv fn model_progress(a: App, y: i32, title: str) -> i32 needs { Desktop } {
+    let en = a.prefs.ai.english
+    let meter = a.packs.meter
+    group_box(238, y, 500, 110)
+    text_at(252, y+9, 472, title)
+    Desktop.control(1, 212, 252, y+31, 472, 21, meter.title, "")
+    let label = if meter.card == .Base { tr(en, "Загрузка комплекта TinyASR", "TinyASR pack download") }
+        else { tr(en, "Загрузка модели", "Model download") }
+    Desktop.control(34, 211, 252, y+58, 381, 14, label, "${meter.value / 100}")
+    Desktop.progress(211, meter.value, meter.cuts)
+    Desktop.control(1, 214, 644, y+54, 46, 21, "${meter.value / 100}%", "")
+    icon_button(208, 694, y+49, tr(en, "Отменить загрузку", "Cancel download"), "xmark.circle")
+    Desktop.control(1, 213, 252, y+78, 472, 21, meter.detail, "")
+    y+110
+}
+
+priv fn model_row(a: App, id: i32, y: i32, active: bool, installed: bool, enabled: bool, title: str, size: str, description: str)
+    -> i32 needs { Desktop }
 {
     let en = a.prefs.ai.english
-    group_box(238, y, 500, 74)
+    if active { return model_progress(a, y, "$title · $size") }
+    group_box(238, y, 500, 70)
     text_at(252, y+9, 278, "$title · $size")
-    text_at(252, y+38, 400, description, 1, 30)
+    text_at(252, y+36, 411, description, 1)
     if installed && !enabled {
         button(id+5, 550, y+4, 100, tr(en, "Удалить", "Remove"), 31)
         Desktop.enable(id+5, a.packs.task == .Idle && a.step == .Idle, "")
     }
     toggle(id, 680, y+24, title, enabled)
     Desktop.enable(id, a.packs.task == .Idle && a.step == .Idle && (enabled || a.packs.ready), "")
+    y+70
 }
 
 priv fn voice_models_page(a: App) needs { Desktop, std.sys.Fs, std.sys.Env } {
@@ -39,43 +58,51 @@ priv fn voice_models_page(a: App) needs { Desktop, std.sys.Fs, std.sys.Env } {
     let red_mb = (c.files[7].size + 524288) / 1048576
     let space = used / 1048576
     text_at(565, 27, 169, tr(en, "На диске · $space МиБ", "Disk usage · $space MiB"), 1)
-    text_at(238, 72, 500, tr(en, "Распознавание речи", "Speech recognition"), 2)
-    group_box(238, 102, 500, 92)
+    text_at(238, 67, 500, tr(en, "Распознавание речи", "Speech recognition"), 2)
     let title = if v > 2 { tr(en, "TinyASR-RU-IT · комплект №$v", "TinyASR-RU-IT · pack $v") } else { "TinyASR-RU-IT v2 · RU / EN / UK" }
-    text_at(252, 114, 462, title)
-    text_at(252, 139, 462, tr(en, "6 файлов · $mb МиБ. Распознавание, выбор языка, подавление эха и разделение голосов.", "6 files · $mb MiB. Transcription, language detection, echo cancellation and speaker diarization."), 1, 42)
-    let installing = busy && !(a.packs.task is .Check | .Daily)
-    if installing {
-        let meter = a.packs.meter
-        Desktop.control(0, 212, 238, 199, 361, 21, meter.title, "")
-        Desktop.control(34, 211, 238, 223, 306, 14, tr(en, "Загрузка модели", "Model download"), "${meter.percent}")
-        Desktop.control(1, 214, 554, 219, 47, 21, "${meter.percent}%", "")
-        Desktop.control(1, 213, 238, 242, 500, 21, meter.detail, "")
-        button(208, 612, 204, 126, tr(en, "Отменить", "Cancel"))
-    } else if busy {
-        button(208, 236, 201, 188, tr(en,"Отменить","Cancel"))
+    let checking = a.packs.task is .Check | .Daily
+    let installing = busy && !checking
+    let basic = installing && a.packs.meter.card == .Base
+    let nem_active = installing && a.packs.meter.card == .Nemotron
+    let red_active = installing && a.packs.meter.card == .Redim
+    let base_end = if basic {
+        model_progress(a, 96, title)
+    } else {
+        group_box(238, 96, 500, 84)
+        text_at(252, 105, 329, title)
+        if a.packs.ready {
+            text_at(595, 105, 132, tr(en, "✓ Установлено", "✓ Installed"), 23)
+        }
+        text_at(252, 131, 472, tr(en, "6 файлов · $mb МиБ. Распознавание, выбор языка, подавление эха и разделение голосов.", "6 files · $mb MiB. Transcription, language detection, echo cancellation and speaker diarization."), 1, 40)
+        180
+    }
+
+    text_at(238, base_end+14, 500, tr(en, "Дополнительные модели", "Optional models"), 2)
+    let nem = tape.speech.installed(.Nemotron)
+    let red = tape.speech.installed(.ReDimNet2)
+    let nem_end = model_row(a, 201, base_end+42, nem_active, nem, a.prefs.nemotron, "Nemotron 3 Q8", tr(en,"$nem_mb МиБ","$nem_mb MiB"),
+        if nem { tr(en,"Разделение голосов вместо sherpa-onnx.","Diarization in place of sherpa-onnx.") }
+        else { tr(en,"Включите, чтобы скачать модель разделения голосов.","Turn on to download the diarization model.") })
+    let red_end = model_row(a, 202, nem_end+10, red_active, red, a.prefs.extractor == .ReDimNet2, "ReDimNet2 B2", tr(en,"$red_mb МиБ","$red_mb MiB"),
+        if red { tr(en,"Узнавание голосов. У этой модели свои профили.","Voice matching uses separate profiles for this model.") }
+        else { tr(en,"Включите, чтобы скачать модель узнавания голосов.","Turn on to download the voice matching model.") })
+    text_at(238, red_end+8, 500, tr(en,"Сравнение голосов включается отдельно в «Приватности».","Enable voice matching separately under Privacy."), 1)
+
+    if checking {
+        text_at(238, 454, 192, tr(en, "Проверяем обновления…", "Checking for updates…"), 1)
+        icon_button(208, 448, 449, tr(en, "Отменить проверку обновлений", "Cancel update check"), "xmark.circle")
     } else {
         let update = a.packs.available.is_some()
         let caption = if update { tr(en, "Обновить модели", "Update models") }
             else if !a.packs.ready { tr(en, "Загрузить модели", "Download models") }
             else { tr(en, "Проверить файлы", "Verify files") }
-        button(204, 236, 201, 186, caption, if update || !a.packs.ready { 6 } else { 4 })
-        button(205, 432, 201, 235, tr(en,"Проверить обновления","Check for updates"))
-        icon_button(209, 699, 201, tr(en, "Открыть папку моделей", "Open models folder"), "folder")
-        Desktop.enable(204, a.step == .Idle, "")
-        Desktop.enable(205, a.step == .Idle, "")
+        button(204, 238, 449, 188, caption, if !busy && (update || !a.packs.ready) { 6 } else { 4 })
+        button(205, 436, 449, 245, tr(en,"Проверить обновления","Check for updates"))
+        icon_button(209, 704, 449, tr(en, "Открыть папку моделей", "Open models folder"), "folder")
+        Desktop.enable(204, !busy && a.step == .Idle, "")
+        Desktop.enable(205, !busy && a.step == .Idle, "")
+        Desktop.enable(209, !busy, "")
     }
-    let shift: i32 = if installing { 25 } else { 0 }
-    text_at(238, 245+shift, 500, tr(en, "Дополнительные модели", "Optional models"), 2)
-    let nem = tape.speech.installed(.Nemotron)
-    let red = tape.speech.installed(.ReDimNet2)
-    model_row(a, 201, 276+shift, nem, a.prefs.nemotron, "Nemotron 3 Q8", tr(en,"$nem_mb МиБ","$nem_mb MiB"),
-        if nem { tr(en,"Разделение голосов вместо sherpa-onnx.","Diarization in place of sherpa-onnx.") }
-        else { tr(en,"Включите, чтобы скачать модель разделения голосов.","Turn on to download the diarization model.") })
-    model_row(a, 202, 360+shift, red, a.prefs.extractor == .ReDimNet2, "ReDimNet2 B2", tr(en,"$red_mb МиБ","$red_mb MiB"),
-        if red { tr(en,"Узнавание голосов. У этой модели свои профили.","Voice matching uses separate profiles for this model.") }
-        else { tr(en,"Включите, чтобы скачать модель узнавания голосов.","Turn on to download the voice matching model.") })
-    text_at(238, if installing { 464 } else { 444 }, 500, tr(en,"Сравнение голосов включается отдельно в «Приватности».","Enable voice matching separately under Privacy."), 1, if installing { 21 } else { 36 })
     Desktop.set(102, a.packs.status, false)
 }
 
@@ -121,5 +148,6 @@ priv fn model_action(mut a: App, id: i32) needs { Desktop, std.sys.Fs, std.sys.E
             tr(en,"Файл модели удалён. Профили и записи сохранены.","Model removed. Profiles and recordings were kept.")
         } else { model_problem(.Disk, en) }
     }
-    voice_models_page(a)
+    // Queued jobs draw the initial meter in run_models, once the target is known.
+    if a.packs.task == .Idle { voice_models_page(a) }
 }

@@ -124,9 +124,38 @@ static TapeTarget *target;
 // NSProgressIndicator is an NSView, so provide a writable tag for find().
 @interface TapeProgress : NSProgressIndicator
 @property NSInteger tag;
+@property(copy) NSData *cuts;
 @end
 @implementation TapeProgress
 @synthesize tag;
+- (void)drawRect:(NSRect)dirty {
+    if (!self.cuts.length) { [super drawRect:dirty]; return; }
+    // Keep the native progress value for VoiceOver. Only the track needs
+    // custom drawing because AppKit's standard bar has no file boundaries.
+    const int32_t *cuts = self.cuts.bytes;
+    NSUInteger count = self.cuts.length / sizeof(*cuts);
+    CGFloat width = NSWidth(self.bounds), height = MIN(8,NSHeight(self.bounds));
+    CGFloat y = round(NSMidY(self.bounds)-height/2);
+    NSRect track = NSMakeRect(0,y,width,height);
+    [NSGraphicsContext saveGraphicsState];
+    [[NSBezierPath bezierPathWithRoundedRect:track xRadius:height/2 yRadius:height/2] addClip];
+    NSBezierPath *pieces = [NSBezierPath bezierPath];
+    CGFloat left = 0;
+    for (NSUInteger i=0; i<=count; ++i) {
+        CGFloat right = i==count ? width : round(width*cuts[i]/10000)-1;
+        if (right>left) {
+            NSRect piece = NSMakeRect(left,y,right-left,height);
+            [pieces appendBezierPathWithRoundedRect:piece xRadius:2 yRadius:2];
+        }
+        left = right+3;
+    }
+    [pieces addClip];
+    [[NSColor.labelColor colorWithAlphaComponent:0.13] setFill];
+    NSRectFill(track);
+    [NSColor.controlAccentColor setFill];
+    NSRectFill(NSMakeRect(0,y,width*self.doubleValue/100,height));
+    [NSGraphicsContext restoreGraphicsState];
+}
 @end
 
 // Blood supplies a short envelope, never PCM, to this read-only indicator.
@@ -758,6 +787,18 @@ void tape_control(int type, int tag, int x, int y, int w, int h, TEXT(label), TE
 }
 static NSTextView *editor(NSView *v) {
     return [(NSScrollView *)v.subviews.firstObject documentView];
+}
+void tape_progress(int tag, int value, const int32_t *cuts, size_t count) {
+    @autoreleasepool {
+        TapeProgress *bar = (TapeProgress *)find(tag);
+        if (![bar isKindOfClass:TapeProgress.class] || count>5 || (count && !cuts)) return;
+        size_t bytes = count*sizeof(*cuts);
+        if (bar.cuts.length != bytes || (bytes && memcmp(bar.cuts.bytes,cuts,bytes))) {
+            bar.cuts = bytes ? [NSData dataWithBytes:cuts length:bytes] : nil;
+        }
+        bar.doubleValue = value/100.0;
+        bar.needsDisplay = YES;
+    }
 }
 void tape_wave(int tag, const uint8_t *levels, size_t count, bool silent) {
     @autoreleasepool {
