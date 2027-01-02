@@ -83,7 +83,7 @@ If you choose a remote server, Tape asks for permission to send it your prompt a
 - **Auto** can misidentify the language of very short replies or phrases where someone switches languages mid-sentence.
 - This is an early release tested mostly on synthetic speech. Verify names, technical terms and speaker assignments against the audio. Similar voices can be grouped together.
 - On Linux, browser calls need a stream marked as a call. If no prompt appears, select the stream manually. Turn on **Find calendar event after recording** under **Privacy** to match recorded meetings with selected Evolution Data Server calendars.
-- The Flatpak version cannot open at login. For call detection, start Tape and minimize its window.
+- In Flatpak, turn on **Settings → General → Open Tape at login** and allow background access if prompted. This requires the desktop's Background portal.
 - Windows does not yet support call detection or calendar matching.
 
 ## Development

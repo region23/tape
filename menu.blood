@@ -34,6 +34,7 @@ priv struct App {
     copied_until: u64 = 0
     rehearsal: i32 = 0 // Only --smoke moves this.
     login: i32 = 0
+    portal_login: i32 = 0 // 1/2 awaiting enable/disable, negative for feedback.
     login_checked: u64 = 0
     live: bool = false
     compare_this_call: bool = false
@@ -583,11 +584,15 @@ priv fn general_page(a: App) needs { Desktop, std.sys.Env } {
     language_picker(191, 535, 19, 206, label, tr(en, "Как в системе", "System default"), a.prefs.ui_language)
     text_at(238, 68, 390, tr(en, "Запускать Tape при входе в систему", "Open Tape at login"))
     toggle(87, 696, 66, tr(en, "Запускать Tape при входе в систему", "Open Tape at login"), a.login == 1)
-    if a.login < 0 { Desktop.enable(87, false, login_caption(a.login, en)) }
-    if a.login == 2 || a.login == 3 {
+    if flatpak() {
+        let caption = portal_caption(a.portal_login, en)
+        if a.portal_login > 0 { Desktop.enable(87, false, caption) }
+        text_at(238, 98, 500, caption, 1)
+    } else if a.login == 2 || a.login == 3 {
         button(88, 548, 94, 190, if a.login == 2 { tr(en, "Отменить запрос", "Cancel request") } else { tr(en, "Объекты входа…", "Login Items…") })
         text_at(238, 98, 302, login_caption(a.login, en), 1)
     } else {
+        if a.login < 0 { Desktop.enable(87, false, login_caption(a.login, en)) }
         if std.os.target() is .Windows { icon_button(88, 648, 62, tr(en, "Автозагрузка Windows", "Windows Startup"), "gearshape") }
         text_at(238, 98, 500, login_caption(a.login, en), 1)
     }

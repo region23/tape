@@ -7,7 +7,9 @@ key=8A1BB70305F3B7D8DEDFF969FBB5FE833C34CC7A
 id=io.github.region23.Tape
 version=$(sed -n 's/^priv const VERSION: str = "\(.*\)"$/\1/p' about.blood)
 test -n "$version"
-archive="Tape-$version-flatpak-repo.tar.gz"
+revision=${1:-1}
+[[ "$revision" =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive Flatpak revision" >&2; exit 1; }
+archive="Tape-$version-flatpak-repo-$revision.tar.gz"
 out=$PWD/build/flatpak-repo
 work=$(mktemp -d "$PWD/build/sign.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT

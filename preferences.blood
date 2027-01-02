@@ -47,7 +47,7 @@ priv fn settings_page(mut a: App, target: i32) needs { Machine } fails { std.sys
             }
         }
         _ => {
-            if !a.demo { a.login = login(0) }
+            if !a.demo && !flatpak() { a.login = login(0) }
             a.login_checked = std.sys.Clock.now()
             general_page(a)
         }

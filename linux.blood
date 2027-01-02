@@ -105,8 +105,7 @@ priv fn linux_login(folder: str, exe: str, command: i32) -> i32 needs { std.sys.
 
 priv fn login(command: i32) -> i32 needs { Files, Desktop } {
     if std.os.target() is .Linux {
-        // XDG autostart inside a sandbox would point at a private binary.
-        if flatpak() { return -3 }
+        if flatpak() { return Desktop.login(command) }
         let home = std.sys.Env.var("HOME") ?? ""
         let config = xdg_dir("XDG_CONFIG_HOME", home, ".config")
         let exe = std.sys.Process.self_path() ?? ""

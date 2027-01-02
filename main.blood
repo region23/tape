@@ -380,6 +380,7 @@ priv fn launch() -> u8 needs { Machine, ModelHash } fails { std.sys.IoError } {
     }
     if Desktop.start() != 1 { return 1 }
     let a = App { prefs, home, demo }
+    if sandbox && !demo { a.login = last_portal_login(a.home) }
     if mode == "--sources" { a.page = 21 }
     if !damaged.is_empty() {
         a.hint = tr(en, "Файл настроек повреждён. Tape начал с настроек по умолчанию, прежний файл сохранён как $damaged.", "Damaged settings. Tape restored defaults and saved the original file as $damaged.")

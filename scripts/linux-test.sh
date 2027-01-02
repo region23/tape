@@ -10,6 +10,7 @@ mkdir -p build/linux
 blood build -o build/linux/Tape
 native/linux/tests/audio.sh
 native/linux/tests/call-ui.sh
+native/linux/tests/login.sh
 native/linux/tests/calendar.sh build/linux/Tape
 out=$(mktemp -d "$PWD/build/linux-test.XXXXXXXX")
 export HOME="$out" XDG_DATA_HOME="$out/data" XDG_CONFIG_HOME="$out/config" XDG_CACHE_HOME="$out/cache"

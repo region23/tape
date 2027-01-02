@@ -13,7 +13,6 @@ priv fn login_command(state: i32, action: i32) -> i32 {
 priv fn login_caption(state: i32, en: bool = false) -> str {
     if state == -2 { return tr(en, "В автозагрузке уже есть другая копия Tape.", "Another copy of Tape is already set to open at login.") }
     if std.os.target() is .Linux {
-        if state == -3 { return tr(en, "В версии Flatpak автозапуск недоступен.", "Open at login is unavailable in the Flatpak version.") }
         if state < 0 { return tr(en, "Проверьте путь к Tape и доступ к папке автозапуска.", "Check the path to Tape and access to the autostart folder.") }
         return tr(en, "При входе в графическую среду откроется окно Tape.", "Tape opens when you sign in to your desktop.")
     }
@@ -28,10 +27,48 @@ priv fn login_caption(state: i32, en: bool = false) -> str {
     tr(en, "При входе кассета появится в строке меню.", "The cassette will appear in the menu bar at login.")
 }
 
+// The portal has no getter. Keep only the last confirmed value for display,
+// never a request to repeat at startup. The host owns the actual launcher.
+priv fn last_portal_login(home: str) -> i32 needs { std.sys.Fs } {
+    let path = std.path.join(home, "flatpak-autostart")
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(path, 1) else { return 0 }
+    if (data.to_str() ?? "") == "1" { 1 } else { 0 }
+}
+
+priv fn portal_caption(status: i32, en: bool) -> str {
+    if status > 0 { return tr(en, "Ждём ответа системы…", "Waiting for your desktop to respond…") }
+    if status == -4 { return tr(en, "Запрос отменён.", "Request cancelled.") }
+    if status == -6 { return tr(en, "Система не разрешила это изменение.", "Your desktop didn't allow this change.") }
+    if status == -7 { return tr(en, "Не удалось сохранить ответ системы.", "Couldn't save the desktop's response.") }
+    if status < 0 { return tr(en, "Проверьте поддержку портала Background в вашей системе.", "Check whether your desktop supports the Background portal.") }
+    tr(en, "При входе в графическую среду откроется окно Tape.", "Tape opens when you sign in to your desktop.")
+}
+
+priv fn portal_result(mut a: App, result: i32) needs { std.sys.Fs } {
+    if a.portal_login <= 0 || result == 4 { return }
+    if result != 0 && result != 1 {
+        a.portal_login = if result == -4 { -4 } else { -3 }
+        return
+    }
+    let wanted = a.portal_login == 1
+    a.login = result
+    a.portal_login = if wanted == (result == 1) { 0 } else { -6 }
+    let path = std.path.join(a.home, "flatpak-autostart")
+    if (try std.sys.Fs.write_atomic(path, std.bytes.of_str("$result"))).is_err() { a.portal_login = -7 }
+}
+
 priv fn change_login(mut a: App, action: i32) needs { Files, Desktop } {
     let en = a.prefs.ai.english
     if a.demo || a.page != 20 { return }
     let command = login_command(a.login, action)
+    if flatpak() {
+        if action != 87 || a.portal_login > 0 { return }
+        a.portal_login = command
+        let reply = login(command)
+        portal_result(mut a, reply)
+        general_page(a)
+        return
+    }
     let result = login(command)
     a.login = if command == 3 || result < 0 { login(0) } else { result }
     if result < 0 || (command == 1 && result != 1 && result != 2) || (command == 2 && result > 0) {
@@ -45,7 +82,16 @@ priv fn change_login(mut a: App, action: i32) needs { Files, Desktop } {
 }
 
 priv fn login_tick(mut a: App) needs { Files, Desktop } {
+    if !a.demo && a.portal_login > 0 {
+        let reply = login(0)
+        if reply != 4 {
+            portal_result(mut a, reply)
+            if a.page == 20 && Desktop.visible(1) { general_page(a) }
+        }
+        return
+    }
     if a.demo || a.page != 20 || !Desktop.visible(1) { return }
+    if flatpak() { return }
     let now = std.sys.Clock.now()
     if now < a.login_checked + 1_500_000_000 { return }
     a.login_checked = now

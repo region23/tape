@@ -44,6 +44,8 @@
     <release version="0.2.1" date="2027-01-02">
       <url type="details">https://github.com/region23/tape/releases/tag/v0.2.1</url>
       <description>
+        <p>Enable Open Tape at login in General settings on desktops that support the Background portal.</p>
+        <p xml:lang="ru">В разделе «Общие» можно включить запуск Tape при входе в систему. Нужна поддержка портала Background.</p>
         <p>One progress bar now tracks all six files in the core speech model pack. You can see how much data has downloaded and how much is left.</p>
         <p xml:lang="ru">Теперь одна шкала показывает загрузку всех шести файлов базового комплекта моделей. Рядом видно, сколько данных уже скачано и сколько осталось.</p>
       </description>

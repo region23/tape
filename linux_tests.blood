@@ -14,9 +14,39 @@ test "Flatpak keeps meetings in its data directory and never registers a private
             std.sys.write_text("settings.json", std.json.encode(initial_settings(chosen)))?
             assert settings("settings.json", root)?.root == chosen
             assert curl_path() == "/app/bin/curl"
-            assert login(0) == -3 && login(1) == -3 && login(2) == -3
+            assert login(0) == -5
             assert !std.sys.Fs.exists("/host/.config/autostart")?
         }
+    }
+}
+
+@target(os: "linux")
+test "Flatpak saves only the portal decision and can disable startup after a restart" {
+    provide { std.sys.MemFs } {
+        let home = "/private/tape"
+        std.sys.Fs.make_dir_all(home)?
+        let a = App { prefs: Settings { root: "" }, home }
+        assert last_portal_login(a.home) == 0
+        a.portal_login = 1
+        portal_result(mut a, 4)
+        assert a.portal_login == 1 && a.login == 0
+        assert !std.sys.Fs.exists("/private/tape/flatpak-autostart")?
+        portal_result(mut a, 0)
+        assert a.portal_login == -6 && a.login == 0
+        a.portal_login = 1
+        portal_result(mut a, 1)
+        assert a.portal_login == 0 && a.login == 1
+        portal_result(mut a, 0)
+        assert last_portal_login(a.home) == 1
+        for error in [-3i32, -4] {
+            a.portal_login = 2
+            portal_result(mut a, error)
+            assert a.portal_login == error && a.login == 1 && last_portal_login(a.home) == 1
+        }
+        a.portal_login = login_command(last_portal_login(a.home), 87)
+        assert a.portal_login == 2
+        portal_result(mut a, 0)
+        assert a.portal_login == 0 && a.login == 0 && last_portal_login(a.home) == 0
     }
 }
 
