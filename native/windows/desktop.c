@@ -1,6 +1,7 @@
 // Win32 host for Desktop. Blood supplies the layout, accessibility labels,
 // action IDs, state, timing and drawing primitives.
 #include "host.h"
+#include <bcrypt.h>
 #include <commctrl.h>
 #include <windowsx.h>
 #include <objbase.h>
@@ -9,6 +10,20 @@
 #ifdef _MSC_VER
 #pragma comment(linker, "/entry:mainCRTStartup")
 #endif
+
+// Blood owns file I/O and lifetime. Keep platform SHA-256 state local to the caller.
+BCRYPT_HASH_HANDLE tape_sha256_create(void) {
+    BCRYPT_HASH_HANDLE ctx = NULL;
+    if (BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &ctx, NULL, 0, NULL, 0, 0) < 0) return NULL;
+    return ctx;
+}
+bool tape_sha256_update(BCRYPT_HASH_HANDLE ctx, const uint8_t *bytes, size_t n) {
+    return n <= UINT32_MAX && BCryptHashData(ctx, (PUCHAR)bytes, (ULONG)n, 0) >= 0;
+}
+bool tape_sha256_finish(BCRYPT_HASH_HANDLE ctx, uint8_t *digest, size_t n) {
+    return n == 32 && BCryptFinishHash(ctx, digest, (ULONG)n, 0) >= 0;
+}
+void tape_sha256_destroy(BCRYPT_HASH_HANDLE ctx) { BCryptDestroyHash(ctx); }
 
 HWND tape_windows[2];
 typedef struct {

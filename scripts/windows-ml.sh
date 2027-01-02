@@ -1,6 +1,6 @@
 #!/bin/sh
-# Cross-compile Tape's two isolated C adapters for Windows x64 on macOS.
-# Reuses the local CPU models. No rustup install or global writes.
+# Cross-compile four isolated C adapters for Windows x64 on macOS.
+# Reuse the local weights for tests. The package only receives the runtime.
 set -eu
 cd "$(dirname "$0")/.."
 project=$PWD
@@ -101,16 +101,13 @@ cp -p "$cache/echo/FastAEC/NOTICE" "$out/FastAEC-NOTICE"
 cp -p "$cache/LICENSE" "$out/Apache-2.0-LICENSE"
 cp -p "$cache/echo/FastAEC/fastaec/models/fastaec_16k.onnx" "$out/echo.onnx"
 rm -f "$out/echo.gguf" "$out/LocalVQE-LICENSE"
-if [ ! -f "$out/tape-nemotron.exe" ]; then rm -f "$out/ggml-LICENSE"; fi
-if [ "${TAPE_VOICE_MODELS:-0}" = 1 ]; then
-    "$project/scripts/redim.sh"
-    cp -p "$project/build/redim/redimnet2-b2.onnx" "$project/build/redim/ReDimNet2-LICENSE" "$out/"
-    "$cc" -O2 -Wall -Wextra -Werror -static -s -mwindows -municode \
-        -isystem "$cache/echo/onnxruntime/include/onnxruntime/core/session" \
-        "$project/native/speech_redim.c" libonnxruntime.a -o "$out/tape-redim.exe"
-    CC_WINDOWS="$cc" "$project/scripts/nemotron.sh" windows "$out"
-fi
+"$project/scripts/redim.sh"
+cp -p "$project/build/redim/redimnet2-b2.onnx" "$project/build/redim/ReDimNet2-LICENSE" "$out/"
+"$cc" -O2 -Wall -Wextra -Werror -static -s -mwindows -municode \
+    -isystem "$cache/echo/onnxruntime/include/onnxruntime/core/session" \
+    "$project/native/speech_redim.c" libonnxruntime.a -o "$out/tape-redim.exe"
+CC_WINDOWS="$cc" "$project/scripts/nemotron.sh" windows "$out"
 for file in Pyannote-LICENSE TinyASR-RU-IT-LICENSE en-ru-uk.tzf silero_vad.onnx tinylid.bin segment.onnx speaker.onnx; do
     cp -p "$project/.speech/$file" "$out/"
 done
-echo "Ready: $out. Copy its contents into .speech next to Tape.exe."
+echo "Ready: $out. Run scripts/windows-cross.sh to stage the runtime."

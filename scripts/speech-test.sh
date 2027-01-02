@@ -7,8 +7,8 @@ project=$PWD
 work=$(mktemp -d "${TMPDIR:-/tmp}/tape-speech-test.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-cp "$project/speech.blood" "$project/speech_tests.blood" .
-printf 'Package { name: "tape", toolchain: "0.0.26" }\n' > package.blood
+cp "$project/speech.blood" "$project/itn.blood" "$project/speech_tests.blood" "$project/itn_tests.blood" .
+printf 'Package { name: "tape", toolchain: "0.0.30" }\n' > package.blood
 /usr/bin/say -v Milena -o ru.aiff 'Коллеги, добрый день. Мы решили провести встречу в четверг в десять утра.'
 /usr/bin/say -v Samantha -o en.aiff 'Good morning everyone. Our team decided to meet on Thursday at ten.'
 /usr/bin/say -v Lesya -o uk.aiff 'Наступна зустріч відбудеться в четвер о третій годині.'

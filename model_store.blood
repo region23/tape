@@ -1,0 +1,176 @@
+namespace tape
+
+// The first catalog is compiled into Tape so that even a cold install has a
+// trusted digest for every file. GitHub only supplies data, never helpers.
+priv const MODEL_RELEASES: str = "https://github.com/region23/tape-models/releases"
+
+@derive(std.Json)
+priv struct Weight {
+    name: str
+    size: u64
+    sha256: str
+}
+
+@derive(std.Json)
+priv struct ModelCatalog {
+    schema: u64
+    api: u64
+    version: u64
+    files: Vec<Weight>
+}
+
+priv fn initial_catalog() -> ModelCatalog {
+    ModelCatalog { schema: 1, api: 10, version: 2, files: [
+        Weight { name: "en-ru-uk.tzf", size: 38257705, sha256: "4edfacbfdcdc84450510b517172ef2244b6e1562eb85afbcb9e7c2ba3f05c8a8" },
+        Weight { name: "silero_vad.onnx", size: 2204103, sha256: "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31" },
+        Weight { name: "tinylid.bin", size: 4443098, sha256: "fd4535843d26625a3267b5ca269e145007c62188da718672930bb409653e64bc" },
+        Weight { name: "segment.onnx", size: 5992913, sha256: "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079" },
+        Weight { name: "speaker.onnx", size: 26534404, sha256: "6928c40c3b5c695352998c261cb6f2250c4e52a991e324c0f63c2e10fe7c31f8" },
+        Weight { name: "echo.onnx", size: 2266246, sha256: "566ac2014fec44c2dbb18ecddbf128e536e21ca6f1caadd36e88a44c0fa3663b" },
+        Weight { name: "nemotron-q8.gguf", size: 106179488, sha256: "336df6350dce2ea5ff06aa6e2b249d331a859ced13305fbb45c44bdb3c0abe20" },
+        Weight { name: "redimnet2-b2.onnx", size: 15894196, sha256: "61db305f92565228247b2f4ff5d134d0783bb0a5935846cf75981431946d0529" }
+    ] }
+}
+
+priv fn model_path(base: str, file: str) -> str {
+    std.path.join_in(std.path.host_flavor(), base, file)
+}
+
+priv fn model_root(home: str) -> str { model_path(home, "models") }
+
+priv fn catalog_from(text: str) -> Option<ModelCatalog> {
+    let .Ok(c) = try std.json.decode<ModelCatalog>(text) else { return .None }
+    let base = initial_catalog()
+    if c.schema != 1 || c.api != 10 || c.version < 2 || c.version > 999999 ||
+        c.files.len() != base.files.len() { return .None }
+    for i in 0..c.files.len() {
+        let w = c.files[i]
+        let original = base.files[i]
+        if w.name != original.name || w.size == 0 || w.size > 160*1024*1024 ||
+            w.sha256.len() != 64 { return .None }
+        for b in std.bytes.of_str(w.sha256) {
+            if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') { return .None }
+        }
+        // Profile vectors must not be mixed with a different embedding space.
+        if (c.version == 2 || i == 4 || i == 7) &&
+            (w.sha256 != original.sha256 || w.size != original.size) { return .None }
+    }
+    if c.files[0].sha256 == "93a098c8826cf91c36ecdcfb8b07a8687be23bdf7b69c4073edfa012b9924e36" { return .None }
+    .Some(c)
+}
+
+priv fn current_catalog(root: str) -> Option<ModelCatalog> needs { std.sys.Fs } {
+    let v = tape.speech.active_pack(root)
+    if v == 0 || v == 2 { return .Some(initial_catalog()) }
+    let dir = tape.speech.pack_dir(root, v)
+    if !real_directory(root) || !real_directory(dir) { return .None }
+    let file = model_path(dir, "catalog.json")
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(file, 16384) else { return .None }
+    let c = catalog_from(data.to_str() ?? "")?
+    if c.version != v { return .None }
+    .Some(c)
+}
+
+priv fn model_curl(limit: u64, seconds: u64) -> std.sys.Command needs { std.sys.Env } {
+    let system = std.sys.Env.var("SystemRoot") ?? r"C:\Windows"
+    let cmd = std.sys.command(if std.os.target() is .Windows { model_path(system, r"System32\curl.exe") } else { "/usr/bin/curl" })
+    cmd.args = ["-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5",
+        "--connect-timeout", "10", "--max-time", "$seconds", "--max-filesize", "$limit", "-H", "User-Agent: Tape"]
+    cmd.timeout_ns = (seconds + 5) * 1_000_000_000
+    cmd
+}
+
+priv fn latest_catalog() -> Option<ModelCatalog> needs { std.sys.Process, std.sys.Env } {
+    let cmd = model_curl(16384, 20)
+    cmd.args.push("$MODEL_RELEASES/latest/download/catalog.json")
+    let out: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let result = out?
+    if result.status != .Code(0) || result.stdout.len() > 16384 { return .None }
+    catalog_from(result.stdout)
+}
+
+priv fn weight_ok(path: str, file: Weight) -> bool needs { std.sys.Fs, ModelHash } {
+    let .Ok(st) = try std.sys.Fs.lstat(path) else { return false }
+    st.kind == .File && st.len == file.size && model_digest(path) == file.sha256
+}
+
+@derive(Copy, Eq)
+priv enum ModelIssue { None, Network, Digest, Disk, Catalog, Cancelled, Cleanup }
+
+priv fn fetch_weight(version: u64, file: Weight, target: str) -> bool needs { std.sys.Process, std.sys.Env } {
+    let cmd = model_curl(file.size, 600)
+    for arg in ["--retry", "2", "--retry-delay", "1", "--retry-max-time", "30", "--speed-limit", "1024", "--speed-time", "45"] { cmd.args.push(arg.clone()) }
+    cmd.args.push("--output")
+    cmd.args.push(target.clone())
+    cmd.args.push("$MODEL_RELEASES/download/models-$version/${file.name}")
+    let out: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    out is .Some(result) && result.status == .Code(0)
+}
+
+priv fn real_directory(dir: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.lstat(dir)) is .Ok(st) && st.kind == .Dir
+}
+
+priv fn install_weight(file: Weight, version: u64, dir: str, old: str, stop: Atomic<bool>)
+    -> ModelIssue needs { Files, ModelHash } fails { std.sys.IoError }
+{
+    let dest = model_path(dir, file.name)
+    if weight_ok(dest, file) { return .None }
+    let (pid, nonce) = std.sys.Fs.temp_seed("weights")
+    let stage = model_path(dir, ".download-$pid-$nonce")
+    std.sys.Fs.create_dir_mode(stage, 448)?
+    defer std.sys.Fs.remove_tree(stage)?
+    let temp = model_path(stage, "data")
+    let prev = model_path(old, file.name)
+    if old != dir && real_directory(old) && weight_ok(prev, file) {
+        let _ = std.sys.Fs.copy_file(prev, temp)?
+    } else if !fetch_weight(version, file, temp) { return .Network }
+    if stop.load(.Acquire) { return .Cancelled }
+    if !weight_ok(temp, file) { return .Digest }
+    std.sys.Fs.rename(temp, dest)?
+    .None
+}
+
+// Remove only known assets of a superseded catalog, never user content.
+priv fn discard_pack(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !real_directory(dir) { return }
+    for w in initial_catalog().files {
+        let path = model_path(dir, w.name)
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    }
+    let metadata = model_path(dir, "catalog.json")
+    if std.sys.Fs.exists(metadata)? { std.sys.Fs.remove(metadata)? }
+    std.sys.Fs.remove(dir)?
+}
+
+priv fn install_pack(root: str, catalog: ModelCatalog, nemotron: bool, redim: bool, done: Atomic<u64>, stop: Atomic<bool>)
+    -> ModelIssue needs { Files, ModelHash } fails { std.sys.IoError }
+{
+    std.sys.Fs.make_dir_all(root)?
+    if !real_directory(root) { return .Disk }
+    let version = tape.speech.active_pack(root)
+    if catalog.version < version { return .Catalog }
+    let old = tape.speech.pack_dir(root, version)
+    let dir = tape.speech.pack_dir(root, catalog.version)
+    std.sys.Fs.make_dir_all(dir)?
+    if !real_directory(dir) { return .Disk }
+    let count: u64 = 0
+    for i in 0..catalog.files.len() {
+        if stop.load(.Acquire) { return .Cancelled }
+        let w = catalog.files[i]
+        if i == 6 && !nemotron || i == 7 && !redim { continue }
+        let issue = install_weight(w, catalog.version, dir, old, stop)?
+        if issue != .None { return issue }
+        count += 1
+        done.store(count, .Release)
+    }
+    if stop.load(.Acquire) { return .Cancelled }
+    if version != catalog.version || current_catalog(root).is_none() {
+        std.sys.Fs.write_atomic(model_path(dir, "catalog.json"), std.bytes.of_str(std.json.encode(catalog)))?
+    }
+    if version != catalog.version {
+        std.sys.Fs.write_atomic(model_path(root, "active"), std.bytes.of_str("${catalog.version}"))?
+        if version != 0 && (try discard_pack(old)).is_err() { return .Cleanup }
+    }
+    .None
+}

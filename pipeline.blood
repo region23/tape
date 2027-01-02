@@ -54,7 +54,7 @@ priv fn recognize_audio(dir: str, prefs: Settings, done: Atomic<u64>) -> tape.ll
     let selected_language = prefs.language
     if prefs.nemotron && !tape.speech.installed(.Nemotron) {
         if m.status == "encoded" { tape.library.status(dir, "stt_failed")? }
-        return problem(tr(en, "Нет модели Nemotron. Выберите sherpa-onnx в разделе «Спикеры» и повторите.", "Nemotron is missing. Choose sherpa-onnx under Speakers and retry."))
+        return problem(tr(en, "Нет модели Nemotron. Отключите её в разделе «Модели» и повторите.", "Nemotron is missing. Turn it off under Models and retry."))
     }
     // Both packaged tracks are in Russian. Exercise detection in Auto, but
     // don't force another language on this fixture when a manual mode is set.
@@ -73,8 +73,11 @@ priv fn recognize_audio(dir: str, prefs: Settings, done: Atomic<u64>) -> tape.ll
         tape.library.status(dir, "no_speech")?
         return problem(tr(en, "Речь не обнаружена. Аудио сохранено.", "No speech detected. Audio saved."))
     }
-    let model = if prefs.nemotron { "TinyASR-RU-IT · API 10 · en-ru-uk INT4 · Nemotron 3 Q8 · $language" }
-        else { "TinyASR-RU-IT · API 10 · en-ru-uk INT4 · $language" }
+    let root = std.sys.Env.var("TAPE_MODEL_STORE") ?? ""
+    let v = if root.is_empty() { 2u64 } else { tape.speech.active_pack(root) }
+    let label = if v == 2 { "v2" } else { "catalog $v" }
+    let model = if prefs.nemotron { "TinyASR-RU-IT · $label · API 10 · en-ru-uk INT4 · Nemotron 3 Q8 · $language" }
+        else { "TinyASR-RU-IT · $label · API 10 · en-ru-uk INT4 · $language" }
     tape.library.save_transcript(dir, "$words\n", model)?
     tape.llm.Reply { text: tr(en, "Расшифровка готова", "Transcript ready") }
 }

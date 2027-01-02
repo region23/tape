@@ -1,0 +1,20 @@
+namespace tape
+
+test "model digest verifies multiple blocks and a partial tail" {
+    provide { ModelHash, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-model-digest")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let file = t.join("модель.bin")?
+        assert model_digest(file).is_empty()
+        assert model_digest(t.path()).is_empty()
+        std.sys.write_text(file, "")?
+        assert model_digest(file) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        std.sys.Fs.write(file, Vec.filled<u8>(1000000, 'a'))?
+        assert model_digest(file) == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        if !(std.os.target() is .Windows) {
+            let link = t.join("link")?
+            std.sys.Fs.symlink(file, link)?
+            assert model_digest(link).is_empty()
+        }
+    }
+}

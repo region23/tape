@@ -2,11 +2,11 @@
 set -eu
 cd "$(dirname "$0")/.."
 case "$(blood --version)" in
-    "blood 0.0.26 "*) ;;
-    *) echo "Tape requires Blood 0.0.26." >&2; exit 1 ;;
+    "blood 0.0.30 "*) ;;
+    *) echo "Tape requires Blood 0.0.30." >&2; exit 1 ;;
 esac
 [ "$(uname -sm)" = "Darwin arm64" ] || { echo "Requires macOS arm64" >&2; exit 1; }
-for dep in tape-asr tape-speakers en-ru-uk.tzf silero_vad.onnx tinylid.bin segment.onnx speaker.onnx echo.onnx; do
+for dep in tape-asr tape-speakers tape-redim tape-nemotron; do
     test -s ".speech/$dep" || { echo "Run scripts/speech-setup.sh first." >&2; exit 1; }
 done
 command -v ffmpeg >/dev/null || { echo "Missing FFmpeg with libmp3lame." >&2; exit 1; }
@@ -32,13 +32,11 @@ cp build/fixtures/mic.pcm build/fixtures/remote.pcm "$dst/Resources/fixtures/"
 for file in "$dst/Resources/.speech/"*.dylib; do
     if lipo "$file" -verify_arch x86_64; then lipo "$file" -thin arm64 -output "$file"; fi
 done
-if [ -n "${TAPE_SIGN:-}" ]; then
-    # Rust archive debug symbols can include absolute paths to the build tree.
-    xcrun strip -S "$dst/Resources/.speech/tape-asr"
-    if LC_ALL=C grep -rlaF "$HOME/" "$dst/MacOS" "$dst/Resources/.speech"; then
-        echo "Release files contain a path inside the build user's home directory." >&2
-        exit 1
-    fi
+# Rust archive debug symbols can include absolute paths to the build tree.
+xcrun strip -S "$dst/Resources/.speech/tape-asr"
+if LC_ALL=C grep -rlaF "$HOME/" "$dst/MacOS" "$dst/Resources/.speech"; then
+    echo "Package files contain a path inside the build user's home directory." >&2
+    exit 1
 fi
 # Local builds are ad hoc. A release passes its Developer ID in TAPE_SIGN.
 sign() {

@@ -1,11 +1,11 @@
 #!/bin/sh
-# Install only Tape's two local CPU adapters. No global installation.
+# Prepare all four local adapters and test weights. Only code and licenses ship.
 set -eu
 cd "$(dirname "$0")/.."
 project=$PWD
 [ "$(uname -sm)" = "Darwin arm64" ] || { echo "Requires macOS arm64" >&2; exit 1; }
 asr=c2e03f26442ab2e4b9e14c3919a85eede2f86d84
-weights=https://huggingface.co/alesha-pro/TinyASR-RU-IT/resolve/c3d8df9b27118436ae9df41742723c4b245c2f48
+weights=https://huggingface.co/alesha-pro/TinyASR-RU-IT/resolve/f485418f3326d2b9c07fa233f4f529b9678b3b40
 sherpa=sherpa-onnx-v1.12.29-onnxruntime-1.20.1-osx-universal2-shared
 segment=sherpa-onnx-pyannote-segmentation-3-0
 speaker=wespeaker_en_voxceleb_resnet34.onnx
@@ -34,6 +34,9 @@ if [ -f downloads ]; then
     curl -fsSL --parallel --parallel-max 4 --retry 2 --max-time 300 --proto '=https' -K downloads
 fi
 shasum -a 256 --strict -c "$project/scripts/speech.sha256"
+# Apply only the ARM i8mm index fix to the verified temporary source tree.
+patch -p1 -F 0 < "$project/scripts/tinyasr-i8mm.patch"
+echo 'd66c817ca507b1874881e31711cdfff279e9f5f7cba15fe629091cbdbc72c4da  src/kernels.rs' | shasum -a 256 --strict -c -
 CARGO_HOME="$work/cargo" cargo build --release --features c-api --offline
 for model in en-ru-uk.tzf silero_vad.onnx tinylid.bin; do
     gzip -dc "models/$model.gz" > "out/$model"
@@ -58,16 +61,13 @@ clang -O2 -Wall -Wextra -Werror -Iinclude -I"$sherpa/include" -isystem echo/onnx
     out/libonnxruntime.1.20.1.dylib -Lout -lsherpa-onnx-c-api -Wl,-dead_strip,-rpath,@loader_path -o out/tape-asr
 clang -O2 -Wall -Wextra -Werror -I"$sherpa/include" "$project/native/speech_speakers.c" \
     -Lout -lsherpa-onnx-c-api -Wl,-rpath,@loader_path -o out/tape-speakers
-if [ "${TAPE_VOICE_MODELS:-0}" = 1 ]; then
-    "$project/scripts/redim.sh"
-    cp -p "$project/build/redim/redimnet2-b2.onnx" "$project/build/redim/ReDimNet2-LICENSE" out/
-    clang -O2 -Wall -Wextra -Werror -isystem echo/onnxruntime/include/onnxruntime/core/session \
-        "$project/native/speech_redim.c" out/libonnxruntime.1.20.1.dylib -Wl,-rpath,@loader_path -o out/tape-redim
-    "$project/scripts/nemotron.sh" macos "$work/out"
-fi
+"$project/scripts/redim.sh"
+cp -p "$project/build/redim/redimnet2-b2.onnx" "$project/build/redim/ReDimNet2-LICENSE" out/
+clang -O2 -Wall -Wextra -Werror -isystem echo/onnxruntime/include/onnxruntime/core/session \
+    "$project/native/speech_redim.c" out/libonnxruntime.1.20.1.dylib -Wl,-rpath,@loader_path -o out/tape-redim
+"$project/scripts/nemotron.sh" macos "$work/out"
 mkdir -p "$project/.speech"
 # The former echo canceller.
 rm -f "$project/.speech/echo.gguf" "$project/.speech/LocalVQE-LICENSE"
-if [ ! -f "$project/.speech/tape-nemotron" ]; then rm -f "$project/.speech/ggml-LICENSE"; fi
 cp -p out/* "$project/.speech/"
 echo "Ready: $project/.speech"

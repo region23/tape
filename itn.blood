@@ -1,0 +1,212 @@
+namespace tape.speech
+
+// Read a bounded number phrase *before* a known unit. Leave conversational
+// numbers, names and arbitrary sequences of dictated digits alone.
+priv fn ru_cardinal(word: str) -> Option<u64> {
+    .Some(match word {
+        "ноль" | "нуль" | "нуля" | "нулю" => 0
+        "один" | "одна" | "одну" | "одного" | "одному" => 1
+        "два" | "две" | "двух" | "двум" => 2
+        "три" | "трех" | "трёх" | "трем" | "трём" => 3
+        "четыре" | "четырех" | "четырёх" | "четырем" | "четырём" => 4
+        "пять" | "пяти" => 5
+        "шесть" | "шести" => 6
+        "семь" | "семи" => 7
+        "восемь" | "восьми" => 8
+        "девять" | "девяти" => 9
+        "десять" | "десяти" => 10
+        "одиннадцать" | "одиннадцати" => 11
+        "двенадцать" | "двенадцати" => 12
+        "тринадцать" | "тринадцати" => 13
+        "четырнадцать" | "четырнадцати" => 14
+        "пятнадцать" | "пятнадцати" => 15
+        "шестнадцать" | "шестнадцати" => 16
+        "семнадцать" | "семнадцати" => 17
+        "восемнадцать" | "восемнадцати" => 18
+        "девятнадцать" | "девятнадцати" => 19
+        "двадцать" | "двадцати" => 20
+        "тридцать" | "тридцати" => 30
+        "сорок" | "сорока" => 40
+        "пятьдесят" | "пятидесяти" => 50
+        "шестьдесят" | "шестидесяти" => 60
+        "семьдесят" | "семидесяти" => 70
+        "восемьдесят" | "восьмидесяти" => 80
+        "девяносто" | "девяноста" => 90
+        "сто" | "ста" => 100
+        "двести" => 200
+        "триста" => 300
+        "четыреста" => 400
+        "пятьсот" => 500
+        "шестьсот" => 600
+        "семьсот" => 700
+        "восемьсот" => 800
+        "девятьсот" => 900
+        _ => return .None
+    })
+}
+
+priv struct RuQuantity {
+    start: u64
+    value: str
+}
+
+priv fn ru_digits(word: str) -> bool {
+    if word.is_empty() { return false }
+    for i in 0..word.len() {
+        if !std.text.is_ascii_digit(word.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn ru_whole(words: Vec<str>, end: u64) -> Option<RuQuantity> {
+    if end == 0 { return .None }
+    let start = end - 1
+    let word = words[start]
+    if ru_digits(word) { return .Some(RuQuantity { start, value: word.clone() }) }
+    let n = ru_cardinal(word)?
+    if start > 0 && n > 0 && n < 10 {
+        let tens = ru_cardinal(words[start - 1]) ?? 0
+        if tens >= 20 && tens < 100 && tens % 10 == 0 {
+            n += tens
+            start -= 1
+        }
+    }
+    if start > 0 && n > 0 && n < 100 {
+        let hundreds = ru_cardinal(words[start - 1]) ?? 0
+        if hundreds >= 100 {
+            n += hundreds
+            start -= 1
+        }
+    }
+    .Some(RuQuantity { start, value: "$n" })
+}
+
+priv fn ru_quantity(words: Vec<str>, end: u64) -> Option<RuQuantity> {
+    let last = words[end - 1]
+    if end >= 3 && last == "половиной" && words[end - 2] == "с" {
+        let whole = ru_whole(words, end - 2)?
+        return .Some(RuQuantity { start: whole.start, value: "${whole.value},5" })
+    }
+    if last is "десятых" | "десятая" | "сотых" | "сотая" {
+        let part = ru_whole(words, end - 1)?
+        let digits: Option<u64> = try std.num.parse_u64(part.value)
+        let n = digits?
+        let tenths = last is "десятых" | "десятая"
+        if n >= 100 || (tenths && n >= 10) { return .None }
+        let whole = if part.start > 0 && words[part.start - 1] is "целых" | "целая" {
+            ru_whole(words, part.start - 1)?
+        } else {
+            // A conjunction may separate a whole part from an ASR fragment.
+            if part.start > 0 && words[part.start - 1] == "и" { return .None }
+            RuQuantity { start: part.start, value: "0" }
+        }
+        let pad = if !tenths && n < 10 { "0" } else { "" }
+        return .Some(RuQuantity { start: whole.start, value: "${whole.value},$pad$n" })
+    }
+    if last.contains(",") || last.contains(".") {
+        let pair = (try last.replace(".", ",").split_once(",")).ok()?
+        if !ru_digits(pair.before) || !ru_digits(pair.after) {
+            return .None
+        }
+        return .Some(RuQuantity { start: end - 1, value: last.clone() })
+    }
+    ru_whole(words, end)
+}
+
+priv fn ru_day(words: Vec<str>, end: u64, cue: str) -> Option<RuQuantity> {
+    let start = end - 1
+    let ordinal = words[start]
+    let day: u64 = match ordinal {
+        "первое" | "первого" => 1
+        "второе" | "второго" => 2
+        "третье" | "третьего" => 3
+        "четвёртое" | "четвертое" | "четвёртого" | "четвертого" => 4
+        "пятое" | "пятого" => 5
+        "шестое" | "шестого" => 6
+        "седьмое" | "седьмого" => 7
+        "восьмое" | "восьмого" => 8
+        "девятое" | "девятого" => 9
+        "десятое" | "десятого" => 10
+        "одиннадцатое" | "одиннадцатого" => 11
+        "двенадцатое" | "двенадцатого" => 12
+        "тринадцатое" | "тринадцатого" => 13
+        "четырнадцатое" | "четырнадцатого" => 14
+        "пятнадцатое" | "пятнадцатого" => 15
+        "шестнадцатое" | "шестнадцатого" => 16
+        "семнадцатое" | "семнадцатого" => 17
+        "восемнадцатое" | "восемнадцатого" => 18
+        "девятнадцатое" | "девятнадцатого" => 19
+        "двадцатое" | "двадцатого" => 20
+        "тридцатое" | "тридцатого" => 30
+        _ => return .None
+    }
+    if day < 10 && start > 0 && words[start - 1] is "двадцать" | "тридцать" {
+        day += ru_cardinal(words[start - 1])?
+        start -= 1
+    }
+    let max_day: u64 = match cue {
+        "февраля" => 29
+        "апреля" | "июня" | "сентября" | "ноября" => 30
+        _ => 31
+    }
+    if day > max_day { return .None }
+    let suffix = if cue == "число" { "-е" } else if cue == "числа" { "-го" } else { "" }
+    .Some(RuQuantity { start, value: "$day$suffix" })
+}
+
+priv fn ru_unit(word: str) -> Option<str> {
+    .Some(match word {
+        "процент" | "процента" | "процентов" | "процентам" | "проценту" | "процентах" => "%"
+        "килобайт" | "килобайта" | "килобайтов" => " КБ"
+        "мегабайт" | "мегабайта" | "мегабайтов" => " МБ"
+        "гигабайт" | "гигабайта" | "гигабайтов" => " ГБ"
+        "терабайт" | "терабайта" | "терабайтов" => " ТБ"
+        "миллисекунда" | "миллисекунду" | "миллисекунды" | "миллисекунд" => " мс"
+        "герц" | "герца" => " Гц"
+        "килогерц" | "килогерца" => " кГц"
+        "километр" | "километра" | "километров" => " км"
+        "килограмм" | "килограмма" | "килограммов" => " кг"
+        "минута" | "минуту" | "минуты" | "минут" => " мин"
+        _ => return .None
+    })
+}
+
+// Do not replace only the end of an unsupported larger or fractional amount.
+priv fn ru_prefix(word: str) -> bool {
+    word is "тысяча" | "тысячи" | "тысяч" | "миллион" | "миллиона" | "миллионов" |
+        "целых" | "целая" | "точка" | "запятая" ||
+        ru_cardinal(word).is_some() || ru_digits(word)
+}
+
+/// Format one Russian utterance after speaker and word timing decisions.
+pub fn normalize_ru(text: str) -> str {
+    if !text.contains(" ") { return text.clone() }
+    let raw = text.split(" ")
+    let words = std.text.lower(text).split(" ")
+    let out: Vec<str> = []
+    let pending: u64 = 0
+    for i in 1..words.len() {
+        let stem = raw[i].trim_matches(".,;:!?…»)]")
+        if stem.is_empty() || !raw[i].starts_with(stem) { continue }
+        let cue = std.text.lower(stem)
+        let calendar = cue is "число" | "числа" | "января" | "февраля" | "марта" | "апреля" |
+            "мая" | "июня" | "июля" | "августа" | "сентября" | "октября" | "ноября" | "декабря"
+        let unit = ru_unit(cue)
+        if !calendar && unit.is_none() { continue }
+        let quantity = if calendar { ru_day(words, i, cue) } else { ru_quantity(words, i) }
+        let .Some(q) = quantity else { continue }
+        if q.start < pending || (q.start > 0 && ru_prefix(words[q.start - 1])) { continue }
+        for j in pending..q.start { out.push(raw[j].clone()) }
+        if calendar {
+            out.push(q.value.clone())
+            out.push(raw[i].clone())
+        } else {
+            let tail = raw[i][stem.len()..raw[i].len()]
+            out.push("${q.value}${unit ?? ""}$tail")
+        }
+        pending = i + 1
+    }
+    if pending == 0 { return text.clone() }
+    for j in pending..raw.len() { out.push(raw[j].clone()) }
+    std.text.join(out, " ")
+}

@@ -22,9 +22,4 @@ if [ -f build/fixtures/mic.pcm ] && [ -f build/fixtures/remote.pcm ]; then
     mkdir -p build/windows/fixtures
     cp -p build/fixtures/mic.pcm build/fixtures/remote.pcm build/windows/fixtures/
 fi
-if [ -f build/windows-ml/tape-speakers.exe ] && [ -f build/windows-ml/tape-asr.exe ]; then
-    scripts/copy-speech.sh windows
-elif [ "${TAPE_VOICE_MODELS:-0}" = 1 ]; then
-    echo "Prepare speech adapters with TAPE_VOICE_MODELS=1 scripts/windows-ml.sh first." >&2
-    exit 1
-fi
+scripts/copy-speech.sh windows

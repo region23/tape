@@ -165,7 +165,7 @@ priv fn smoke_speech_options(mut a: App) -> u8 needs { Machine } fails { std.sys
     settings_page(mut a, 22)?
     snapshot(a, 1, "speech-language")?
     click(mut a, 29)?
-    click(mut a, 200)?
+    click(mut a, 210)?
     if a.page != 200 { return 1 }
     let nemotron = tape.speech.installed(.Nemotron)
     let redim = tape.speech.installed(.ReDimNet2)
@@ -197,6 +197,7 @@ priv fn smoke_speech_options(mut a: App) -> u8 needs { Machine } fails { std.sys
     if nemotron { click(mut a, 201)? }
     if redim { click(mut a, 202)? }
     if a.prefs.nemotron || a.prefs.extractor != .WeSpeaker || a.prefs.voice_match { return 1 }
+    snapshot(a, 1, "voice-model-storage")?
     std.sys.write_text(std.path.join_in(std.path.host_flavor(), a.home, "verified.txt"), "nemotron=$nemotron redim=$redim")?
     0
 }
@@ -722,4 +723,52 @@ priv fn smoke_site(mut a: App) needs { Machine } fails { std.sys.IoError } {
     snapshot(a, 0, "site-recording")?
     a.live = false
     a.phase = .Idle
+}
+
+// Explicit network smoke test. Only use the isolated demo's own store.
+// No capture, account, calendar, voice enrollment or LLM.
+priv fn smoke_models(mut a: App) -> u8 needs { Machine, ModelHash } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(a.home)?
+    Desktop.appearance(false)
+    let root = model_root(a.home)
+    let cold = tape.speech.active_pack(root) == 0
+    start_models(mut a)?
+    if a.page != 200 { settings_page(mut a, 200)? }
+    snapshot(a, 1, "model-start")?
+    run_models(mut a)
+    if !a.packs.ready { std.sys.Stdio.eprintln(a.packs.status); return 1 }
+    snapshot(a, 1, "model-ready")?
+    if cold {
+        if tape.speech.installed(.Nemotron) || tape.speech.installed(.ReDimNet2) { return 1 }
+        click(mut a, 205)?
+        run_models(mut a)
+        if a.packs.status == model_problem(.Network, a.prefs.ai.english) { std.sys.Stdio.eprintln(a.packs.status); return 1 }
+        for id in [201i32, 202] {
+            click(mut a, id)?
+            run_models(mut a)
+            if (id == 201 && !a.prefs.nemotron) || (id == 202 && a.prefs.extractor != .ReDimNet2) {
+                std.sys.Stdio.eprintln(a.packs.status)
+                return 1
+            }
+        }
+        snapshot(a, 1, "model-optional")?
+        click(mut a, 201)?
+        click(mut a, 202)?
+        snapshot(a, 1, "model-storage")?
+        click(mut a, 207)?
+        click(mut a, 206)?
+        if tape.speech.installed(.Nemotron) || tape.speech.installed(.ReDimNet2) { return 1 }
+    }
+    let dir = tape.library.begin_synthetic(a.prefs.root)?
+    let files = std.sys.Env.var("TAPE_FIXTURES_DIR") ?? "build/fixtures"
+    let _ = tape.library.append_fixture(dir, 0, 224000, model_path(files, "mic.pcm"), model_path(files, "remote.pcm"))?
+    tape.library.stop(dir)?
+    tape.library.finalize(dir)?
+    let result = process(.Recognition, dir, "", a.prefs, "", Atomic.new<u64>(0))
+    if !result.error.is_empty() { std.sys.Stdio.eprintln(result.error); return 1 }
+    let m = tape.library.read(dir)?
+    let text = std.sys.Fs.read_text(model_path(dir, m.transcript_file)) ?? ""
+    if !text.contains("проект") || !text.contains("вторник") || !text.contains("**Speaker 1**") { return 1 }
+    std.sys.write_text(model_path(a.home, "verified.txt"), "cold=$cold · ${m.asr_model}\n")?
+    0
 }

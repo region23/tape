@@ -1,7 +1,7 @@
 namespace tape
 
 // The only place with the version. The build script copies it to the bundle.
-priv const VERSION: str = "0.1.8"
+priv const VERSION: str = "0.2.0"
 priv const SITE: str = "https://tape.makeitbeta.ru"
 priv const CHANNEL: str = "https://t.me/pavlenkodev"
 priv const SOURCE: str = "https://github.com/region23/tape"
@@ -60,7 +60,7 @@ priv fn about_page(a: App) needs { Desktop } {
     let y = 230 + height
     text_at(238, y+2, 433, tr(en, "Сообщать о новых версиях", "Notify me about updates"))
     toggle(92, 696, y, tr(en, "Сообщать о новых версиях", "Notify me about updates"), a.prefs.updates)
-    text_at(238, y+26, 500, tr(en, "Раз в день Tape запрашивает у GitHub номер последней версии. Данные о вас и встречах не передаются.", "Once a day Tape checks GitHub for the latest version. No personal or meeting data is sent."), 1, 39)
+    text_at(238, y+26, 500, tr(en, "Раз в день Tape проверяет обновления приложения и моделей на GitHub. Данные встреч не передаются.", "Tape checks GitHub daily for app and model updates. No meeting data is sent."), 1, 39)
     line(238, y+72, 500)
     button(94, 230, y+81, 500, tr(en, "Сайт · tape.makeitbeta.ru", "Website · tape.makeitbeta.ru"), 7, "globe")
     button(95, 230, y+115, 500, tr(en, "Телеграм-канал автора · t.me/pavlenkodev", "Developer’s Telegram · t.me/pavlenkodev"), 7, "paperplane")

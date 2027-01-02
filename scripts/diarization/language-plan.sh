@@ -6,9 +6,9 @@ cd "$(dirname "$0")/../.."
 mkdir -p build
 work=$(mktemp -d "$PWD/build/asr-plan.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-cp speech.blood "$work/"
+cp speech.blood itn.blood "$work/"
 cd "$work"
-printf 'Package { name: "tape", toolchain: "0.0.26", entry: "tape.speech.main" }\n' > package.blood
+printf 'Package { name: "tape", toolchain: "0.0.30", entry: "tape.speech.main" }\n' > package.blood
 cat > main.blood <<'BLOOD'
 namespace tape.speech
 

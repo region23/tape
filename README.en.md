@@ -23,6 +23,8 @@ scoop bucket add region23 https://github.com/region23/scoop-bucket
 scoop install region23/tape
 ```
 
+**The first launch of Tape 0.2.0 requires an internet connection.** Tape automatically downloads six core models from [Tape Models](https://github.com/region23/tape-models/releases/tag/models-2). They take up about 76 MiB. Check the download status in **Settings → Models**. Once the files are ready, you can transcribe meetings offline.
+
 To update Tape, open **Settings → About → Updates**. Click the copy icon at the right end of the command field and quit Tape from the cassette menu. Paste the command into your terminal. On macOS, run `brew update && brew upgrade --cask tape`. On Windows, run `scoop update` followed by `scoop update tape` in PowerShell.
 
 ## Try it
@@ -33,7 +35,7 @@ To update Tape, open **Settings → About → Updates**. Click the copy icon at 
 
 **Settings → Speakers** lists confirmed names from your meetings folder. Click a name to open the last meeting where you used it. Saving a voice profile for future suggestions is a separate step that requires the speaker’s explicit consent.
 
-The [extended build](docs/speech.md#расширенная-сборка) adds optional models under **Speakers → Voice models…**.
+Open **Settings → Models** to check for updates, review disk usage or remove optional models. You can also reach this page from **Speakers**. Tape downloads **Nemotron 3 Q8** for speaker diarization or **ReDimNet2 B2** for voice profiles when you enable the model.
 
 Each meeting gets a folder under `Documents/Tape` by default. Play the MP3 in your audio player and open the timestamped Markdown transcript in any text editor. Summaries are also saved as Markdown.
 
@@ -49,7 +51,7 @@ Tape lets you choose the interface, speech recognition and summary languages ind
 
 New installations use **Auto**. If you used the old two-pass setting, updating Tape switches it to **Auto**. If you selected Russian, English or Ukrainian manually, Tape keeps your choice.
 
-**Tape 0.1.8** for Mac and Windows uses [TinyASR-RU-IT by alesha-pro](docs/speech.md) for all three languages. The model was fine-tuned for conversational Russian mixed with English technical terms. It runs on your computer without a separate server.
+**Tape 0.2.0** for Mac and Windows uses [TinyASR-RU-IT v2 by alesha-pro](docs/speech.md) for all three languages. The model was fine-tuned for conversational Russian mixed with English technical terms. It runs on your computer without a separate server.
 
 ## Optional summaries
 
@@ -67,8 +69,8 @@ If you choose a remote server, Tape asks for permission to send it your prompt a
 
 ## Development
 
-Tape uses [Blood](https://github.com/anomalyco/blood) 0.0.26 with small native adapters in Objective-C and C. The technical guides are in Russian.
+Tape uses [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) with small native adapters in Objective-C and C. The technical guides are in Russian.
 
-[Build and test](docs/build.md) · [Verification results](docs/verification.md) · [Audio capture](docs/capture.md) · [Call detection](docs/auto.md) · [Speech](docs/speech.md) · [Summaries](docs/llm.md) · [Storage](docs/library.md) · [Windows](docs/windows.md) · [Releases](docs/release.md)
+[Build and test](docs/build.md) · [Verification results](docs/verification.md) · [Audio capture](docs/capture.md) · [Call detection](docs/auto.md) · [Speech](docs/speech.md) · [Model manager](docs/model-manager.md) · [Summaries](docs/llm.md) · [Storage](docs/library.md) · [Windows](docs/windows.md) · [Releases](docs/release.md)
 
 Tape is distributed under the [MIT license](LICENSE). Models and libraries have [separate licenses](THIRD_PARTY.md).

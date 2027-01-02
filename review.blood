@@ -251,7 +251,7 @@ priv fn roster_page(mut a: App) needs { Desktop, std.sys.Fs } {
 priv fn profiles_page(mut a: App) needs { Desktop, std.sys.Fs } {
     let en = a.prefs.ai.english
     sidebar(a, tr(en, "Спикеры", "Speakers"), 0, 152)
-    button(200, 562, 20, 176, tr(en, "Модели голоса…", "Voice models…"), 4, "slider.horizontal.3")
+    button(210, 562, 20, 176, tr(en, "Модели…", "Models…"), 4, "slider.horizontal.3")
     roster_page(mut a)
     text_at(238, 304, 500, tr(en, "Голосовые профили · ${voice_model(a.prefs.extractor)}", "Voice profiles · ${voice_model(a.prefs.extractor)}"), 2)
     let .Ok(profiles) = try tape.profiles.list(a.home, a.prefs.extractor) else {
@@ -423,6 +423,10 @@ priv fn voice_action(mut a: App, speaker: tape.library.Speaker, id: i32) needs {
     }
     if a.excerpt == 0 || (id == 74 && !speaker.confirmed) {
         a.hint = tr(en, "Прослушайте реплику. Для сохранения профиля подтвердите имя.", "Listen to a clip. Confirm the name to save a profile.")
+        return
+    }
+    if !a.packs.ready || a.packs.task != .Idle {
+        a.hint = tr(en, "Сначала завершите проверку в разделе «Модели».", "Finish verification under Models first.")
         return
     }
     let title = if id == 74 { tr(en, "Сохранить или заменить профиль «${speaker.name}»?", "Save or replace the profile for “${speaker.name}”?") } else { tr(en, "Сравнить голос с локальными профилями?", "Compare this voice with local profiles?") }

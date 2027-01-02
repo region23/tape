@@ -8,6 +8,8 @@ priv struct Word {
     start: f64
     end: f64
     join: bool = false
+    // Set locally from the decoder plan. Zero means no Russian formatting.
+    ru_segment: u64 = 0
 }
 
 @derive(std.Json, Copy)
@@ -27,6 +29,26 @@ pub fn bundle_runtime(executable: str) -> Option<str> {
 
 priv fn runtime() -> str needs { std.sys.Env } {
     std.sys.Env.var("TAPE_SPEECH_DIR") ?? ".speech"
+}
+
+// Keep trusted executables in the signed runtime. Only data comes from the
+// per-user store. A single atomic version pointer selects a complete pack.
+pub fn active_pack(root: str) -> u64 needs { std.sys.Fs } {
+    let path = std.path.join_in(std.path.host_flavor(), root, "active")
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(path, 16) else { return 0 }
+    let version = std.num.parse_u64(data.to_str() ?? "") ?? 0
+    if version >= 2 && version <= 999999 { version } else { 0 }
+}
+
+pub fn pack_dir(root: str, version: u64) -> str {
+    std.path.join_in(std.path.host_flavor(), root, "pack-$version")
+}
+
+priv fn weight(dir: str, file: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let root = std.sys.Env.var("TAPE_MODEL_STORE") ?? ""
+    let folder = if root.is_empty() { std.sys.Env.var("TAPE_MODELS_DIR") ?? dir.clone() }
+        else { pack_dir(root, active_pack(root)) }
+    std.path.join_in(std.path.host_flavor(), folder, file)
 }
 
 priv fn pcm16(h: [u8], size: u64) -> bool {
@@ -150,20 +172,32 @@ priv fn label(turns: Vec<Turn>, at: f64, mut cursor: u64) -> str {
     if id is .Some(n) { "Speaker ${n + 1}" } else { "Speaker ?" }
 }
 
-priv fn parse(json: str) -> Option<Vec<Word>> {
+priv fn parse(json: str, language: str = "", plan: str = "") -> Option<Vec<Word>> {
     let words: Vec<Word> = []
     let offset = 0.0
+    let changes = plan.lines()
+    let next: u64 = 0
+    let ru_segment = if language == "ru" { 1u64 } else { 0u64 }
     for line in json.lines() {
         if line.is_empty() { continue }
         if line.starts_with("@") {
             let sample = (try std.num.parse_u64(line[1..line.len()])).ok()?
             if sample > 2400000000 || sample.to_f64() < offset * 16000.0 { return .None }
+            // Match the exact session boundary emitted by tape-asr. Word
+            // times may extend beyond a boundary due to trailing padding.
+            if language == "auto" {
+                let change = changes.get_cloned(next)?
+                if !change.starts_with("$sample ") { return .None }
+                next += 1
+                ru_segment = if change == "$sample ru" { next } else { 0 }
+            }
             offset = sample.to_f64() / 16000.0
             continue
         }
+        if language == "auto" && next == 0 { return .None }
         for w in (try std.json.decode<Vec<Word>>(line)).ok()? {
             if w.start < 0.0 || w.end < w.start || offset + w.end > 150000.0 { return .None }
-            words.push(Word { text: w.text.clone(), start: offset + w.start, end: offset + w.end, join: w.join })
+            words.push(Word { text: w.text.clone(), start: offset + w.start, end: offset + w.end, join: w.join, ru_segment })
         }
     }
     .Some(words)
@@ -171,6 +205,8 @@ priv fn parse(json: str) -> Option<Vec<Word>> {
 
 priv fn render(words: Vec<Word>, turns: Vec<Turn>, owner: bool) -> str {
     let out = ""
+    let russian = ""
+    let segment: u64 = 0
     let who = ""
     let beginning: f64 = 0.0
     let last: f64 = 0.0
@@ -180,18 +216,27 @@ priv fn render(words: Vec<Word>, turns: Vec<Turn>, owner: bool) -> str {
         let content = w.text.replace("\n", " ").replace("\r", " ").trim()
         if content.is_empty() { continue }
         let person = if owner { "Микрофон" } else { label(turns, (w.start + w.end) * 0.5, mut cursor) }
-        if person != who || sentence || w.start - last >= 1.0 || w.start - beginning >= 15.0 {
+        let boundary = person != who || sentence || w.start - last >= 1.0 || w.start - beginning >= 15.0
+        // Format only after echo filtering and speaker assignment. Do not
+        // combine words across speakers, utterances or decoder sessions.
+        if !russian.is_empty() && (boundary || segment != w.ru_segment) {
+            out.push(normalize_ru(russian))
+            russian.clear()
+        }
+        segment = w.ru_segment
+        if boundary {
             if !out.is_empty() { out.push("\n\n") }
             who = person
             beginning = w.start
             out.push("[${timestamp(beginning)}] **$who**: ")
         } else if !w.join {
-            out.push(" ")
+            if russian.is_empty() { out.push(" ") } else { russian.push(" ") }
         }
-        out.push(content)
+        if segment == 0 { out.push(content) } else { russian.push(content) }
         last = w.end
         sentence = content.ends_with(".") || content.ends_with("!") || content.ends_with("?")
     }
+    if !russian.is_empty() { out.push(normalize_ru(russian)) }
     out
 }
 
@@ -263,16 +308,16 @@ pub fn installed(which: OptionalModel) -> bool needs { std.sys.Fs, std.sys.Env }
     let dir = runtime()
     let redim = which == .ReDimNet2
     let bin = speaker_binary(dir, if redim { "tape-redim" } else { "tape-nemotron" })
-    let model = std.path.join_in(std.path.host_flavor(), dir, if redim { "redimnet2-b2.onnx" } else { "nemotron-q8.gguf" })
+    let model = weight(dir, if redim { "redimnet2-b2.onnx" } else { "nemotron-q8.gguf" })
     (std.sys.Fs.exists(bin) ?? false) && (std.sys.Fs.exists(model) ?? false)
 }
 
-priv fn diarize_block(wav: str, dir: str, start_ms: u64, end_ms: u64, nemotron: bool) -> Vec<Turn> needs { std.sys.Process, std.sys.Fs } {
+priv fn diarize_block(wav: str, dir: str, start_ms: u64, end_ms: u64, nemotron: bool) -> Vec<Turn> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     let bin = speaker_binary(dir, if nemotron { "tape-nemotron" } else { "tape-speakers" })
     if !(std.sys.Fs.exists(bin) ?? false) { return [] }
     let cmd = std.sys.command(bin)
-    cmd.args = if nemotron { [std.path.join_in(std.path.host_flavor(), dir, "nemotron-q8.gguf")] }
-        else { [std.path.join_in(std.path.host_flavor(), dir, "segment.onnx"), std.path.join_in(std.path.host_flavor(), dir, "speaker.onnx")] }
+    cmd.args = if nemotron { [weight(dir, "nemotron-q8.gguf")] }
+        else { [weight(dir, "segment.onnx"), weight(dir, "speaker.onnx")] }
     let .Some(raw) = (infer(wav, move cmd, start_ms, end_ms, true) ?? .None) else { return [] }
     let turns = std.json.decode<Vec<Turn>>(raw) ?? []
     // Cluster numbers start at arbitrary values. Number anonymous speakers
@@ -302,7 +347,7 @@ priv fn append_block(mut turns: Vec<Turn>, block: Vec<Turn>, offset: u64, first_
     next
 }
 
-priv fn diarize(wav: str, dir: str, nemotron: bool) -> Vec<Turn> needs { std.sys.Process, std.sys.Fs } {
+priv fn diarize(wav: str, dir: str, nemotron: bool) -> Vec<Turn> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     let .Ok(info) = try std.sys.Fs.lstat(wav) else { return [] }
     if info.len <= 44 { return [] }
     let duration = (info.len - 44 + 31) / 32
@@ -412,44 +457,44 @@ priv fn asr_binary(dir: str) -> str {
     std.path.join_in(std.path.host_flavor(), dir, if std.os.target() is .Windows { "tape-asr.exe" } else { "tape-asr" })
 }
 
-priv fn detect(dir: str, wav: str) -> Option<Vec<Utterance>> needs { std.sys.Process, std.sys.Fs } {
+priv fn detect(dir: str, wav: str) -> Option<Vec<Utterance>> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     let lid = std.sys.command(asr_binary(dir))
-    lid.args = [std.path.join_in(std.path.host_flavor(), dir, "tinylid.bin"), std.path.join_in(std.path.host_flavor(), dir, "silero_vad.onnx"), "lid"]
+    lid.args = [weight(dir, "tinylid.bin"), weight(dir, "silero_vad.onnx"), "lid"]
     utterances((infer(wav, move lid, 0, 0, false) ?? .None)?)
 }
 
-priv fn decode_track(dir: str, track: Track, language: str, plan: str = "") -> Option<str> needs { std.sys.Process, std.sys.Fs } {
-    if language == "auto" && plan.is_empty() { return .Some("") }
+priv fn decode_track(dir: str, track: Track, language: str, plan: str = "") -> Option<Vec<Word>> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if language == "auto" && plan.is_empty() { return .Some([]) }
     if language != "auto" && !supported(language) { return .None }
     let cmd = std.sys.command(asr_binary(dir))
-    cmd.args = [std.path.join_in(std.path.host_flavor(), dir, "en-ru-uk.tzf"), std.path.join_in(std.path.host_flavor(), dir, "silero_vad.onnx"), language.clone()]
+    cmd.args = [weight(dir, "en-ru-uk.tzf"), weight(dir, "silero_vad.onnx"), language.clone()]
     if !track.far.is_empty() {
-        let model = std.path.join_in(std.path.host_flavor(), dir, "echo.onnx")
+        let model = weight(dir, "echo.onnx")
         if !(std.sys.Fs.exists(model) ?? false) { return .None }
         cmd.args.push(model)
     }
-    infer(track.wav, move cmd, 0, 0, false, track.far, plan) ?? .None
+    let raw = (infer(track.wav, move cmd, 0, 0, false, track.far, plan) ?? .None)?
+    parse(raw, language, plan)
 }
 
 // In manual mode cleaning takes several times longer than recognition, so it runs
 // only when the texts already show an echo. With headphones nothing changes.
 // If it fails, the text without repeated phrases is still good.
 priv fn own_words(dir: str, track: Track, language: str, local: Vec<Word>, far: Vec<Word>) -> Vec<Word>
-needs { std.sys.Process, std.sys.Fs } {
+needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     let kept = without_echo(local, far)
     if kept.len() == local.len() { return kept }
-    let .Some(raw) = decode_track(dir, track, language) else { return kept }
-    let .Some(words) = parse(raw) else { return kept }
+    let .Some(words) = decode_track(dir, track, language) else { return kept }
     without_echo(words, far)
 }
 
 /// .None means processing failed. A successful silent channel has no words.
-priv fn hear(dir: str, wav: str, language: str) -> Option<Vec<Word>> needs { std.sys.Process, std.sys.Fs } {
+priv fn hear(dir: str, wav: str, language: str) -> Option<Vec<Word>> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     let plan = if language == "auto" { language_plan(detect(dir, wav)?) } else { "" }
-    parse(decode_track(dir, Track { wav: wav.clone() }, language, plan)?)
+    decode_track(dir, Track { wav: wav.clone() }, language, plan)
 }
 
-priv fn voices(dir: str, wav: str, heard: Vec<Word>, nemotron: bool = false) -> Vec<Turn> needs { std.sys.Process, std.sys.Fs } {
+priv fn voices(dir: str, wav: str, heard: Vec<Word>, nemotron: bool = false) -> Vec<Turn> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     if heard.is_empty() { return [] }
     diarize(wav, dir, nemotron)
 }
@@ -495,11 +540,11 @@ needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let near = if auto { detect(dir, mic)? } else { [] }
     let distant = if auto { detect(dir, remote)? } else { [] }
     let echo = auto && follows_playback(near, distant) &&
-        (std.sys.Fs.exists(std.path.join_in(std.path.host_flavor(), dir, "echo.onnx")) ?? false)
+        (std.sys.Fs.exists(weight(dir, "echo.onnx")) ?? false)
     let input = Track { wav: mic.clone(), far: if echo { remote.clone() } else { "" } }
-    let local = parse(decode_track(dir, input, language, language_plan(near))?)?
+    let local = decode_track(dir, input, language, language_plan(near))?
     done.store(1, .Release)
-    let far = parse(decode_track(dir, Track { wav: remote.clone() }, language, language_plan(distant))?)?
+    let far = decode_track(dir, Track { wav: remote.clone() }, language, language_plan(distant))?
     let turns = voices(dir, remote, far, nemotron)
     let clean = if auto { without_echo(local, far) }
         else { own_words(dir, Track { wav: mic.clone(), far: remote.clone() }, language, local, far) }
@@ -591,7 +636,7 @@ needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let redim = model == .ReDimNet2
     if redim && end_ms - start_ms > 8000 { return [] }
     let cmd = std.sys.command(speaker_binary(dir, if redim { "tape-redim" } else { "tape-speakers" }))
-    cmd.args = [std.path.join_in(std.path.host_flavor(), dir, if redim { "redimnet2-b2.onnx" } else { "speaker.onnx" })]
+    cmd.args = [weight(dir, if redim { "redimnet2-b2.onnx" } else { "speaker.onnx" })]
     let .Some(raw) = (infer(wav, move cmd, start_ms, end_ms, true) ?? .None) else { return [] }
     let vector = std.json.decode<Vec<f64>>(raw) ?? []
     if vector.len() != (if redim { 192 } else { 256 }) { return [] }

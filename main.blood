@@ -322,12 +322,12 @@ priv fn claim_instance(root: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs 
     std.sys.Fs.try_lock_path(std.path.join_in(std.path.host_flavor(), root, "instance"))?
 }
 
-priv fn launch() -> u8 needs { Machine } fails { std.sys.IoError } {
+priv fn launch() -> u8 needs { Machine, ModelHash } fails { std.sys.IoError } {
     let args = std.os.args()
     let mode = args.get_cloned(0) ?? ""
     let demo = mode == "--smoke" || mode == "--smoke-llm"
     if !demo && !mode.is_empty() && mode != "--sources" {
-        std.sys.Stdio.eprintln("Tape [--sources | --smoke DIR [about|speakers|speech-options] | --smoke-llm DIR [MODEL PORT [CONTEXT]]]")
+        std.sys.Stdio.eprintln("Tape [--sources | --smoke DIR [about|speakers|speech-options|models] | --smoke-llm DIR [MODEL PORT [CONTEXT]]]")
         return 2
     }
     let en = Desktop.system_english()
@@ -373,8 +373,12 @@ priv fn launch() -> u8 needs { Machine } fails { std.sys.IoError } {
     let fixtures = if bundled is .Some(path) { std.path.join_in(std.path.host_flavor(), std.path.parent_in(std.path.host_flavor(), path) ?? "", "fixtures") } else { "build/fixtures" }
     let runtime = bundled ?? (std.sys.Env.var("TAPE_SPEECH_DIR") ?? ".speech")
     let system = std.sys.Env.var("SystemRoot") ?? r"C:\Windows"
-    let vars = std.sys.EnvMap.from([("TAPE_SPEECH_DIR", runtime), ("TAPE_FIXTURES_DIR", fixtures), ("SystemRoot", system), ("HOME", base)]) ?? std.sys.EnvMap.empty()
     let scenario = if mode == "--smoke" { args.get_cloned(2) ?? "" } else { "" }
+    let managed = !demo || scenario == "models"
+    let store = if managed { model_root(a.home) } else { "" }
+    let flat = if managed { "" } else { std.sys.Env.var("TAPE_MODELS_DIR") ?? (if windows { "build/windows-ml" } else { ".speech" }) }
+    let vars = std.sys.EnvMap.from([("TAPE_SPEECH_DIR", runtime), ("TAPE_MODEL_STORE", store), ("TAPE_MODELS_DIR", flat),
+        ("TAPE_FIXTURES_DIR", fixtures), ("SystemRoot", system), ("HOME", base)]) ?? std.sys.EnvMap.empty()
     provide { std.sys.Env.Fixed(move vars) } { run_ui(mut a, scenario)? }
 }
 
@@ -400,9 +404,12 @@ priv fn ui_step(mut a: App) needs { Machine } {
     handle(mut a, action) catch { e => fault(mut a, io_message(e, a.prefs.ai.english)) }
 }
 
-priv fn run_ui(mut a: App, scenario: str) -> u8 needs { Machine } fails { std.sys.IoError } {
+priv fn run_ui(mut a: App, scenario: str) -> u8 needs { Machine, ModelHash } fails { std.sys.IoError } {
     icon(.Idle, 0, status(a))
-    if a.demo { return smoke(mut a, scenario)? }
+    if a.demo {
+        if scenario == "models" { return smoke_models(mut a)? }
+        return smoke(mut a, scenario)?
+    }
     recall(mut a)
     resume(mut a)
     if !a.hint.is_empty() || a.page == 21 {
@@ -410,16 +417,21 @@ priv fn run_ui(mut a: App, scenario: str) -> u8 needs { Machine } fails { std.sy
         settings_page(mut a, a.page) catch { e => failed(mut a, io_message(e, a.prefs.ai.english)) }
         if !hint.is_empty() { Desktop.set(102, hint, false) }
     }
+    start_models(mut a)?
     while !a.quit {
-        if !a.jobs.is_empty() { work(mut a) }
-        else if updates_due(a) { check_updates(mut a, false) }
+        if a.packs.task != .Idle { run_models(mut a) }
+        else if !a.jobs.is_empty() { work(mut a) }
+        else if updates_due(a) {
+            check_updates(mut a, false)
+            if a.packs.task == .Idle && !running(a) && a.packs.ready { a.packs.task = .Daily }
+        }
         else { ui_step(mut a) }
     }
     0
 }
 
 pub fn main() -> u8 {
-    provide { Desktop, std.sys.Host, std.tasks.PoolTasks } {
+    provide { Desktop, ModelHash, std.sys.Host, std.tasks.PoolTasks } {
         launch() catch { e => {
             let en = Desktop.system_english()
             Desktop.localize(en)

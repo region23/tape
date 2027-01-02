@@ -1,0 +1,35 @@
+namespace tape
+
+// The OS supplies SHA-256. Each verification owns an independent digest context.
+@derive(Copy)
+@repr(transparent)
+priv struct DigestContext { priv raw: u64 }
+
+priv shareable extern service ModelHash {
+    fn create() -> Option<DigestContext> = "tape_sha256_create"
+    fn update(ctx: DigestContext, data: [u8]) -> bool = "tape_sha256_update"
+    fn finish(ctx: DigestContext, mut digest: [u8]) -> bool = "tape_sha256_finish"
+    fn destroy(ctx: DigestContext) = "tape_sha256_destroy"
+}
+
+// Empty means a read/hash failure. Even the SHA-256 of an empty file has 64 digits.
+priv fn model_digest(path: str) -> str needs { std.sys.Fs, ModelHash } {
+    let .Ok(fd) = try std.sys.Fs.open(path, .ReadNonBlockNoFollow) else { return "" }
+    defer std.sys.Fs.close_quiet(move fd)
+    let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return "" }
+    if info.kind != .File { return "" }
+    let .Some(ctx) = ModelHash.create() else { return "" }
+    defer ModelHash.destroy(ctx)
+    let offset: u64 = 0
+    while offset < info.len {
+        let n = std.num.min(info.len - offset, 262144)
+        let .Ok(data) = try std.sys.Fs.read_exact_at(fd, offset, n) else { return "" }
+        if !ModelHash.update(ctx, data.view_of()) { return "" }
+        offset += n
+    }
+    let .Ok(final) = try std.sys.Fs.stat_fd(fd) else { return "" }
+    if final != info { return "" }
+    let digest = Vec.filled<u8>(32, 0)
+    if !ModelHash.finish(ctx, mut digest.items.slice_mut(0, 32)) { return "" }
+    std.enc.hex_str(digest.view_of())
+}

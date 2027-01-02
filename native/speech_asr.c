@@ -9,12 +9,27 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
 #endif
 
 enum { Tail = 16000, Second = 16000, Hangover = 300 };
+
+// On Apple Silicon use up to four performance cores for the ASR encoder.
+// Avoid mixing clusters on smaller Macs. TinyLID has its own thread budget.
+static unsigned asr_threads(void) {
+#if defined(__APPLE__) && defined(__aarch64__)
+    int cores = 0;
+    size_t size = sizeof cores;
+    if (sysctlbyname("hw.perflevel0.physicalcpu", &cores, &size, NULL, 0) == 0 &&
+        size == sizeof cores && cores >= 4) return 4;
+#endif
+    return 2;
+}
 
 // Silero already removed silence for the classifier. Do not run TinyLID's
 // optional second VAD, which would discard the original sample positions.
@@ -215,7 +230,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "%s\n", error);
         return 3;
     }
-    tinyasr_set_threads(model, 2);
+    tinyasr_set_threads(model, asr_threads());
     Decoder d = {.model = model};
     if (!strcmp(argv[3], "auto") ? read_plan(&d) : start_file(&d, argv[3])) {
         free(d.plan);

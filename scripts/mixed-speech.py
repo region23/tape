@@ -105,9 +105,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="tape-mixed-") as tmp:
         work = Path(tmp)
         generate(work, cases)
-        for file in ("speech.blood", "speech_tests.blood"):
+        for file in ("speech.blood", "itn.blood", "speech_tests.blood"):
             shutil.copyfile(ROOT / file, work / file)
-        (work / "package.blood").write_text('Package { name: "tape", toolchain: "0.0.26" }\n')
+        (work / "package.blood").write_text('Package { name: "tape", toolchain: "0.0.30" }\n')
         out = csv.writer(sys.stdout, lineterminator="\n")
         out.writerow(["runtime", "case", "style", "reference", "terms", "plan", "ru", "auto",
                       "hits_ru", "hits_auto", "exact_ru", "exact_auto"])
@@ -115,7 +115,8 @@ def main():
             subprocess.run(["blood", "test", "--engine", "native", "--timeout", "120",
                             "-k", "mixed sentence comparison"], cwd=work, check=True,
                            stdout=sys.stderr, env=dict(os.environ, TAPE_MIXED_FIXTURES=tmp,
-                                                      TAPE_SPEECH_DIR=str(runtime)))
+                                                      TAPE_SPEECH_DIR=str(runtime), TAPE_MODELS_DIR=str(runtime),
+                                                      TAPE_MODEL_STORE=""))
             report(out, label, work, cases)
 
 

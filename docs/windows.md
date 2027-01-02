@@ -1,6 +1,6 @@
 # Tape для Windows x64
 
-В Tape 0.1.8 для Windows x64 речь распознаёт та же TinyASR-RU-IT, что и на Mac. [Сборка из Scoop](speech.md#расширенная-сборка) также включает Nemotron 3 и ReDimNet2 на CPU. Кросс-сборка на Mac не подтверждает работу на оборудовании Windows.
+В Tape 0.2.0 для Windows x64 речь распознаёт та же [TinyASR-RU-IT v2](speech.md), что и на Mac. В архив входят четыре адаптера, библиотеки и лицензии. Веса загружаются отдельно. Кросс-сборка на Mac не подтверждает работу на оборудовании Windows.
 
 ## Установка
 
@@ -11,7 +11,9 @@ scoop bucket add region23 https://github.com/region23/scoop-bucket
 scoop install region23/tape
 ```
 
-Для обновления откройте «Настройки → О программе → Обновления» и нажмите значок двух листов внутри поля справа. Когда появится зелёная галочка, завершите Tape через меню кассеты в трее. Вставьте обе строки в PowerShell и выполните их по порядку.
+При первом запуске нужен интернет. Tape автоматически загрузит [шесть базовых моделей](https://github.com/region23/tape-models/releases/tag/models-2) в `%LOCALAPPDATA%\Tape\models` (76,01 МиБ). После этого расшифровка работает без сети. Откройте [«Настройки → Модели»](model-manager.md), чтобы проверить обновления весов или включить Nemotron 3 Q8 и ReDimNet2 B2. В Windows обе дополнительные модели работают на CPU.
+
+Для обновления приложения откройте «Настройки → О программе → Обновления» и нажмите значок двух листов внутри поля справа. Когда появится зелёная галочка, завершите Tape через меню кассеты в трее. Вставьте обе строки в PowerShell и выполните их по порядку.
 
 ```powershell
 scoop update
@@ -34,15 +36,16 @@ scoop update tape
 
 ## Повторение проверки
 
-В PowerShell из корня проекта с готовой папкой сборки можно запустить проверку в новом тестовом каталоге. Предварительно закройте Tape.
+Закройте Tape и убедитесь, что рядом с `build/windows/Tape.exe` есть `ffmpeg.exe`. По умолчанию тест берёт веса из `build/windows-ml`. Для другого каталога задайте абсолютный путь в `$env:TAPE_MODELS_DIR`. Запустите проверку из корня проекта в PowerShell.
 
 ```powershell
 .\scripts\windows.ps1 -SkipBuild -Smoke
 ```
 
-Если изолированная машина получила только папку программы, откройте в ней PowerShell и вызовите тот же исполняемый файл.
+Для изолированной машины перенесите папку программы и отдельно подготовьте каталог с тестовыми весами. Откройте PowerShell рядом с `Tape.exe`. В примере файлы моделей лежат непосредственно в `C:\Tape-test-models`.
 
 ```powershell
+$env:TAPE_MODELS_DIR = 'C:\Tape-test-models'
 $dir = Join-Path $env:TEMP ("Tape-test-" + [guid]::NewGuid())
 $run = Start-Process .\Tape.exe -ArgumentList ('--smoke "' + $dir + '"') -Wait -PassThru
 $run.ExitCode
@@ -53,7 +56,7 @@ Get-Content -Encoding UTF8 (Join-Path $dir verified.txt)
 
 ## Сборка
 
-На macOS нужны Blood 0.0.26 и локальный LLVM-MinGW UCRT. Для сборки адаптеров распознавания нужен Rust 1.99.1, исходники TinyASR и Windows-библиотеки sherpa-onnx. Скрипт проверяет контрольные суммы и использует модели из `.speech`. При первой сборке и при переходе с прежних весов подготовьте модели по [инструкции](speech.md#установка-на-macos-arm64). Имя файла `en-ru-uk.tzf` осталось прежним.
+На macOS нужны Blood 0.0.30 и локальный LLVM-MinGW UCRT. Для сборки адаптеров распознавания нужен Rust 1.99.1, исходники TinyASR и Windows-библиотеки sherpa-onnx. Скрипт проверяет контрольные суммы и использует модели из `.speech`. При первой сборке и при переходе с прежних весов подготовьте модели по [инструкции](speech.md#установка-на-macos-arm64). Имя файла `en-ru-uk.tzf` осталось прежним.
 
 ```sh
 export CC_WINDOWS="$PWD/build/windows-probe/llvm/bin/x86_64-w64-mingw32-clang"
@@ -62,13 +65,15 @@ scripts/windows-ml.sh
 scripts/windows-cross.sh
 ```
 
+В `build/windows-ml` останутся тестовые веса. При комплектовании каталога `build/windows/.speech` скрипт выбирает только адаптеры, DLL и лицензии из [списка файлов](../scripts/speech-runtime.txt). Проверка перед упаковкой отклоняет лишние файлы и отсутствие любого из обязательных компонентов.
+
 Путь к компилятору в примере указывает на локальную распаковку [LLVM-MinGW UCRT для macOS, выпуск 20261215](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261215). Контрольная сумма SHA-256 универсального архива `b4351e7d29b9b0a706802a29e9006b0c617e06608d8d781d521d463c783bf46c`. При другом расположении измените переменную. `scripts/windows-package.sh` собирает архив для релиза и манифест Scoop. FFmpeg в архив не входит, у него лицензия GPL. В тесте использована сборка [Gyan Essentials](https://www.gyan.dev/ffmpeg/builds/) из ZIP с SHA-256 `b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd`. Имя последнего выпуска на сервере постоянно, содержимое архива со временем меняется.
 
-Сборка непосредственно на Windows рассчитана на Developer PowerShell, Blood 0.0.26, clang, lld и Windows SDK с mt.exe. Команда `.\scripts\windows.ps1` выполняет проверки, сборку и встраивает манифест Common Controls 6. Нативный маршрут сборки в UTM не проверен. Модели и скомпилированные для Windows утилиты распознавания можно перенести из `build/windows-ml` в `build/windows/.speech`.
+Сборка непосредственно на Windows рассчитана на Developer PowerShell, Blood 0.0.30, clang, lld и Windows SDK с mt.exe. Команда `.\scripts\windows.ps1` выполняет проверки, сборку и встраивает манифест Common Controls 6. Нативный маршрут сборки в UTM не проверен. Перед запуском подготовьте каталог `build/windows-ml` с уже собранными адаптерами Windows, DLL и лицензиями. PowerShell использует тот же список файлов, что и скрипт кросс-сборки.
 
 ### Почему нужен адаптер
 
-* В минимальном проекте с единственной функцией `pub fn main() -> u8 { 0 }` команда `blood build --target windows-x64` на этом Mac завершалась с `posix_spawn failed` при линковке. Экспорт `--emit ir` с той же целью и линковка через LLVM-MinGW дали исполняемый PE32+ x86-64. Скрипт применяет этот путь и к Tape. Логика приложения, описание окон и команд, запись файлов и обработка встреч остаются на Blood.
+* При прямой кросс-сборке Tape на тестовом Mac с Blood 0.0.30 команда `blood build --target windows-x64` остановилась на компиляции C-адаптера. Clang не нашёл `windows.h`. Поэтому [скрипт кросс-сборки](../scripts/windows-cross.sh) получает от Blood код LLVM IR через `--emit ir`, а для компиляции адаптеров и линковки `Tape.exe` использует LLVM-MinGW. Логика приложения, описание окон и команд, запись файлов и обработка встреч остаются на Blood.
 * Для системного трея применяется [Shell_NotifyIconW](https://learn.microsoft.com/en-us/windows/win32/shell/notification-area). Win32 создаёт HWND, поля и кнопки по координатам из Blood. Манифест сохраняет UTF-8 и поддержку длинных путей, а также включает Common Controls 6. В минимальной проверке без версии 6 однострочные поля не попадали в снимок WM_PRINT.
 * WASAPI открывает микрофон и [виртуальное устройство для дерева процессов](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) через [ActivateAudioInterfaceAsync](https://learn.microsoft.com/en-us/windows/win32/api/mmdeviceapi/nf-mmdeviceapi-activateaudiointerfaceasync). Учитываются полный путь к EXE и сеанс Windows. Если найдено несколько независимых корневых процессов, запуск отклоняется. Общего перехвата системного звука нет. Проверка состояния микрофона до старта учитывает доступность устройства и явные запреты в настройках. Окончательный результат зависит от открытия потока Windows после подтверждения.
 * Системное воспроизведение использует MCI для выбранных отрезков WAV. MP3 встречи играет через [MFPlay](https://learn.microsoft.com/en-us/windows/win32/medfound/using-mfplay-for-audio-video-playback): MCI неверно считает длину файла с переменным битрейтом и промахивается при перемотке. В редакциях Windows N без пакета мультимедиа плеер не откроется, остальное работает. Для HTTPS запускается системный curl.exe. Адрес и ключ передаются через stdin. Имя записи в Credential Manager кодирует все байты адреса, сохраняя различия регистра в URL.

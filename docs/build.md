@@ -2,18 +2,25 @@
 
 ## Сборка на Mac
 
-Нужны macOS 26 или новее на Apple Silicon, Clang 16+, Blood **0.0.26**, FFmpeg с libmp3lame, Cargo и системный голос Milena. Cargo собирает стороннюю библиотеку TinyASR, голос нужен для тестовых дорожек. Проверки других языков используют голоса Samantha и Daniel.
+Нужны macOS 26 или новее на Apple Silicon, Apple Clang 17+ или LLVM Clang 18+, [Blood **0.0.30**](https://github.com/anomalyco/blood/releases/tag/v0.0.30), FFmpeg с libmp3lame, Cargo и системный голос Milena. Cargo собирает стороннюю библиотеку TinyASR, голос нужен для тестовых дорожек. Проверки других языков используют голоса Samantha, Lesya и Daniel.
+
+Для сборки адаптера Nemotron понадобится CMake. Если его нет, скрипт скачает проверенную версию. Для первого экспорта ReDimNet2 нужен Python 3.12. Можно взять [готовый проверенный экспорт](speech.md#дополнительные-модели). Пользователям Tape эти инструменты не нужны.
+
+Если установлена прежняя версия Blood, выполните `blood toolchain install 0.0.30`. В каталоге Tape компилятор выбирает версию из [package.blood](../package.blood). При очистке сборок оставляйте [build/package.blood](../build/package.blood). Этот файл отделяет сборочные каталоги от исходников, чтобы Blood не обходил символьные ссылки LLVM-MinGW и временные файлы тестов.
+
+При [переходе с 0.0.29 на 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) публичные сигнатуры `std` и `pkg` сохранились. Компилятор строже проверяет срок жизни заимствований, учитывает раскладку типов при повторной сборке констант и запускает компоновщик Mach-O в отдельном временном каталоге. При сравнении со старой версией явно задайте `BLOOD_TOOLCHAIN=0.0.29` для команд в старой рабочей копии. Новая версия повысила минимум для автоматического выбора компилятора по закреплённой версии.
 
 ```sh
 blood --version
-scripts/speech-setup.sh   # обновите и прежнюю .speech для перехода на TinyASR-RU-IT
+blood load .              # после смены версии Blood обновите локальный кэш проекта
+scripts/speech-setup.sh   # четыре адаптера и локальные тестовые веса, включая TinyASR-RU-IT v2
 scripts/macos.sh
 open build/Tape.app
 ```
 
-`scripts/speech-setup.sh` сверяет контрольные суммы, подробности есть в [описании моделей](speech.md). `scripts/macos.sh` заново собирает `build/Tape.app` и подписывает его локально. Запускайте именно пакет: без него macOS не выдаст разрешения. После пересборки система может спросить их ещё раз. Подпись Developer ID и проверка Apple относятся к [выпуску версии](release.md).
+`scripts/speech-setup.sh` сверяет контрольные суммы, подробности есть в [описании моделей](speech.md). `scripts/macos.sh` заново собирает `build/Tape.app` и подписывает его локально. Для получения разрешений macOS запускайте приложение из пакета. После пересборки система может спросить их ещё раз. Подпись Developer ID и проверка Apple относятся к [выпуску версии](release.md).
 
-Сборка для Windows описана [отдельно](windows.md#сборка). Для локальной проверки 0.1.8 с Nemotron 3 и ReDimNet2 выполните команды [расширенной сборки](speech.md#расширенная-сборка) с `TAPE_VOICE_MODELS=1`. Обе конфигурации используют TinyASR-RU-IT для распознавания речи.
+[Сборки Windows](windows.md#сборка) и Mac используют один [список файлов](../scripts/speech-runtime.txt). В дистрибутив Tape 0.2.0 входят четыре адаптера, библиотеки и лицензии. Веса остаются в рабочем каталоге для тестов. При обычном первом запуске приложение загружает шесть базовых моделей (76,01 МиБ) из [Tape Models](https://github.com/region23/tape-models/releases/tag/models-2). Установка дополнительных моделей и обновления описаны в [руководстве по менеджеру моделей](model-manager.md).
 
 ## Локальная сборка с переключателем языка
 
@@ -38,7 +45,7 @@ python3 scripts/llm_fixture.py --serve --port 19371 --expect-ui en
 
 ```sh
 out=$(mktemp -d "$PWD/build/check-en.XXXXXX")
-TAPE_SMOKE_LANG=en build/preview/Tape.app/Contents/MacOS/Tape --smoke-llm "$out" tape-fixture 19371
+TAPE_MODELS_DIR="$PWD/.speech" TAPE_SMOKE_LANG=en build/preview/Tape.app/Contents/MacOS/Tape --smoke-llm "$out" tape-fixture 19371
 cat "$out/verified.txt"
 ```
 
@@ -73,20 +80,28 @@ test -s "$out/test/speakers-restart.png"
 ### Полная проверка
 
 ```sh
-blood check && blood lint && blood test
+blood check && blood lint && blood test && blood build
 scripts/auto-test.sh              # определение звонка на синтетических данных
 scripts/instance-test.sh          # повторный запуск во время записи
 scripts/speech-test.sh            # распознавание и разделение голосов
 python3 scripts/llm_fixture.py    # запросы к языковой модели
-build/Tape.app/Contents/MacOS/Tape --smoke "$PWD/build/check-offline"
+TAPE_MODELS_DIR="$PWD/.speech" build/Tape.app/Contents/MacOS/Tape --smoke "$PWD/build/check-offline"
 ```
 
 `--smoke` проходит весь путь от меню до расшифровки на образцах речи. Микрофон, календарь и настройки пользователя он не трогает. В указанной папке останутся снимки окон, встреча и, при успехе, `verified.txt`.
 
-Путь с итогами проверяется с локальной моделью без ключа. Укажите её имя, порт и, если нужно, размер контекста:
+Для [проверки первого запуска с GitHub](model-manager.md#проверка-разработчиком) предназначен сценарий `--smoke DIR models`. В остальных сценариях с распознаванием укажите через `TAPE_MODELS_DIR` абсолютный путь к подготовленным весам. Для проверки переключателей Nemotron и ReDimNet2 используйте отдельную папку.
 
 ```sh
-build/Tape.app/Contents/MacOS/Tape --smoke-llm "$PWD/build/check-llm" MODEL PORT 65536
+out=$(mktemp -d "$PWD/build/check-models.XXXXXX")
+HOME="$out" TAPE_MODELS_DIR="$PWD/.speech" build/Tape.app/Contents/MacOS/Tape --smoke "$out/test" speech-options
+cat "$out/test/verified.txt"
+```
+
+Путь с итогами проверяется с локальной моделью без ключа. Укажите её имя, порт и, если нужно, размер контекста.
+
+```sh
+TAPE_MODELS_DIR="$PWD/.speech" build/Tape.app/Contents/MacOS/Tape --smoke-llm "$PWD/build/check-llm" MODEL PORT 65536
 ```
 
 Результаты последних прогонов записаны в [журнале проверок](verification.md).

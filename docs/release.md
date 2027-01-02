@@ -1,5 +1,11 @@
 # Выпуск версии
 
+Для сборки Tape 0.2.0 нужен [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30). Подготовьте [четыре адаптера](speech.md#установка-на-macos-arm64) и тестовые веса TinyASR-RU-IT v2 и остальных моделей. На обеих платформах в `.speech` распространяются только программы, библиотеки и лицензии из [списка файлов](../scripts/speech-runtime.txt).
+
+Перед публикацией проверьте доступность [релиза моделей](https://github.com/region23/tape-models/releases/tag/models-2) и [первый запуск](model-manager.md) с пустым хранилищем в отдельной тестовой учётной записи. Дождитесь загрузки шести базовых файлов (76,01 МиБ), повторите распознавание без сети и проверьте установку и удаление дополнительных моделей. Локальные проверки с `TAPE_MODELS_DIR` пропускают загрузку.
+
+## macOS
+
 Нужны сертификат **Developer ID Application** в связке ключей и профиль нотаризации. Профиль создаётся один раз, пароль вводится в терминале и хранится в Keychain.
 
 ```sh
@@ -7,13 +13,13 @@ xcrun notarytool store-credentials tape
 ```
 
 1. Поднимите `VERSION` в [about.blood](../about.blood), выполните [проверки](build.md#проверки) и закоммитьте.
-2. Подготовьте [расширенную сборку](speech.md#расширенная-сборка) с `TAPE_VOICE_MODELS=1`. Команда `TAPE_VOICE_MODELS=1 scripts/release.sh` собирает, подписывает и отправляет приложение на проверку Apple. В `build/release/ВЕРСИЯ` появятся архив и готовый cask. Скрипт ничего не публикует.
+2. Команда `scripts/release.sh` собирает, подписывает и отправляет приложение на проверку Apple. В `build/release/ВЕРСИЯ` появятся архив и готовый cask. Скрипт ничего не публикует.
 3. Опубликуйте тег `vВЕРСИЯ` и релиз с архивом. Tape сравнивает номер тега со своей версией.
 4. Скопируйте `tape.rb` в `Casks` репозитория `region23/homebrew-tap`. Проверьте установку командой `brew install --cask region23/tap/tape`.
 
 ## Windows
 
-1. Соберите `build/windows` по [инструкции](windows.md#сборка). Для релиза задайте `TAPE_VOICE_MODELS=1` при запуске обоих скриптов `scripts/windows-ml.sh` и `scripts/windows-cross.sh`. Проверьте сборку в Windows 11.
+1. Соберите `build/windows` по [инструкции](windows.md#сборка). Проверьте сборку в Windows 11.
 2. `scripts/windows-package.sh` создаст в `build/release/ВЕРСИЯ` архив и `tape.json`. Добавьте архив к тому же релизу.
 3. Скопируйте `tape.json` в `bucket` репозитория `region23/scoop-bucket`.
 

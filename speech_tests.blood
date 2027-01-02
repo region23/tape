@@ -64,6 +64,37 @@ test "interleave without losing either side" {
     assert merge(local, remote) == "[00:00:00.080] **Speaker 1**: Привет!\n\n$local\n\n[00:00:03.000] **Speaker 1**: Да."
 }
 
+test "Russian formatting follows the same plan as each ASR session" {
+    let raw = r#"[{"text":"сто","start":0.0,"end":0.3},{"text":"мегабайт","start":0.3,"end":0.6}]"#
+    let first = "[00:00:00.000] **Микрофон**: "
+    assert render(parse(raw, "ru") ?? [], [], true) == "${first}100 МБ"
+    for language in ["uk", "en"] {
+        assert render(parse(raw, language) ?? [], [], true) == "${first}сто мегабайт"
+    }
+    let mixed = "@0\n$raw\n@16000\n$raw\n@32000\n$raw"
+    let plan = "0 uk\n16000 ru\n32000 en\n\n"
+    let words = parse(mixed, "auto", plan) ?? []
+    assert render(words, [], true) == "${first}сто мегабайт 100 МБ сто мегабайт"
+    assert words.len() == 6 && words[2].start == 1.0 && words[2].text == "сто"
+    assert parse(mixed, "auto", plan.replace("16000", "16001")).is_none()
+    assert parse(raw, "auto", plan).is_none()
+}
+
+test "Russian percentages stay within speaker and language boundaries" {
+    let number = r#"[{"text":"пять","start":0.0,"end":0.3}]"#
+    let unit = r#"[{"text":"процентов","start":0.4,"end":0.7},{"text":"!","start":0.7,"end":0.8,"join":true}]"#
+    let single = parse("$number\n$unit", "ru") ?? []
+    assert render(single, [], true) == "[00:00:00.000] **Микрофон**: 5%!"
+    let turns: Vec<Turn> = [
+        Turn { start: 0.0, end: 0.4, speaker: 0 },
+        Turn { start: 0.4, end: 1.0, speaker: 1 }
+    ]
+    assert render(single, turns, false) == "[00:00:00.000] **Speaker 1**: пять\n\n[00:00:00.400] **Speaker 2**: процентов!"
+    // The middle session produced no words. Do not join the two Russian runs.
+    let mixed = parse("@0\n$number\n@4800\n@9600\n$unit", "auto", "0 ru\n4800 en\n9600 ru\n\n") ?? []
+    assert render(mixed, [], true) == "[00:00:00.000] **Микрофон**: пять процентов!"
+}
+
 test "no embedding without explicit consent" {
     provide { std.sys.Host } {
         assert embedding("nonexistent.wav", 0, 2000, false).is_empty()

@@ -272,12 +272,12 @@ priv fn preferences_action(mut a: App, id: i32) needs { Machine } fails { std.sy
         if (id >= 82 && id <= 85) || id == 167 || (id >= 3100 && id < 3300) { identify(mut a, id)?; return }
         remember_draft(mut a)
     }
-    if (id >= 20 && id <= 23) || (id >= 27 && id <= 29) || id == 99 || (id == 200 && a.page == 29) || (id == 203 && a.page == 200) {
-        let page = if id == 99 { 28 } else if id == 203 { 29 } else { id }
+    if (id >= 20 && id <= 23) || (id >= 27 && id <= 29) || id == 99 || id == 200 || (id == 203 && a.page == 200) || (id == 210 && a.page == 29) {
+        let page = if id == 99 { 28 } else if id == 203 { 29 } else if id == 210 { 200 } else { id }
         if page != a.page { settings_page(mut a, page)? }
         return
     }
-    if a.page == 200 && (id == 201 || id == 202) { change_voice_model(mut a, id); return }
+    if a.page == 200 && id >= 201 && id <= 209 { model_action(mut a, id); return }
     if a.page == 29 && (id == 97 || id == 98 || (id >= 3300 && id < 3300+ROSTER_ROWS.to_i32())) {
         if id == 97 && a.offset >= ROSTER_ROWS { a.offset -= ROSTER_ROWS }
         if id == 98 { a.offset += ROSTER_ROWS }

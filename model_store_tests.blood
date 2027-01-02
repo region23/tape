@@ -1,0 +1,101 @@
+namespace tape
+
+test "catalog validates fixed names, compatibility, size and digest" {
+    let c = initial_catalog()
+    let text = std.json.encode(c)
+    assert catalog_from(text).is_some()
+    assert catalog_from(text.replace("tinylid.bin", "../tinylid.bin")).is_none()
+    assert catalog_from(text.replace("tinylid.bin", "echo.onnx")).is_none()
+    assert catalog_from(text.replace("38257705", "0")).is_none()
+    assert catalog_from(text.replace(c.files[0].sha256, c.files[1].sha256)).is_none()
+    assert catalog_from(text.replace(c.files[1].sha256, "a")).is_none()
+    assert catalog_from(text.replace(r#""version":2"#, r#""version":1"#)).is_none()
+    assert catalog_from(text.replace(r#""api":10"#, r#""api":11"#)).is_none()
+    let future = text.replace(r#""version":2"#, r#""version":3"#)
+    assert catalog_from(future.replace(c.files[0].sha256, c.files[1].sha256)).is_some()
+    assert catalog_from(future.replace(c.files[4].sha256, c.files[1].sha256)).is_none()
+    assert catalog_from(future.replace(c.files[0].sha256, "93a098c8826cf91c36ecdcfb8b07a8687be23bdf7b69c4073edfa012b9924e36")).is_none()
+}
+
+test "model verification catches same length corruption and interrupted installs" {
+    provide { ModelHash, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-models")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let path = t.join("example")?
+        let data = Weight { name: "example", size: 3, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }
+        std.sys.write_text(path, "abc")?
+        assert weight_ok(path, data)
+        std.sys.write_text(path, "def")?
+        assert !weight_ok(path, data)
+        let count = Atomic.new<u64>(0)
+        let stop = Atomic.new<bool>(true)
+        assert install_pack(root, initial_catalog(), false, false, count, stop)? == .Cancelled
+        assert tape.speech.active_pack(root) == 0
+        std.sys.write_text(t.join("active")?, "3")?
+        assert install_pack(root, initial_catalog(), false, false, count, stop)? == .Catalog
+        assert tape.speech.active_pack(root) == 3
+    }
+}
+
+test "pack promotion reuses local files, preserves unrelated data and never rolls back" {
+    provide { ModelHash, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-models-update")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let old = tape.speech.pack_dir(root, 2)
+        std.sys.Fs.make_dir_all(old)?
+        let c = initial_catalog()
+        for i in 0..c.files.len() {
+            c.files[i].size = 3
+            c.files[i].sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            if i < 7 { std.sys.write_text(model_path(old, c.files[i].name), "abc")? }
+        }
+        let count = Atomic.new<u64>(0)
+        let stop = Atomic.new<bool>(false)
+        assert install_pack(root, c, false, false, count, stop)? == .None
+        assert count.load(.Acquire) == 6
+        assert tape.speech.active_pack(root) == 2
+        let next = tape.speech.pack_dir(root, 3)
+        c.version = 3
+        stop.store(true, .Release)
+        assert install_pack(root, c, true, false, count, stop)? == .Cancelled
+        assert tape.speech.active_pack(root) == 2
+        stop.store(false, .Release)
+        assert install_pack(root, c, true, false, count, stop)? == .None
+        assert count.load(.Acquire) == 7
+        assert tape.speech.active_pack(root) == 3
+        assert !std.sys.Fs.exists(old)?
+        for i in 0..7 { assert weight_ok(model_path(next, c.files[i].name), c.files[i]) }
+        assert !std.sys.Fs.exists(model_path(next, c.files[7].name))?
+        assert install_pack(root, initial_catalog(), false, false, count, stop)? == .Catalog
+        let note = model_path(next, "user.txt")
+        std.sys.write_text(note, "keep")?
+        c.version = 4
+        assert install_pack(root, c, true, false, count, stop)? == .Cleanup
+        assert tape.speech.active_pack(root) == 4
+        assert std.sys.Fs.read_text(note)? == "keep"
+    }
+}
+
+test "model installer refuses non-directory and redirected pack paths" {
+    provide { ModelHash, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("tape-models-redirect")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let pack = tape.speech.pack_dir(root, 2)
+        let count = Atomic.new<u64>(0)
+        let stop = Atomic.new<bool>(true)
+        std.sys.write_text(pack, "keep")?
+        assert (install_pack(root, initial_catalog(), false, false, count, stop) ?? ModelIssue.Disk) == .Disk
+        assert std.sys.Fs.read_text(pack)? == "keep"
+        if !(std.os.target() is .Windows) {
+            let safe = t.join("other")?
+            std.sys.Fs.make_dir_all(safe)?
+            std.sys.Fs.remove(pack)?
+            std.sys.Fs.symlink(safe, pack)?
+            assert (install_pack(root, initial_catalog(), false, false, count, stop) ?? ModelIssue.Disk) == .Disk
+        }
+        assert tape.speech.active_pack(root) == 0
+    }
+}

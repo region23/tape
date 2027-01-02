@@ -68,6 +68,12 @@ priv fn run_stages(mut a: App, mut spoken: bool) -> str needs { Machine } {
     for p in steps {
         if p == first { started = true }
         if !started { continue }
+        if p == .Recognition && !a.packs.ready {
+            if (try tape.library.read(a.job.dir)) is .Ok(m) && m.status == "encoded" {
+                tape.library.status(a.job.dir, "stt_failed") catch { e => return io_message(e, en) }
+            }
+            return tr(en, "Аудио сохранено. Проверьте файлы в разделе «Модели» и повторите распознавание.", "Audio saved. Verify files under Models and retry transcription.")
+        }
         if p == .Summary && prefs.ai.model.is_empty() {
             return if first == .Summary { tr(en, "Укажите модель в разделе «ИИ и речь».", "Select a model under AI & speech.") } else { "" }
         }
@@ -142,6 +148,7 @@ priv fn work(mut a: App) needs { Machine } {
     a.step = .Idle
     a.job = Job {}
     a.stop_job = false
+    if a.page == 200 && Desktop.visible(1) { voice_models_page(a) }
 }
 
 // A quit resumes at the next launch. An explicit cancellation does not.

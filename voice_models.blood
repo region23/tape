@@ -4,32 +4,73 @@ priv fn voice_model(model: tape.speech.Extractor) -> str {
     if model == .ReDimNet2 { "ReDimNet2 B2" } else { "WeSpeaker ResNet34" }
 }
 
-priv fn voice_models_page(a: App) needs { Desktop, std.sys.Fs, std.sys.Env } {
+priv fn model_row(a: App, id: i32, y: i32, installed: bool, enabled: bool, title: str, size: str, description: str)
+    needs { Desktop }
+{
     let en = a.prefs.ai.english
-    sidebar(a, tr(en, "Модели голоса", "Voice models"), 203)
-    let nemotron = tape.speech.installed(.Nemotron)
-    let redim = tape.speech.installed(.ReDimNet2)
-    let device = if std.os.target() is .Windows { "CPU" } else { "Metal / CPU" }
-    text_at(238, 72, 500, tr(en, "Разделение голосов", "Speaker diarization"), 2)
-    group_box(238, 105, 500, 66)
-    text_at(252, 116, 392, "Nemotron 3 Q8 · $device")
-    toggle(201, 680, 125, tr(en, "Разделять голоса через Nemotron 3", "Use Nemotron 3 for diarization"), a.prefs.nemotron)
-    text_at(252, 141, 392, if !nemotron { tr(en, "Модель не входит в эту сборку", "Model not included in this build") }
-        else { tr(en, "До восьми голосов в одном фрагменте записи", "Up to eight speakers per recording window") }, 1)
-    text_at(238, 184, 500, tr(en, "Если выключено, Tape использует sherpa-onnx. Смена модели действует при следующем распознавании.", "When off, Tape uses sherpa-onnx. Changes apply the next time you transcribe audio."), 1, 46)
-    text_at(238, 248, 500, tr(en, "Узнавание знакомых голосов", "Recognizing familiar voices"), 2)
-    group_box(238, 281, 500, 66)
-    text_at(252, 292, 392, "ReDimNet2 B2 · CPU")
-    toggle(202, 680, 301, tr(en, "Использовать профили ReDimNet2 B2", "Use ReDimNet2 B2 profiles"), a.prefs.extractor == .ReDimNet2)
-    text_at(252, 317, 392, if !redim { tr(en, "Модель не входит в эту сборку", "Model not included in this build") }
-        else { tr(en, "Если выключено, используется WeSpeaker ResNet34", "When off, Tape uses WeSpeaker ResNet34") }, 1)
-    text_at(238, 360, 500, tr(en, "У каждой модели свои профили. Чтобы вернуться к прежним, выберите их модель. Сравнение голосов включается отдельно в «Приватности».", "Each model has its own profiles. Switch back to access earlier profiles. Enable voice matching separately under Privacy."), 1, 60)
-    text_at(238, 433, 500, tr(en, "Обе модели экспериментальные. Проверяйте подсказки имён.", "Both models are experimental. Review suggested names."), 1, 42)
-    Desktop.enable(201, nemotron || a.prefs.nemotron, "")
-    Desktop.enable(202, redim || a.prefs.extractor == .ReDimNet2, "")
+    group_box(238, y, 500, 74)
+    text_at(252, y+9, 278, "$title · $size")
+    text_at(252, y+38, 400, description, 1, 30)
+    if installed && !enabled {
+        button(id+5, 550, y+4, 100, tr(en, "Удалить", "Remove"), 31)
+        Desktop.enable(id+5, a.packs.task == .Idle && a.step == .Idle, "")
+    }
+    toggle(id, 680, y+24, title, enabled)
+    Desktop.enable(id, a.packs.task == .Idle && a.step == .Idle && (enabled || a.packs.ready), "")
 }
 
-priv fn change_voice_model(mut a: App, id: i32) needs { Desktop, std.sys.Fs, std.sys.Env } {
+priv fn voice_models_page(a: App) needs { Desktop, std.sys.Fs, std.sys.Env } {
+    let en = a.prefs.ai.english
+    sidebar(a, tr(en, "Модели", "Models"), 203, 195)
+    let busy = a.packs.task != .Idle
+    let root = model_root(a.home)
+    let v = tape.speech.active_pack(root)
+    let folder = tape.speech.pack_dir(root, if v == 0 { 2 } else { v })
+    let used: u64 = 0
+    let c = current_catalog(root) ?? initial_catalog()
+    let base: u64 = 0
+    for i in 0..c.files.len() {
+        let w = c.files[i]
+        if i < 6 { base += w.size }
+        if (try std.sys.Fs.lstat(model_path(folder,w.name))) is .Ok(st) && st.kind == .File { used += st.len }
+    }
+    let mb = (base + 524288) / 1048576
+    let nem_mb = (c.files[6].size + 524288) / 1048576
+    let red_mb = (c.files[7].size + 524288) / 1048576
+    let space = used / 1048576
+    text_at(565, 27, 169, tr(en, "На диске · $space МиБ", "Disk usage · $space MiB"), 1)
+    text_at(238, 72, 500, tr(en, "Распознавание речи", "Speech recognition"), 2)
+    group_box(238, 102, 500, 92)
+    let title = if v > 2 { tr(en, "TinyASR-RU-IT · комплект №$v", "TinyASR-RU-IT · pack $v") } else { "TinyASR-RU-IT v2 · RU / EN / UK" }
+    text_at(252, 114, 462, title)
+    text_at(252, 139, 462, tr(en, "6 файлов · $mb МиБ. Распознавание, выбор языка, подавление эха и разделение голосов.", "6 files · $mb MiB. Transcription, language detection, echo cancellation and speaker diarization."), 1, 42)
+    if busy {
+        button(208, 236, 201, 188, tr(en,"Отменить","Cancel"))
+    } else {
+        let update = a.packs.available.is_some()
+        let caption = if update { tr(en, "Обновить модели", "Update models") }
+            else if !a.packs.ready { tr(en, "Загрузить модели", "Download models") }
+            else { tr(en, "Проверить файлы", "Verify files") }
+        button(204, 236, 201, 186, caption, if update || !a.packs.ready { 6 } else { 4 })
+        button(205, 432, 201, 235, tr(en,"Проверить обновления","Check for updates"))
+        icon_button(209, 699, 201, tr(en, "Открыть папку моделей", "Open models folder"), "folder")
+        Desktop.enable(204, a.step == .Idle, "")
+        Desktop.enable(205, a.step == .Idle, "")
+    }
+    text_at(238, 245, 500, tr(en, "Дополнительные модели", "Optional models"), 2)
+    let nem = tape.speech.installed(.Nemotron)
+    let red = tape.speech.installed(.ReDimNet2)
+    model_row(a, 201, 276, nem, a.prefs.nemotron, "Nemotron 3 Q8", tr(en,"$nem_mb МиБ","$nem_mb MiB"),
+        if nem { tr(en,"Разделение голосов вместо sherpa-onnx.","Diarization in place of sherpa-onnx.") }
+        else { tr(en,"Включите, чтобы скачать модель разделения голосов.","Turn on to download the diarization model.") })
+    model_row(a, 202, 360, red, a.prefs.extractor == .ReDimNet2, "ReDimNet2 B2", tr(en,"$red_mb МиБ","$red_mb MiB"),
+        if red { tr(en,"Узнавание голосов. У этой модели свои профили.","Voice matching uses separate profiles for this model.") }
+        else { tr(en,"Включите, чтобы скачать модель узнавания голосов.","Turn on to download the voice matching model.") })
+    text_at(238, 444, 500, tr(en,"Сравнение голосов включается отдельно в «Приватности».","Enable voice matching separately under Privacy."), 1, 36)
+    Desktop.set(102, a.packs.status, false)
+}
+
+priv fn save_voice_choice(mut a: App, id: i32) needs { std.sys.Fs, std.sys.Env } {
     let en = a.prefs.ai.english
     let before = a.prefs.clone()
     if id == 201 { a.prefs.nemotron = !before.nemotron }
@@ -38,13 +79,38 @@ priv fn change_voice_model(mut a: App, id: i32) needs { Desktop, std.sys.Fs, std
         (id == 202 && a.prefs.extractor == .ReDimNet2 && !tape.speech.installed(.ReDimNet2)) ||
         (try persist_settings(a)).is_err() {
         a.prefs = before
-        a.hint = tr(en, "Не удалось сменить модель. Проверьте установку и права доступа.", "Couldn’t switch models. Check installation and permissions.")
+        a.packs.status = tr(en, "Не удалось сменить модель. Проверьте файлы и права доступа.", "Couldn’t switch models. Check installation and permissions.")
     } else {
         if id == 202 {
             a.who.hints = Vec.filled<str>(a.who.rows.len(), "")
             a.excerpt = 0
         }
-        a.hint = tr(en, "Выбор сохранён.", "Selection saved.")
+        a.packs.status = tr(en, "Выбор сохранён.", "Selection saved.")
+    }
+}
+
+priv fn model_action(mut a: App, id: i32) needs { Desktop, std.sys.Fs, std.sys.Env } {
+    if id == 208 && a.packs.task != .Idle { a.packs.cancelled = true; return }
+    if a.packs.task != .Idle || a.step != .Idle { return }
+    let en = a.prefs.ai.english
+    let root = model_root(a.home)
+    let managed = !(std.sys.Env.var("TAPE_MODEL_STORE") ?? "").is_empty()
+    if id == 209 { if managed { Desktop.open(root) }; return }
+    if id is 201 | 202 {
+        let enable = if id == 201 { !a.prefs.nemotron } else { a.prefs.extractor == .WeSpeaker }
+        if enable && managed {
+            a.packs.task = if id == 201 { .Nemotron } else { .Redim }
+        } else { save_voice_choice(mut a, id) }
+    } else if !managed { return }
+    else if id == 204 { a.packs.task = if a.packs.available.is_some() { .Update } else { .Verify } }
+    else if id == 205 { a.packs.task = .Check }
+    else if id is 206 | 207 {
+        if (id == 206 && a.prefs.nemotron) || (id == 207 && a.prefs.extractor == .ReDimNet2) { return }
+        let dir = tape.speech.pack_dir(root, tape.speech.active_pack(root))
+        let file = model_path(dir, if id == 206 { "nemotron-q8.gguf" } else { "redimnet2-b2.onnx" })
+        a.packs.status = if real_directory(root) && real_directory(dir) && (try std.sys.Fs.remove(file)).is_ok() {
+            tr(en,"Файл модели удалён. Профили и записи сохранены.","Model removed. Profiles and recordings were kept.")
+        } else { model_problem(.Disk, en) }
     }
     voice_models_page(a)
 }

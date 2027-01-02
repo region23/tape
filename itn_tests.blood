@@ -1,0 +1,45 @@
+namespace tape.speech
+
+test "Russian percentages keep their value including inflections and decimals" {
+    assert normalize_ru("Нагрузка составила сорок семь процентов.") == "Нагрузка составила 47%."
+    assert normalize_ru("Один процент, три процента и сто процентов.") == "1%, 3% и 100%."
+    assert normalize_ru("От нуля процентов до пятидесяти процентов.") == "От 0% до 50%."
+    assert normalize_ru("Ставка равна нулю процентов...") == "Ставка равна 0%..."
+    assert normalize_ru("Девяносто девять процентов!") == "99%!"
+    assert normalize_ru("Сорок семь процентов и пять процентов.") == "47% и 5%."
+    assert normalize_ru("На семь с половиной процентов.") == "На 7,5%."
+    assert normalize_ru("Ещё 3 с половиной процента.") == "Ещё 3,5%."
+    assert normalize_ru("Погрешность ноль целых пять десятых процента.") == "Погрешность 0,5%."
+    assert normalize_ru("Две целых пять сотых процента.") == "2,05%."
+    assert normalize_ru("12,5 процента и 0.75 процента.") == "12,5% и 0.75%."
+}
+
+test "Russian units and calendar cues constrain number formatting" {
+    assert normalize_ru("Размер файла тридцать два мегабайта.") == "Размер файла 32 МБ."
+    assert normalize_ru("Ещё 128 килобайт и 64 гигабайта.") == "Ещё 128 КБ и 64 ГБ."
+    assert normalize_ru("Задержка двести пятьдесят миллисекунд.") == "Задержка 250 мс."
+    assert normalize_ru("До офиса десять километров.") == "До офиса 10 км."
+    assert normalize_ru("2 терабайта, 15 минут, пять килограммов.") == "2 ТБ, 15 мин, 5 кг."
+    assert normalize_ru("60 герц и 48 килогерц.") == "60 Гц и 48 кГц."
+    assert normalize_ru("Релиз тринадцатого мая.") == "Релиз 13 мая."
+    assert normalize_ru("Перенесём на двадцать второе число.") == "Перенесём на 22-е число."
+    assert normalize_ru("С тридцать первого декабря до первого января.") == "С 31 декабря до 1 января."
+}
+
+test "Russian normalization leaves unrelated speech and identifiers intact" {
+    for s in ["", " ", "Разговор один на один. В два раза. Второе мнение.",
+              "Одна из причин. Первая очередь.", "Двадцать первое место.",
+              "Встреча в МГУ: Д, Н, К. НДС, API, 13 мая, 22-е число.",
+              "Счёт 007, версия 3.12.5, 47%, IP 127.0.0.1.", "Один процентный пункт.",
+              "https://example.org/пять процентов. user@два процента", "Тридцать. Два?",
+              "Forty seven percent. Сто відсотків. Двадцять п’ять відсотків.",
+              "Десять\nпроцентов", "Десять, процентов", "Сорок пять тысяч рублей",
+              "Тридцатого февраля.", "Пять и две десятых процента.",
+              "Две тысячи пять процентов", "Три целых двенадцать десятых процента."] {
+        assert normalize_ru(s) == s
+    }
+    let raw = "  На  пять процентов.  "
+    let normalized = normalize_ru(raw)
+    assert normalized == "  На  5%.  "
+    assert normalize_ru(normalized) == normalized
+}

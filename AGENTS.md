@@ -5,8 +5,8 @@ Tape is an experimental, local-first macOS and Windows meeting recorder and AI n
 ## Language and toolchain
 
 - Implement Tape's application, UI, orchestration, file handling, and portable business logic in Blood. Do not silently substitute Swift, Rust, TypeScript, or another application stack. Use narrowly scoped native/C ABI adapters where operating-system APIs or ML libraries require them; document why.
-- Target Blood `0.0.26` from the official `anomalyco/blood` release. Pin this version in the Blood package manifest; do not upgrade implicitly. The language is pre-alpha.
-- Before writing Blood, read the official skill for the installed version: `~/.blood/toolchains/v0.0.26/share/skill/SKILL.md` (source: https://github.com/anomalyco/blood/tree/v0.0.26/skills/blood). Consult its references and `blood guide` for the relevant APIs. Check existing first-party packages and std signatures before implementing helpers.
+- Target Blood `0.0.30` from the official `anomalyco/blood` release. Pin this version in the Blood package manifest; do not upgrade implicitly. The language is pre-alpha.
+- Before writing Blood, read the official skill for the installed version: `~/.blood/toolchains/v0.0.30/share/skill/SKILL.md` (source: https://github.com/anomalyco/blood/tree/v0.0.30/skills/blood). Consult its references and `blood guide` for the relevant APIs. Check existing first-party packages and std signatures before implementing helpers.
 - Use `blood test` throughout development. Before delivering, run `blood check`, `blood lint`, `blood build`, and test the actual target-platform entry point. Do not assume Windows parity from a macOS build.
 - Do not use the pre-alpha Blood crypto/TLS implementations for sensitive traffic; rely on a vetted platform/library adapter.
 

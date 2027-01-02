@@ -1,9 +1,24 @@
 // AppKit bindings. Blood owns all layouts, labels, actions, transitions and pixels of the icon.
 #import <AppKit/AppKit.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #include <libproc.h>
 #include <signal.h>
+
+// Blood owns file I/O and lifetime. Keep platform SHA-256 state local to the caller.
+CC_SHA256_CTX *tape_sha256_create(void) {
+    CC_SHA256_CTX *ctx = malloc(sizeof *ctx);
+    if (ctx && !CC_SHA256_Init(ctx)) { free(ctx); return NULL; }
+    return ctx;
+}
+bool tape_sha256_update(CC_SHA256_CTX *ctx, const uint8_t *bytes, size_t n) {
+    return n <= UINT32_MAX && CC_SHA256_Update(ctx, bytes, (CC_LONG)n) == 1;
+}
+bool tape_sha256_finish(CC_SHA256_CTX *ctx, uint8_t *digest, size_t n) {
+    return n == CC_SHA256_DIGEST_LENGTH && CC_SHA256_Final(digest, ctx) == 1;
+}
+void tape_sha256_destroy(CC_SHA256_CTX *ctx) { free(ctx); }
 
 void tape_capture_stop(void);
 static NSStatusItem *item;
