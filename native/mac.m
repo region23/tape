@@ -121,6 +121,14 @@ static TapeTarget *target;
 - (BOOL)isFlipped { return YES; }
 @end
 
+// NSProgressIndicator is an NSView, so provide a writable tag for find().
+@interface TapeProgress : NSProgressIndicator
+@property NSInteger tag;
+@end
+@implementation TapeProgress
+@synthesize tag;
+@end
+
 // Blood supplies a short envelope, never PCM, to this read-only indicator.
 @interface TapeWave : NSView
 @property NSInteger tag;
@@ -669,6 +677,15 @@ void tape_control(int type, int tag, int x, int y, int w, int h, TEXT(label), TE
             line.controlSize = NSControlSizeSmall;
             line.continuous = NO;
             view = line;
+        } else if (type == 34) {
+            TapeProgress *bar = [TapeProgress new];
+            bar.tag = tag;
+            bar.style = NSProgressIndicatorStyleBar;
+            bar.indeterminate = NO;
+            bar.minValue = 0;
+            bar.maxValue = 100;
+            bar.doubleValue = v.integerValue;
+            view = bar;
         } else if (type == 29) {
             TapeMark *mark = [TapeMark new];
             mark.tag = tag;
@@ -776,6 +793,7 @@ void tape_set(int tag, TEXT(text), bool add) {
             else [(NSComboBox *)c removeAllItems];
         } else if ([c isKindOfClass:TapeGroup.class]) editor(c).string = STR(text);
         else if ([(NSView *)c isKindOfClass:TapeMark.class]) ((TapeMark *)(NSView *)c).look = STR(text);
+        else if ([(NSView *)c isKindOfClass:TapeProgress.class]) ((TapeProgress *)(NSView *)c).doubleValue = STR(text).integerValue;
         else if (!add) {
             if ([c isKindOfClass:NSTextField.class] && ![(NSTextField *)c isEditable] && [c.stringValue isEqualToString:STR(text)]) return;
             c.stringValue = STR(text);
@@ -810,6 +828,7 @@ size_t tape_get(int tag, char *out, size_t n) {
             else if ([c isKindOfClass:TapeButton.class]) s = ((TapeButton *)c).title;
             else if ([c isKindOfClass:TapeGroup.class]) s = editor(c).string;
             else if ([c isKindOfClass:NSSlider.class]) s = @([(NSSlider *)c integerValue]).stringValue;
+            else if ([c isKindOfClass:TapeProgress.class]) s = @((NSInteger)[(TapeProgress *)c doubleValue]).stringValue;
             else s = [(NSControl *)c stringValue];
         }
         if (!s || ![s getCString:out maxLength:n encoding:NSUTF8StringEncoding]) return 0;
@@ -914,7 +933,7 @@ static void collectControls(NSView *view, NSMutableArray *controls) {
         if (child.hidden) continue;
         if ([child isKindOfClass:TapeGroup.class]) collectControls(child,controls);
         else if ([child isKindOfClass:NSControl.class] || [child isKindOfClass:NSScrollView.class] ||
-                 [child isKindOfClass:TapeWave.class]) [controls addObject:child];
+                 [child isKindOfClass:TapeWave.class] || [child isKindOfClass:TapeProgress.class]) [controls addObject:child];
     }
 }
 static BOOL fits(NSView *view) {

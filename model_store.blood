@@ -111,7 +111,16 @@ priv fn real_directory(dir: str) -> bool needs { std.sys.Fs } {
     (try std.sys.Fs.lstat(dir)) is .Ok(st) && st.kind == .Dir
 }
 
-priv fn install_weight(file: Weight, version: u64, dir: str, old: str, stop: Atomic<bool>)
+// One snapshot ties a destination to its catalog size and position. Never hold
+// the lock across curl, filesystem access or digest verification.
+priv struct ModelTransfer {
+    done: u64 = 0
+    name: str = ""
+    path: str = ""
+    size: u64 = 0
+}
+
+priv fn install_weight(file: Weight, version: u64, dir: str, old: str, progress: Mutex<ModelTransfer>, stop: Atomic<bool>)
     -> ModelIssue needs { Files, ModelHash } fails { std.sys.IoError }
 {
     let dest = model_path(dir, file.name)
@@ -124,7 +133,14 @@ priv fn install_weight(file: Weight, version: u64, dir: str, old: str, stop: Ato
     let prev = model_path(old, file.name)
     if old != dir && real_directory(old) && weight_ok(prev, file) {
         let _ = std.sys.Fs.copy_file(prev, temp)?
-    } else if !fetch_weight(version, file, temp) { return .Network }
+    } else {
+        progress.with { mut item =>
+            item.name = file.name.clone()
+            item.path = temp.clone()
+            item.size = file.size
+        }
+        if !fetch_weight(version, file, temp) { return .Network }
+    }
     if stop.load(.Acquire) { return .Cancelled }
     if !weight_ok(temp, file) { return .Digest }
     std.sys.Fs.rename(temp, dest)?
@@ -143,7 +159,7 @@ priv fn discard_pack(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.remove(dir)?
 }
 
-priv fn install_pack(root: str, catalog: ModelCatalog, nemotron: bool, redim: bool, done: Atomic<u64>, stop: Atomic<bool>)
+priv fn install_pack(root: str, catalog: ModelCatalog, nemotron: bool, redim: bool, progress: Mutex<ModelTransfer>, stop: Atomic<bool>)
     -> ModelIssue needs { Files, ModelHash } fails { std.sys.IoError }
 {
     std.sys.Fs.make_dir_all(root)?
@@ -159,10 +175,10 @@ priv fn install_pack(root: str, catalog: ModelCatalog, nemotron: bool, redim: bo
         if stop.load(.Acquire) { return .Cancelled }
         let w = catalog.files[i]
         if i == 6 && !nemotron || i == 7 && !redim { continue }
-        let issue = install_weight(w, catalog.version, dir, old, stop)?
+        let issue = install_weight(w, catalog.version, dir, old, progress, stop)?
         if issue != .None { return issue }
         count += 1
-        done.store(count, .Release)
+        progress.with { mut item => item = ModelTransfer { done: count } }
     }
     if stop.load(.Acquire) { return .Cancelled }
     if version != catalog.version || current_catalog(root).is_none() {

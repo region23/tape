@@ -327,7 +327,7 @@ priv fn launch() -> u8 needs { Machine, ModelHash } fails { std.sys.IoError } {
     let mode = args.get_cloned(0) ?? ""
     let demo = mode == "--smoke" || mode == "--smoke-llm"
     if !demo && !mode.is_empty() && mode != "--sources" {
-        std.sys.Stdio.eprintln("Tape [--sources | --smoke DIR [about|speakers|speech-options|models] | --smoke-llm DIR [MODEL PORT [CONTEXT]]]")
+        std.sys.Stdio.eprintln("Tape [--sources | --smoke DIR [about|speakers|speech-options|models|model-progress] | --smoke-llm DIR [MODEL PORT [CONTEXT]]]")
         return 2
     }
     let en = Desktop.system_english()
@@ -374,7 +374,7 @@ priv fn launch() -> u8 needs { Machine, ModelHash } fails { std.sys.IoError } {
     let runtime = bundled ?? (std.sys.Env.var("TAPE_SPEECH_DIR") ?? ".speech")
     let system = std.sys.Env.var("SystemRoot") ?? r"C:\Windows"
     let scenario = if mode == "--smoke" { args.get_cloned(2) ?? "" } else { "" }
-    let managed = !demo || scenario == "models"
+    let managed = !demo || scenario is "models" | "model-progress"
     let store = if managed { model_root(a.home) } else { "" }
     let flat = if managed { "" } else { std.sys.Env.var("TAPE_MODELS_DIR") ?? (if windows { "build/windows-ml" } else { ".speech" }) }
     let vars = std.sys.EnvMap.from([("TAPE_SPEECH_DIR", runtime), ("TAPE_MODEL_STORE", store), ("TAPE_MODELS_DIR", flat),
@@ -397,7 +397,7 @@ priv fn ui_step(mut a: App) needs { Machine } {
         }
     }
     let delay: i32 = if a.phase is .Starting | .Recording { 65 }
-        else if a.playing || (a.page == 23 && Desktop.visible(1)) { 100 }
+        else if a.playing || (a.page == 23 && Desktop.visible(1)) || (a.page == 200 && a.packs.task != .Idle) { 100 }
         else { 350 }
     let action = Desktop.poll(delay)
     ready_tick(mut a)

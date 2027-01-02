@@ -3,12 +3,20 @@ namespace tape
 @derive(Copy, Eq)
 priv enum ModelTask { Idle, Startup, Verify, Check, Daily, Update, Nemotron, Redim }
 
+@derive(Eq)
+priv struct ModelMeter {
+    title: str = ""
+    detail: str = ""
+    percent: u64 = 0
+}
+
 priv struct ModelState {
     task: ModelTask = .Idle
     ready: bool = true
     available: Option<ModelCatalog> = .None
     status: str = ""
     cancelled: bool = false
+    meter: ModelMeter = ModelMeter {}
 }
 
 priv struct ModelResult {
@@ -20,21 +28,21 @@ priv fn start_models(mut a: App) needs { Machine } fails { std.sys.IoError } {
     let cold = tape.speech.active_pack(model_root(a.home)) == 0
     a.packs.ready = false
     a.packs.task = .Startup
+    a.packs.meter = model_meter(ModelTransfer {}, 0, 6, a.prefs.ai.english)
     if cold {
-        a.packs.status = tr(a.prefs.ai.english, "Подготавливаем локальное распознавание…", "Preparing local transcription…")
         settings_page(mut a, 200)?
     }
 }
 
 priv fn model_worker(root: str, task: ModelTask, catalog: Option<ModelCatalog>, nemotron: bool, redim: bool,
-    done: Atomic<u64>, stop: Atomic<bool>) -> ModelResult needs { Files, ModelHash }
+    progress: Mutex<ModelTransfer>, stop: Atomic<bool>) -> ModelResult needs { Files, ModelHash }
 {
     if task is .Check | .Daily {
         let .Some(latest) = latest_catalog() else { return ModelResult { issue: .Network } }
         return ModelResult { latest: .Some(latest) }
     }
     let .Some(c) = catalog else { return ModelResult { issue: .Catalog } }
-    let issue = install_pack(root, c, nemotron, redim, done, stop) ?? ModelIssue.Disk
+    let issue = install_pack(root, c, nemotron, redim, progress, stop) ?? ModelIssue.Disk
     ModelResult { issue }
 }
 
@@ -50,10 +58,53 @@ priv fn model_problem(issue: ModelIssue, en: bool) -> str {
     }
 }
 
-priv fn model_progress(task: ModelTask, n: u64, total: u64, en: bool) -> str {
-    if task is .Daily | .Check { return tr(en, "Проверяем обновления…", "Checking for updates…") }
-    if n >= total { return tr(en, "Сохраняем модели…", "Saving models…") }
-    tr(en, "Проверяем и загружаем файлы с GitHub. Готово $n из $total.", "Verifying and downloading files from GitHub. $n of $total ready.")
+priv fn model_mib(tenths: u64, en: bool) -> str {
+    let sep = if en { "." } else { "," }
+    "${tenths / 10}$sep${tenths % 10}"
+}
+
+priv fn model_meter(item: ModelTransfer, received: u64, total: u64, en: bool) -> ModelMeter {
+    let n = item.done
+    if item.size == 0 {
+        return ModelMeter {
+            title: if n >= total { tr(en, "Сохраняем модели…", "Saving models…") }
+                else { tr(en, "Проверяем локальные файлы…", "Checking local files…") },
+            detail: tr(en, "Проверено файлов · $n из $total", "Files verified · $n of $total"),
+            percent: n * 100 / total
+        }
+    }
+    let bytes = std.num.min(received, item.size)
+    // Use the same rounded total for both parts of the display.
+    let full = (item.size * 10 + 524288) / 1048576
+    let part = (bytes * 10 + 524288) / 1048576
+    let fraction = tr(en, "<0,1", "<0.1")
+    let loaded = if part == 0 && bytes > 0 { fraction.clone() } else { model_mib(part, en) }
+    let size = model_mib(full, en)
+    let left = if full == part { fraction } else { model_mib(full - part, en) }
+    let title = if item.name == "nemotron-q8.gguf" { "Nemotron 3 Q8" }
+        else if item.name == "redimnet2-b2.onnx" { "ReDimNet2 B2" }
+        else { tr(en, "Файл ${n + 1} из $total", "File ${n + 1} of $total") }
+    let detail = if bytes == item.size {
+        tr(en, "Загружено $size МиБ · Проверяем файл…", "Downloaded $size MiB · Verifying file…")
+    } else {
+        tr(en, "Загружено $loaded из $size МиБ   ·   Осталось $left МиБ", "Downloaded $loaded of $size MiB   ·   $left MiB remaining")
+    }
+    ModelMeter { title: "$title   ·   ${item.name}", detail, percent: bytes * 100 / item.size }
+}
+
+// curl writes into a private file. The size on disk includes only real bytes,
+// so the meter also follows a retry that truncates the partial file.
+priv fn refresh_model_meter(mut a: App, item: ModelTransfer, total: u64) needs { std.sys.Fs, Desktop } {
+    let bytes = if !item.path.is_empty() && (try std.sys.Fs.lstat(item.path)) is .Ok(st) && st.kind == .File { st.len } else { 0 }
+    let next = model_meter(item, bytes, total, a.prefs.ai.english)
+    if a.packs.meter == next { return }
+    if a.page == 200 && Desktop.visible(1) {
+        Desktop.set(212, next.title, false)
+        Desktop.set(213, next.detail, false)
+        Desktop.set(211, "${next.percent}", false)
+        Desktop.set(214, "${next.percent}%", false)
+    }
+    a.packs.meter = next
 }
 
 // One job at a time. UI events continue to be processed, including capture.
@@ -68,14 +119,17 @@ priv fn run_models(mut a: App) needs { Machine, ModelHash } {
     let nemotron = a.prefs.nemotron || task == .Nemotron || task == .Update && tape.speech.installed(.Nemotron)
     let redim = a.prefs.extractor == .ReDimNet2 || task == .Redim || task == .Update && tape.speech.installed(.ReDimNet2)
     let total: u64 = 6 + (if nemotron { 1 } else { 0 }) + (if redim { 1 } else { 0 })
-    let done = Atomic.new<u64>(0)
+    let progress = Mutex.new(ModelTransfer {})
+    defer { let _ = Mutex.into_inner(move progress) }
     let stop = Atomic.new<bool>(false)
     a.packs.cancelled = false
-    a.packs.status = model_progress(task, 0, total, en)
+    let checking = task is .Check | .Daily
+    a.packs.status = if checking { tr(en, "Проверяем обновления…", "Checking for updates…") } else { "" }
+    a.packs.meter = model_meter(ModelTransfer {}, 0, total, en)
     if a.page == 200 && Desktop.visible(1) { voice_models_page(a) }
     let result = scope {
-        let worker = fork { model_worker(root, task, catalog, nemotron, redim, done, stop) }
-        let count: u64 = 0
+        let worker = fork { model_worker(root, task, catalog, nemotron, redim, progress, stop) }
+        let captured = ""
         while !std.tasks.Task.is_finished(worker) {
             if a.quit || a.packs.cancelled {
                 stop.store(true, .Release)
@@ -83,16 +137,20 @@ priv fn run_models(mut a: App) needs { Machine, ModelHash } {
                 let _ = Desktop.poll(40)
             } else if a.demo { let _ = Desktop.poll(30) }
             else { ui_step(mut a) }
-            let n = done.load(.Acquire)
-            if n != count {
-                count = n
-                a.packs.status = model_progress(task, n, total, en)
-                if a.page == 200 { Desktop.set(102, a.packs.status, false) }
+            if !checking && !a.quit && !a.packs.cancelled {
+                let item = progress.with { mut current => current.clone() }
+                refresh_model_meter(mut a, item, total)
+                if a.demo && !item.name.is_empty() && captured != item.name &&
+                    a.packs.meter.percent >= 15 && a.packs.meter.percent < 100 {
+                    captured = item.name.clone()
+                    snapshot(a, 1, "transfer-$captured") catch { e => std.sys.Stdio.eprintln(io_message(e, en)) }
+                }
             }
         }
         std.tasks.Task.join_ok(move worker)
     }
     a.packs.task = .Idle
+    a.packs.meter = ModelMeter {}
     if a.quit { return }
     let issue = if a.packs.cancelled { ModelIssue.Cancelled } else { result.issue }
     a.packs.status = ""

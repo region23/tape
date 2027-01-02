@@ -44,7 +44,15 @@ priv fn voice_models_page(a: App) needs { Desktop, std.sys.Fs, std.sys.Env } {
     let title = if v > 2 { tr(en, "TinyASR-RU-IT · комплект №$v", "TinyASR-RU-IT · pack $v") } else { "TinyASR-RU-IT v2 · RU / EN / UK" }
     text_at(252, 114, 462, title)
     text_at(252, 139, 462, tr(en, "6 файлов · $mb МиБ. Распознавание, выбор языка, подавление эха и разделение голосов.", "6 files · $mb MiB. Transcription, language detection, echo cancellation and speaker diarization."), 1, 42)
-    if busy {
+    let installing = busy && !(a.packs.task is .Check | .Daily)
+    if installing {
+        let meter = a.packs.meter
+        Desktop.control(0, 212, 238, 199, 361, 21, meter.title, "")
+        Desktop.control(34, 211, 238, 223, 306, 14, tr(en, "Загрузка модели", "Model download"), "${meter.percent}")
+        Desktop.control(1, 214, 554, 219, 47, 21, "${meter.percent}%", "")
+        Desktop.control(1, 213, 238, 242, 500, 21, meter.detail, "")
+        button(208, 612, 204, 126, tr(en, "Отменить", "Cancel"))
+    } else if busy {
         button(208, 236, 201, 188, tr(en,"Отменить","Cancel"))
     } else {
         let update = a.packs.available.is_some()
@@ -57,16 +65,17 @@ priv fn voice_models_page(a: App) needs { Desktop, std.sys.Fs, std.sys.Env } {
         Desktop.enable(204, a.step == .Idle, "")
         Desktop.enable(205, a.step == .Idle, "")
     }
-    text_at(238, 245, 500, tr(en, "Дополнительные модели", "Optional models"), 2)
+    let shift: i32 = if installing { 25 } else { 0 }
+    text_at(238, 245+shift, 500, tr(en, "Дополнительные модели", "Optional models"), 2)
     let nem = tape.speech.installed(.Nemotron)
     let red = tape.speech.installed(.ReDimNet2)
-    model_row(a, 201, 276, nem, a.prefs.nemotron, "Nemotron 3 Q8", tr(en,"$nem_mb МиБ","$nem_mb MiB"),
+    model_row(a, 201, 276+shift, nem, a.prefs.nemotron, "Nemotron 3 Q8", tr(en,"$nem_mb МиБ","$nem_mb MiB"),
         if nem { tr(en,"Разделение голосов вместо sherpa-onnx.","Diarization in place of sherpa-onnx.") }
         else { tr(en,"Включите, чтобы скачать модель разделения голосов.","Turn on to download the diarization model.") })
-    model_row(a, 202, 360, red, a.prefs.extractor == .ReDimNet2, "ReDimNet2 B2", tr(en,"$red_mb МиБ","$red_mb MiB"),
+    model_row(a, 202, 360+shift, red, a.prefs.extractor == .ReDimNet2, "ReDimNet2 B2", tr(en,"$red_mb МиБ","$red_mb MiB"),
         if red { tr(en,"Узнавание голосов. У этой модели свои профили.","Voice matching uses separate profiles for this model.") }
         else { tr(en,"Включите, чтобы скачать модель узнавания голосов.","Turn on to download the voice matching model.") })
-    text_at(238, 444, 500, tr(en,"Сравнение голосов включается отдельно в «Приватности».","Enable voice matching separately under Privacy."), 1, 36)
+    text_at(238, if installing { 464 } else { 444 }, 500, tr(en,"Сравнение голосов включается отдельно в «Приватности».","Enable voice matching separately under Privacy."), 1, if installing { 21 } else { 36 })
     Desktop.set(102, a.packs.status, false)
 }
 

@@ -69,7 +69,7 @@ static WCHAR *lines(WCHAR *s,bool add) {
     free(s);
     return out;
 }
-static HFONT fonts[34];
+static HFONT fonts[35];
 static HBRUSH bg, side;
 static bool dark, smoke;
 static int dpi, actions[64], queued;
@@ -349,7 +349,7 @@ static void clear(Form *f) {
     if (f->tooltip) DestroyWindow(f->tooltip);
     for (int i=0; i<f->count; ++i) {
         Widget *v = &f->items[i];
-        if ((v->kind==32 || v->kind==33) && v->h) command_name(v->h,NULL);
+        if ((v->kind==32 || v->kind==33 || v->kind==34) && v->h) command_name(v->h,NULL);
         if (v->h) DestroyWindow(v->h);
         free(v->tip); free(v->value);
     }
@@ -509,7 +509,7 @@ void tape_enable(int tag,bool enabled,SLICE(reason)) {
 }
 void tape_control(int k,int tag,int x,int y,int w,int h,SLICE(label),SLICE(value)) {
     Form *f=&forms[current];
-    if (f->count >= (int)ARRAYSIZE(f->items) || k<0 || k>33) return;
+    if (f->count >= (int)ARRAYSIZE(f->items) || k<0 || k>=(int)ARRAYSIZE(fonts)) return;
     Widget *v=&f->items[f->count++];
     *v=(Widget){.kind=k,.tag=tag,.group=f->group,.hidden=f->hidden,.value=WIDE(value),
                 .asked={px(x),px(y),px(x+w),px(y+h)}};
@@ -535,6 +535,8 @@ void tape_control(int k,int tag,int x,int y,int w,int h,SLICE(label),SLICE(value
         h+=200;
     } else if (k==30) {
         cls=TRACKBAR_CLASSW; style|=WS_TABSTOP|TBS_HORZ|TBS_NOTICKS|TBS_BOTH;
+    } else if (k==34) {
+        cls=PROGRESS_CLASSW;
     } else {
         cls=L"STATIC"; style|=SS_OWNERDRAW|SS_NOPREFIX;
     }
@@ -554,6 +556,11 @@ void tape_control(int k,int tag,int x,int y,int w,int h,SLICE(label),SLICE(value
         SendMessageW(v->h,TBM_SETRANGEMAX,FALSE,10000);
         SendMessageW(v->h,TBM_SETPAGESIZE,0,500);
         SendMessageW(v->h,TBM_SETPOS,TRUE,_wtoi(v->value));
+    }
+    if (k==34 && v->h) {
+        command_name(v->h,s);
+        SendMessageW(v->h,PBM_SETRANGE32,0,100);
+        SendMessageW(v->h,PBM_SETPOS,_wtoi(v->value),0);
     }
     if (k==12) SetWindowTextW(v->h,v->value);
     if (k==10 || k==11 || k==21 || k==32) {
@@ -588,6 +595,7 @@ void tape_set(int tag,SLICE(value),bool add) {
     }
     // Do not pull the knob from under the mouse.
     if (v->kind==30) { if (GetCapture()!=v->h) SendMessageW(v->h,TBM_SETPOS,TRUE,_wtoi(s)); free(s); return; }
+    if (v->kind==34) { SendMessageW(v->h,PBM_SETPOS,_wtoi(s),0); free(s); return; }
     if (add && (v->kind==12 || v->kind==19))
         SendMessageW(v->h,*s ? CB_ADDSTRING : CB_RESETCONTENT,0,(LPARAM)s);
     else if (v->kind==19) SendMessageW(v->h,CB_SETCURSEL,_wtoi(s),0);
@@ -630,6 +638,11 @@ size_t tape_get(int tag,char *out,size_t cap) {
     if (tag<0) return choose_path(tag,out,cap);
     Widget *v=lookup(tag);
     if (!v || !v->h) return 0;
+    if (v->kind==34) {
+        WCHAR n[16];
+        swprintf(n,16,L"%d",(int)SendMessageW(v->h,PBM_GETPOS,0,0));
+        return utf8(n,out,cap);
+    }
     if (v->kind==9 || v->kind==19 || v->kind==30) {
         WCHAR n[16];
         swprintf(n,16,L"%d",v->kind==9 ? (int)v->checked : v->kind==30 ? (int)SendMessageW(v->h,TBM_GETPOS,0,0) : (int)SendMessageW(v->h,CB_GETCURSEL,0,0));

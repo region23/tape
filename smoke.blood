@@ -208,6 +208,7 @@ priv fn smoke(mut a: App, scenario: str) -> u8 needs { Machine } fails { std.sys
     let en = a.prefs.ai.english
     std.sys.Fs.make_dir_all(a.home)?
     Desktop.appearance(false)
+    if scenario == "model-progress" { return smoke_model_progress(mut a)? }
     if scenario == "speakers" { return smoke_speakers(mut a)? }
     if scenario == "speech-options" { return smoke_speech_options(mut a)? }
     if scenario == "about" {
@@ -770,5 +771,34 @@ priv fn smoke_models(mut a: App) -> u8 needs { Machine, ModelHash } fails { std.
     let text = std.sys.Fs.read_text(model_path(dir, m.transcript_file)) ?? ""
     if !text.contains("проект") || !text.contains("вторник") || !text.contains("**Speaker 1**") { return 1 }
     std.sys.write_text(model_path(a.home, "verified.txt"), "cold=$cold · ${m.asr_model}\n")?
+    0
+}
+
+// Exercise the platform control and file-size sampling without any network.
+priv fn smoke_model_progress(mut a: App) -> u8 needs { Machine } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.new_in(a.home, "tape-progress")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let path = dir.join("data")?
+    let item = ModelTransfer { done: 1, name: "silero_vad.onnx", path: path.clone(), size: 2 * 1048576 }
+    a.packs.task = .Startup
+    refresh_model_meter(mut a, item, 6)
+    settings_page(mut a, 200)?
+    if field(211) != "0" || !field(212).contains(item.name) { return 1 }
+    std.sys.Fs.write(path, Vec.filled<u8>(1310720, 0))?
+    refresh_model_meter(mut a, item, 6)
+    if field(211) != "62" || field(214) != "62%" || !field(213).contains(tr(a.prefs.ai.english, "Осталось", "remaining")) { return 1 }
+    snapshot(a, 1, "progress")?
+    Desktop.resize(964, 650)
+    snapshot(a, 1, "progress-wide")?
+    Desktop.resize(764, 540)
+    std.sys.Fs.write(path, Vec.filled<u8>(item.size, 0))?
+    refresh_model_meter(mut a, item, 6)
+    if field(211) != "100" || field(214) != "100%" { return 1 }
+    let next = ModelTransfer { done: 2, name: "tinylid.bin", path: dir.join("next")?, size: 4443098 }
+    refresh_model_meter(mut a, next, 6)
+    if field(211) != "0" || !field(212).contains(next.name) { return 1 }
+    click(mut a, 208)?
+    if !a.packs.cancelled { return 1 }
+    std.sys.write_text(model_path(a.home, "verified.txt"), "progress=ok")?
     0
 }

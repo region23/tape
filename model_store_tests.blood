@@ -28,7 +28,8 @@ test "model verification catches same length corruption and interrupted installs
         assert weight_ok(path, data)
         std.sys.write_text(path, "def")?
         assert !weight_ok(path, data)
-        let count = Atomic.new<u64>(0)
+        let count = Mutex.new(ModelTransfer {})
+        defer { let _ = Mutex.into_inner(move count) }
         let stop = Atomic.new<bool>(true)
         assert install_pack(root, initial_catalog(), false, false, count, stop)? == .Cancelled
         assert tape.speech.active_pack(root) == 0
@@ -51,10 +52,11 @@ test "pack promotion reuses local files, preserves unrelated data and never roll
             c.files[i].sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
             if i < 7 { std.sys.write_text(model_path(old, c.files[i].name), "abc")? }
         }
-        let count = Atomic.new<u64>(0)
+        let count = Mutex.new(ModelTransfer {})
+        defer { let _ = Mutex.into_inner(move count) }
         let stop = Atomic.new<bool>(false)
         assert install_pack(root, c, false, false, count, stop)? == .None
-        assert count.load(.Acquire) == 6
+        assert count.with { mut item => item.done } == 6
         assert tape.speech.active_pack(root) == 2
         let next = tape.speech.pack_dir(root, 3)
         c.version = 3
@@ -63,7 +65,7 @@ test "pack promotion reuses local files, preserves unrelated data and never roll
         assert tape.speech.active_pack(root) == 2
         stop.store(false, .Release)
         assert install_pack(root, c, true, false, count, stop)? == .None
-        assert count.load(.Acquire) == 7
+        assert count.with { mut item => item.done } == 7
         assert tape.speech.active_pack(root) == 3
         assert !std.sys.Fs.exists(old)?
         for i in 0..7 { assert weight_ok(model_path(next, c.files[i].name), c.files[i]) }
@@ -84,7 +86,8 @@ test "model installer refuses non-directory and redirected pack paths" {
         defer std.r#test.TempDir.close_quiet(move t)
         let root = t.path()
         let pack = tape.speech.pack_dir(root, 2)
-        let count = Atomic.new<u64>(0)
+        let count = Mutex.new(ModelTransfer {})
+        defer { let _ = Mutex.into_inner(move count) }
         let stop = Atomic.new<bool>(true)
         std.sys.write_text(pack, "keep")?
         assert (install_pack(root, initial_catalog(), false, false, count, stop) ?? ModelIssue.Disk) == .Disk
@@ -98,4 +101,19 @@ test "model installer refuses non-directory and redirected pack paths" {
         }
         assert tape.speech.active_pack(root) == 0
     }
+}
+
+test "download progress uses actual bytes, follows retries and bounds percentages" {
+    let item = ModelTransfer { name: "echo.onnx", done: 5, size: 4 * 1048576 }
+    let half = model_meter(item, 2097152, 6, false)
+    assert half.title == "Файл 6 из 6   ·   echo.onnx"
+    assert half.percent == 50
+    assert half.detail == "Загружено 2,0 из 4,0 МиБ   ·   Осталось 2,0 МиБ"
+    assert model_meter(item, 0, 6, true).percent == 0
+    assert model_meter(item, 1048576, 6, true).detail.contains("3.0 MiB remaining")
+    assert model_meter(item, item.size-1, 6, true).percent == 99
+    assert model_meter(item, item.size-1, 6, false).detail.contains("<0,1 МиБ")
+    assert model_meter(item, item.size+1, 6, false).percent == 100
+    assert model_meter(item, item.size, 6, true).detail.contains("Verifying")
+    assert model_meter(ModelTransfer { done: 6 }, 0, 6, false).percent == 100
 }
